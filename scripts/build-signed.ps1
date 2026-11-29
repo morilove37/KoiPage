@@ -21,7 +21,7 @@ if (!$cargoVersion -or $package.version -ne $cargoVersion -or $package.version -
     throw "Version mismatch: package.json=$($package.version), Cargo.toml=$cargoVersion, tauri.conf.json=$($tauri.version)."
 }
 
-$signingDirectory = Join-Path $env:LOCALAPPDATA 'KoiPage\signing'
+$signingDirectory = Join-Path (Join-Path $env:LOCALAPPDATA 'KoiPage') 'signing'
 $keyPath = Join-Path $signingDirectory 'koipage-update.key'
 $passwordPath = Join-Path $signingDirectory 'password.dpapi'
 if (!(Test-Path -LiteralPath $keyPath -PathType Leaf)) { throw "Signing private-key file not found: $keyPath" }
