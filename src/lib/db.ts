@@ -14,6 +14,8 @@ import Database from '@tauri-apps/plugin-sql';
 import { Channel } from '@tauri-apps/api/core';
 import { bootstrapDatabase } from './database-bootstrap';
 import { notifyLibraryDataChanged } from './library-signal';
+import { createPreloadedRead } from './preloaded-read';
+import type { SettingsSnapshot } from './settings-snapshot';
 
 import type {
   Game,
@@ -253,20 +255,47 @@ export function playSessionsPage(limit: number, before?: Pick<PlaySession, 'star
 // Settings
 // ---------------------------------------------------------------------------
 
+// Reuse the startup dump for the common Settings and Tools preferences. Keep
+// credentials and keys managed by unrelated commands out of this cache.
+const launchSettings = new Map<string, string | null>();
+let launchSettingsExpires = 0;
+export function seedLaunchSettings(snapshot: SettingsSnapshot): void {
+  for (const key of [
+    'theme', 'appearance_accent', 'close_behavior', 'metadata_localization_enabled',
+    'background_image_path', 'background_opacity', 'background_blur', 'background_fit',
+    'glass_pane_opacity', 'glass_pane_blur', 'metadata_title_language',
+    'metadata_default_source', 'metadata_enabled_sources',
+    'magpie_feature_intro_open', 'magpie_autostart', 'magpie_path', 'magpie_source', 'magpie_scaling_mode',
+    'locale_tool_use', 'locale_tool_source', 'locale_tool_path', 'luna_autostart',
+  ]) {
+    launchSettings.set(key, snapshot.get(key) ?? null);
+  }
+  launchSettingsExpires = Date.now() + 5 * 60_000;
+}
+
 export function settingsGet(key: string): Promise<string | null> {
+  if (Date.now() < launchSettingsExpires && launchSettings.has(key)) {
+    return Promise.resolve(launchSettings.get(key) ?? null);
+  }
   return ready.then(() => invoke<string | null>('settings_get', { key }));
 }
 
-export function settingsSet(key: string, value: string | null): Promise<void> {
-  return ready.then(() => invoke<void>('settings_set', { key, value }));
+export async function settingsSet(key: string, value: string | null): Promise<void> {
+  launchSettings.delete(key);
+  const task = ready.then(() => invoke<void>('settings_set', { key, value }));
+  await task;
+  launchSettings.delete(key);
 }
 
 export function settingsGetAll(): Promise<Setting[]> {
   return ready.then(() => invoke<Setting[]>('settings_get_all'));
 }
 
-export function settingsDelete(key: string): Promise<boolean> {
-  return ready.then(() => invoke<boolean>('settings_delete', { key }));
+export async function settingsDelete(key: string): Promise<boolean> {
+  launchSettings.delete(key);
+  const deleted = await ready.then(() => invoke<boolean>('settings_delete', { key }));
+  launchSettings.delete(key);
+  return deleted;
 }
 
 /** The outbound proxy used by every metadata, AI and share request. */
@@ -294,9 +323,9 @@ export function networkProxyTest(config: ProxyConfig): Promise<string> {
 // Scan roots
 // ---------------------------------------------------------------------------
 
-export function scanRootsList(): Promise<ScanRoot[]> {
-  return ready.then(() => invoke<ScanRoot[]>('scan_roots_list'));
-}
+const scanRoots = createPreloadedRead(() => ready.then(() => invoke<ScanRoot[]>('scan_roots_list')), 5 * 60_000);
+export const scanRootsList = scanRoots.read;
+export const preloadedScanRoots = scanRoots.peek;
 
 /**
  * Restore read access to saved local cover files after the database connects.
@@ -318,7 +347,7 @@ export function scanRootCreate(
       enabled: enabled ?? null,
       maxDepth: maxDepth ?? null,
     }),
-  );
+  ).then(root => { scanRoots.invalidate(); return root; });
 }
 
 export function scanRootUpdate(
@@ -332,11 +361,12 @@ export function scanRootUpdate(
       enabled: enabled ?? null,
       maxDepth: maxDepth ?? null,
     }),
-  );
+  ).then(root => { scanRoots.invalidate(); return root; });
 }
 
-export function scanRootDelete(id: number): Promise<void> {
-  return ready.then(() => invoke<void>('scan_root_delete', { id }));
+export async function scanRootDelete(id: number): Promise<void> {
+  await ready.then(() => invoke<void>('scan_root_delete', { id }));
+  scanRoots.invalidate();
 }
 
 // ---------------------------------------------------------------------------

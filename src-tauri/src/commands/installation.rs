@@ -126,5 +126,9 @@ pub async fn game_archive_set(app: AppHandle, game_id: i64, archived: bool) -> C
     {
         return Err(CmdError("请先退出该游戏再更改安装状态".into()));
     }
-    set_archived(&pool(&app).await?, game_id, archived).await
+    set_archived(&pool(&app).await?, game_id, archived).await?;
+    app.state::<super::library_health::HealthArchiveUndo>()
+        .forget_game(game_id)
+        .await;
+    Ok(())
 }

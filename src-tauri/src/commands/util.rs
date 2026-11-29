@@ -9,10 +9,15 @@ use super::error::{CmdError, CmdResult};
 /// HH:MM:SS` without a timezone).
 pub fn now_iso8601() -> String {
     let now = time::OffsetDateTime::now_utc();
-    now.replace_nanosecond(0)
-        .expect("0ns is a valid nanosecond value")
+    // Both operations below are infallible for a UTC instant, but logging must
+    // never be the reason a command panics, so fall back to a manual rendering.
+    let second = now.replace_nanosecond(0).unwrap_or(now);
+    second
         .format(&time::format_description::well_known::Rfc3339)
-        .expect("RFC3339 formatting of a valid UTC datetime cannot fail")
+        .unwrap_or_else(|_| format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+            second.year(), u8::from(second.month()), second.day(), second.hour(), second.minute(), second.second()
+        ))
 }
 
 /// Reject a malformed timestamp before it reaches the database.

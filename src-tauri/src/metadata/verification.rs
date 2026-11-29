@@ -70,7 +70,8 @@ fn session_window(app: &AppHandle, create: bool) -> CmdResult<Option<WebviewWind
     // An existing profile can be restored hidden after an application restart.
     if !create && !directory.is_dir() { return Ok(None); }
     std::fs::create_dir_all(&directory).map_err(|_| CmdError("无法创建 2DFan 独立会话目录".into()))?;
-    let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External(HOME.parse().unwrap()))
+    let home = HOME.parse::<tauri::Url>().map_err(|_| CmdError("2DFan 站点地址无效".into()))?;
+    let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External(home))
         .title("2DFan · 登录 / 访问验证（完成后返回恋页重试）")
         .inner_size(1080.0, 760.0).min_inner_size(720.0, 540.0)
         .visible(false).data_directory(directory).user_agent(user_agent())
@@ -122,7 +123,8 @@ pub async fn twodfan_verification_sync(app: AppHandle, window: WebviewWindow) ->
         let window = app.get_webview_window(LABEL).ok_or_else(|| CmdError("请先打开 2DFan 登录 / 验证窗口".into()))?;
         // Validate native cookie access before retrying, without returning any
         // cookie names, values, user identities or authentication claims to JS.
-        window.cookies_for_url(HOME.parse().unwrap()).map_err(|_| CmdError("读取 2DFan 会话失败，请重新打开验证窗口后重试".into()))?;
+        let home = HOME.parse::<tauri::Url>().map_err(|_| CmdError("2DFan 站点地址无效".into()))?;
+        window.cookies_for_url(home).map_err(|_| CmdError("读取 2DFan 会话失败，请重新打开验证窗口后重试".into()))?;
         window.hide()?;
         Ok(())
     }).await.map_err(|_| CmdError("同步 2DFan 会话失败，请重试".into()))?

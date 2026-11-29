@@ -98,10 +98,25 @@ pub async fn games_list(
     favorite_only: Option<bool>,
 ) -> CmdResult<Vec<Game>> {
     let pool = pool(&app).await?;
+    query_games(
+        &pool,
+        search.as_deref(),
+        status.as_deref(),
+        favorite_only.unwrap_or(false),
+    )
+    .await
+}
 
-    let search = search.as_deref().map(str::trim).filter(|s| !s.is_empty());
+/// The query behind `games_list`, split out so tests can run it against an
+/// in-memory pool without an `AppHandle`.
+pub(crate) async fn query_games(
+    pool: &Pool<Sqlite>,
+    search: Option<&str>,
+    status: Option<&str>,
+    favorite_only: bool,
+) -> CmdResult<Vec<Game>> {
+    let search = search.map(str::trim).filter(|s| !s.is_empty());
     let status = status
-        .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(validate_status)
@@ -114,12 +129,24 @@ pub async fn games_list(
     let mut binds: Vec<String> = Vec::new();
 
     // LIKE ... ESCAPE '\' keeps user-typed % and _ from acting as wildcards.
+    //
+    // Tags and private notes are part of the search surface on purpose: users
+    // tag a game 纯爱 and then type 纯爱 into the library box. Leaving tags out
+    // made that query return nothing, which reads as a bug, not as a filter.
+    // `notes` is NULL in the projected list row but the column is real, so the
+    // predicate works without shipping the text over IPC.
     if let Some(search) = search {
         conditions.push(
             "(title LIKE ? ESCAPE '\\' OR original_title LIKE ? ESCAPE '\\' \
-             OR developer LIKE ? ESCAPE '\\')",
+             OR developer LIKE ? ESCAPE '\\' OR notes LIKE ? ESCAPE '\\' \
+             OR EXISTS (SELECT 1 FROM game_tags \
+                        JOIN tags ON tags.id = game_tags.tag_id \
+                        WHERE game_tags.game_id = games.id \
+                        AND tags.name LIKE ? ESCAPE '\\'))",
         );
         let pattern = format!("%{}%", super::escape_like(search));
+        binds.push(pattern.clone());
+        binds.push(pattern.clone());
         binds.push(pattern.clone());
         binds.push(pattern.clone());
         binds.push(pattern);
@@ -128,7 +155,7 @@ pub async fn games_list(
         conditions.push("status = ?");
         binds.push(status);
     }
-    if favorite_only.unwrap_or(false) {
+    if favorite_only {
         conditions.push("favorite = 1");
     }
 
@@ -143,7 +170,7 @@ pub async fn games_list(
         query = query.bind(bind);
     }
 
-    let games = query.fetch_all(&pool).await?;
+    let games = query.fetch_all(pool).await?;
     Ok(games)
 }
 
@@ -669,5 +696,54 @@ mod tests {
         assert_eq!(names, vec!["Story"]);
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tags").fetch_one(&pool).await.unwrap();
         assert_eq!(count, 1);
+    }
+
+    #[tokio::test]
+    async fn search_matches_tags_and_private_notes() {
+        let pool = test_pool().await;
+        let mut tagged = input(r"E:\Games\Tagged", vec!["纯爱"]);
+        tagged.title = "Alpha".into();
+        let tagged = create_game(&pool, tagged).await.unwrap();
+        let mut noted = input(r"E:\Games\Noted", vec![]);
+        noted.title = "Beta".into();
+        let noted = create_game(&pool, noted).await.unwrap();
+        let mut plain = input(r"E:\Games\Plain", vec!["NTR"]);
+        plain.title = "Gamma".into();
+        create_game(&pool, plain).await.unwrap();
+        sqlx::query("UPDATE games SET notes = ? WHERE id = ?")
+            .bind("纯爱向，朋友推荐")
+            .bind(noted.id)
+            .execute(&pool).await.unwrap();
+
+        // A word that only exists in a tag and a word that only exists in the
+        // private note both hit, and results keep the title ordering.
+        let hits = query_games(&pool, Some("纯爱"), None, false).await.unwrap();
+        let ids: Vec<i64> = hits.iter().map(|game| game.id).collect();
+        assert_eq!(ids, vec![tagged.id, noted.id]);
+        // The list projection still omits the note text itself.
+        assert!(hits.iter().all(|game| game.notes.is_none()));
+
+        let notes_only = query_games(&pool, Some("朋友推荐"), None, false).await.unwrap();
+        let ids: Vec<i64> = notes_only.iter().map(|game| game.id).collect();
+        assert_eq!(ids, vec![noted.id]);
+
+        assert!(query_games(&pool, Some("不存在的关键词"), None, false).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn search_escapes_like_wildcards_for_tag_and_note_columns() {
+        let pool = test_pool().await;
+        let mut draft = input(r"E:\Games\Percent", vec!["100% 达成"]);
+        draft.title = "Percent".into();
+        let game = create_game(&pool, draft).await.unwrap();
+        let mut other = input(r"E:\Games\Other", vec!["plain"]);
+        other.title = "Other".into();
+        create_game(&pool, other).await.unwrap();
+
+        // `%` is escaped, so it only matches the tag that literally contains one
+        // instead of turning every tag into a wildcard match.
+        let hits = query_games(&pool, Some("%"), None, false).await.unwrap();
+        let ids: Vec<i64> = hits.iter().map(|game| game.id).collect();
+        assert_eq!(ids, vec![game.id]);
     }
 }

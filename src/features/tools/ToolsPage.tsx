@@ -10,7 +10,7 @@ import { useEffect, useId, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { Button } from "@/components/ui/button";
-import { scanRootsList, settingsGet, settingsSet } from "@/lib/db";
+import { preloadedScanRoots, scanRootsList, settingsGet, settingsSet } from "@/lib/db";
 import { cn } from "@/lib/utils";
 import { ArchiveImportPanel } from "@/features/scan/ArchiveImportPanel";
 import { setPendingScanRoots } from "@/features/scan/pendingScan";
@@ -109,7 +109,7 @@ export default function ToolsPage() {
   const [introLoaded, setIntroLoaded] = useState(false);
   // First scan root is the default extraction folder; the panel lets a batch
   // override it.
-  const [scanRoots, setScanRoots] = useState<string[]>([]);
+  const [scanRoots, setScanRoots] = useState(() => preloadedScanRoots()?.map(root => root.path) ?? []);
   const [extractedRoots, setExtractedRoots] = useState<string[]>([]);
 
   useEffect(() => {

@@ -12,15 +12,23 @@ interface InstallationState {
 }
 export const useInstallationStore = create<InstallationState>(() => ({ loaded: false, archived: {}, saving: {}, error: null }));
 let hydration: Promise<void> | null = null;
+export function seedInstallationState(settings: ReadonlyArray<{ key: string; value: string | null }>): void {
+  if (!useInstallationStore.getState().loaded) {
+    useInstallationStore.setState({ archived: archivedGameIds(settings), loaded: true, error: null });
+  }
+}
 export function loadInstallationState(): Promise<void> {
   if (useInstallationStore.getState().loaded) return Promise.resolve();
-  if (!hydration) hydration = settingsGetAll().then(settings => {
-    useInstallationStore.setState({ archived: archivedGameIds(settings), loaded: true, error: null });
-  }).catch(cause => {
+  if (!hydration) hydration = settingsGetAll().then(seedInstallationState).catch(cause => {
     useInstallationStore.setState({ error: String(cause) });
     throw cause;
   }).finally(() => { hydration = null; });
   return hydration;
+}
+/** Re-read the archive flags from settings (e.g. after the health check auto-archived games). */
+export async function refreshInstallationState(): Promise<void> {
+  const settings = await settingsGetAll();
+  useInstallationStore.setState({ archived: archivedGameIds(settings), loaded: true, error: null });
 }
 export async function setGameArchived(gameId: number, archived: boolean): Promise<void> {
   await loadInstallationState();

@@ -63,7 +63,7 @@ pub fn validate_game(exe: &Path) -> CmdResult<()> {
     let invalid = || CmdError("内置 LE 需要有效的 32 位 Windows 游戏程序".into());
     file.read_exact(&mut dos).map_err(|_| invalid())?;
     if &dos[..2] != b"MZ" { return Err(invalid()); }
-    let offset = u32::from_le_bytes(dos[60..64].try_into().unwrap());
+    let offset = u32::from_le_bytes([dos[60], dos[61], dos[62], dos[63]]);
     if offset > 1024 * 1024 { return Err(invalid()); }
     file.seek(SeekFrom::Start(offset as u64)).map_err(|_| invalid())?;
     let mut pe = [0_u8; 6];

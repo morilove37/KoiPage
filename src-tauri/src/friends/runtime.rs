@@ -159,8 +159,9 @@ pub async fn rpc(inner: &mut Inner, name: &str, body: Value) -> CmdResult<Value>
             credentials::save(&inner.config.server_url, &next)?;
             inner.tokens = Some(next);
         }
-        let token = &inner.tokens.as_ref().unwrap().access_token;
-        api.rpc(name, token, body).await
+        let token = inner.tokens.as_ref().map(|tokens| tokens.access_token.clone())
+            .ok_or_else(|| CmdError("FRIENDS_SESSION: 请先登录".into()))?;
+        api.rpc(name, &token, body).await
     }
     .await;
     match &result {

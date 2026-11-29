@@ -550,6 +550,10 @@ pub(super) async fn publisher(app: AppHandle) {
     }
 }
 
+/// Retracts the published library before the account forgets it. Production
+/// paths inline this RPC (see `sync` above and `friends_logout`), so only the
+/// contract test drives it directly.
+#[cfg(test)]
 pub(super) async fn retract_before_forgetting(inner: &mut runtime::Inner) -> CmdResult<()> {
     match runtime::rpc(
         inner,

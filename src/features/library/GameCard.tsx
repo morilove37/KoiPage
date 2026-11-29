@@ -13,6 +13,7 @@ import { openGameWithTransition } from "@/lib/game-opening";
 import { GAME_STATUS_LABELS, isFavorite } from "@/types/game";
 import type { Game, GameStatus, Tag } from "@/types/game";
 import { isContextMenuKey } from './context-menu';
+import { isHighlightedChip, orderTagChips } from './tag-chips';
 
 const STATUS_DOTS: Record<GameStatus, string> = {
   unplayed: "bg-slate-200",
@@ -36,6 +37,17 @@ export interface GameCardProps {
   onFocusEntry?: () => void;
   dragInteraction?:HTMLAttributes<HTMLElement>;
   onOpenContextMenu?: (game: Game, event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>) => void;
+  /**
+   * Filter the library by this tag. Chips are already rendered, so making them
+   * clickable turns "I see 纯爱 on this card" into a one-click filter instead of
+   * a trip to the toolbar dropdown.
+   */
+  onTagClick?: (tagId: number) => void;
+  /**
+   * Tags a search matched. They are painted in the theme colour and move ahead
+   * of the card's other chips, so a 3-chip slice never hides what was searched.
+   */
+  highlightTagIds?: readonly number[];
 }
 
 /** Grid tile: cover, title, status/rating, tag chips, favourite toggle. */
@@ -50,11 +62,15 @@ export function GameCard({
   onFocusEntry,
   dragInteraction,
   onOpenContextMenu,
+  onTagClick,
+  highlightTagIds,
 }: GameCardProps) {
   const favorite = isFavorite(game);
   const { archived } = useGameInstallation(game.id);
   const { preferences: coverPreferences } = useGameCover(game.id);
   const navigate = useNavigate();
+  /** Three visible chips; matched tags take the slots first. */
+  const chipLayout = orderTagChips(tags, highlightTagIds, 3);
 
   /**
    * In select mode the card must not navigate. `Link` would swallow the click
@@ -151,15 +167,37 @@ export function GameCard({
 
           {tags.length > 0 ? (
             <div className="flex flex-wrap gap-1">
-              {tags.slice(0, 3).map((tag) => (
-                <Badge key={tag.id} color={tag.color} variant="outline">
-                  {tag.name}
-                </Badge>
-              ))}
-              {tags.length > 3 ? (
-                <span className="text-xs text-muted-foreground">
-                  +{tags.length - 3}
-                </span>
+              {chipLayout.visible.map((tag) => {
+                const highlighted = isHighlightedChip(tag, highlightTagIds);
+                const chip = (
+                  <Badge
+                    color={highlighted ? null : tag.color}
+                    variant={highlighted ? "default" : "outline"}
+                  >
+                    {tag.name}
+                  </Badge>
+                );
+                if (!onTagClick) return <span key={tag.id}>{chip}</span>;
+                return (
+                  <button
+                    key={tag.id}
+                    type="button"
+                    // The chip lives inside the card's Link: claim the event so
+                    // filtering does not also open the detail page.
+                    onClick={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      onTagClick(tag.id);
+                    }}
+                    title={`按标签筛选：${tag.name}`}
+                    className="cursor-pointer rounded-full transition-[filter] duration-120 hover:brightness-110"
+                  >
+                    {chip}
+                  </button>
+                );
+              })}
+              {chipLayout.hidden > 0 ? (
+                <span className="text-xs text-muted-foreground">+{chipLayout.hidden}</span>
               ) : null}
             </div>
           ) : null}

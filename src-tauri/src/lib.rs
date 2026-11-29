@@ -172,6 +172,7 @@ pub fn run() {
         // `launcher` commands call `app.state::<RunningGames>()`, which panics
         // at runtime if the state was never managed.
         .manage(launcher::RunningGames::default())
+        .manage(commands::library_health::HealthArchiveUndo::default())
         .invoke_handler(tauri::generate_handler![
             ai::ai_config_get,
             ai::ai_config_save,
@@ -287,6 +288,7 @@ pub fn run() {
             commands::society_logos::society_logo_set,
             commands::covers::covers_migrate,
             commands::library_health::library_health_check,
+            commands::library_health::library_health_undo,
             commands::metadata::metadata_autofetch,
             // 2DFan guides and VNDB related works
             commands::twodfan_topics::twodfan_autobind,
@@ -346,5 +348,8 @@ pub fn run() {
             commands::window::app_set_fullscreen,
         ])
         .run(context)
-        .expect("error while running tauri application");
+        .unwrap_or_else(|error| {
+            eprintln!("error while running tauri application: {error}");
+            std::process::exit(1);
+        });
 }

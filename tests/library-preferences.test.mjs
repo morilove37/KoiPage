@@ -57,6 +57,20 @@ test('storage restart restores preferences and unavailable storage stays usable'
  }
 });
 
+test('tag mode defaults to any and only "all" narrows', () => {
+ assert.equal(normalizeFilters({}).tagMode,'any');
+ assert.equal(normalizeFilters({activeTagIds:[1,2]}).tagMode,'any');
+ assert.equal(normalizeFilters({tagMode:'all'}).tagMode,'all');
+ // Garbage, wrong casing and non-strings fall back to widening, never narrowing.
+ for (const bad of ['ALL','all ',42,null,{},['all']]) assert.equal(normalizeFilters({tagMode:bad}).tagMode,'any');
+ let p = parseLibraryPreferences(JSON.stringify({filters:{activeTagIds:[3,4],tagMode:'all'}}));
+ assert.deepEqual(p.filters.activeTagIds,[3,4]);
+ p = savePreset(p,'双标签');
+ const round = parseLibraryPreferences(JSON.stringify(p));
+ assert.equal(round.presets[0].filters.tagMode,'all');
+ assert.deepEqual(round.presets[0].filters.activeTagIds,[3,4]);
+});
+
 test('installation filter defaults safely and survives named preset storage', () => {
  assert.equal(normalizeFilters({}).installation, 'all');
  assert.equal(normalizeFilters({installation:'invalid'}).installation, 'all');

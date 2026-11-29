@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { errorMessage } from '@/features/io/io';
+import { startVisibilityInterval } from '@/lib/visibility-interval';
 import { birthdaysList, birthdaysSyncCancel, birthdaysSyncStart } from './io';
 import type { BirthdaySnapshot } from './types';
 
@@ -46,8 +47,9 @@ export function useBirthdays(libraryKey: string) {
   }, [libraryKey, refresh, sync]);
   useEffect(() => {
     if (!snapshot?.progress.running) return;
-    const timer = window.setInterval(() => { void refresh(); }, 1500);
-    return () => window.clearInterval(timer);
+    // Progress ticks only matter while someone is watching; a hidden window
+    // stops the 1.5s IPC loop and refreshes once when it returns.
+    return startVisibilityInterval(1500, () => { void refresh(); }, { immediate: false });
   }, [snapshot?.progress.running, refresh]);
   return { snapshot, error, starting, refresh, sync, cancel };
 }

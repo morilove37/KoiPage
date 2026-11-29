@@ -1,10 +1,12 @@
-import { useCallback } from "react";
+import { useCallback, useEffect } from "react";
 import { create } from "zustand";
 import { settingsGet, settingsSet } from "@/lib/db";
-import dictionary from "./tag-translations.json";
+
+type TagDictionary = Record<string, string>;
+const useTagDictionary = create<TagDictionary | null>(() => null);
+let loadingDictionary: Promise<void> | null = null;
 
 export const LOCALIZATION_SETTING = "metadata_localization_enabled";
-export const OFFLINE_TAG_COUNT = Object.keys(dictionary).length;
 
 interface LocalizationState {
   loaded: boolean;
@@ -37,20 +39,39 @@ export async function setLocalizationEnabled(enabled: boolean): Promise<void> {
   useLocalizationStore.setState({ loaded: true, enabled });
 }
 
+function loadTagDictionary(): void {
+  if (useTagDictionary.getState() || loadingDictionary || !useLocalizationStore.getState().enabled) return;
+  loadingDictionary = Promise.all([
+    import("./tag-translations.json"),
+    import("./vndb-tag-translations.json"),
+  ]).then(([base, vndb]) => {
+    useTagDictionary.setState({ ...vndb.default, ...base.default }, true);
+  }).catch(cause => {
+    console.warn("[localization] offline dictionary:", cause);
+  }).finally(() => {
+    loadingDictionary = null;
+  });
+}
+
 /** Exact catalogue lookup after harmless spelling normalization; never guess. */
-export function localizeTagName(original: string): string {
+function localizeTagName(original: string, dictionary: TagDictionary): string {
   const key = original.normalize("NFKC").trim().toLowerCase()
     .replace(/[‘’]/g, "'")
     .replace(/[‐‑‒–—]/g, "-")
     .replace(/\s+/g, " ");
   return Object.prototype.hasOwnProperty.call(dictionary, key)
-    ? (dictionary as Record<string, string>)[key]
+    ? dictionary[key]
     : original;
 }
 
-/** Tags only: no network, cache, source writes or description translation. */
-export function useLocalizedTags() {
+/** Translate displayed tag labels using the bundled offline dictionaries. */
+export function useLocalizedTags(needsDictionary: boolean) {
   const enabled = useLocalizationStore(state => state.loaded && state.enabled);
-  const t = useCallback((original: string) => enabled ? localizeTagName(original) : original, [enabled]);
+  const shouldLoad = enabled && needsDictionary;
+  const dictionary = useTagDictionary(state => shouldLoad ? state : null);
+  useEffect(() => {
+    if (shouldLoad) loadTagDictionary();
+  }, [shouldLoad]);
+  const t = useCallback((original: string) => dictionary ? localizeTagName(original, dictionary) : original, [dictionary]);
   return { t, enabled };
 }

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { clearSnapshotCache, createSnapshotController, mergeSnapshot, elapsedSeconds, normalizePrivacy, sortFriends } from '../src/features/friends/model.ts';
+import { clearSnapshotCache, createSnapshotController, mergeSnapshot, elapsedSeconds, normalizePrivacy, sortFriends, preloadFriendsSnapshot, readFriendsSnapshot } from '../src/features/friends/model.ts';
 import {useFriendsStore} from '../src/features/friends/store.ts';
 
 const user={id:'a',username:'alice',nickname:'Alice',avatar:0,friendCode:'ABC'};
@@ -15,6 +15,32 @@ test('conditional snapshots keep data only when a full snapshot already exists',
   const same=mergeSnapshot(first,{unchanged:true,revision:'r1',serverNow:1005},15000);
   assert.equal(same.friends[0].game.title,'测试作品');assert.equal(same.serverNow,1005);
   assert.equal(mergeSnapshot(null,{unchanged:true,revision:'r1',serverNow:1005},15000),null);
+});
+test('opening Friends during startup joins the signed-in account preload', async () => {
+  clearSnapshotCache();
+  const pending = deferred();
+  const preloading = preloadFriendsSnapshot('a', () => pending.promise, () => true);
+  const views = [];
+  let extraReads = 0;
+  const page = createSnapshotController({accountId:'a', load:async()=>{extraReads++;return full;}, onChange:view=>views.push(view), onError:assert.fail});
+  const opening = page.refresh();
+  pending.resolve(full);
+  await Promise.all([preloading, opening]);
+  assert.equal(extraReads, 0);
+  assert.equal(views.at(-1).me.id, 'a');
+  assert.equal(readFriendsSnapshot('a').revision, 'r1');
+  clearSnapshotCache();
+});
+
+test('a friends preload from before an account change cannot fill the cache', async () => {
+  clearSnapshotCache();
+  const pending = deferred();
+  let isCurrent = true;
+  const preloading = preloadFriendsSnapshot('a', () => pending.promise, () => isCurrent);
+  isCurrent = false;
+  pending.resolve(full);
+  await preloading;
+  assert.equal(readFriendsSnapshot('a'), null);
 });
 test('duration uses server observation time and never counts backwards when local clock changes',()=>{
   const view=mergeSnapshot(null,full,10000);

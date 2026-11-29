@@ -155,8 +155,9 @@ async fn request(state:&super::runtime::FriendsState,generation:u64,body:Value) 
         super::credentials::save(&inner.config.server_url,&next)?;
         inner.tokens=Some(next);
     }
-    let token=&inner.tokens.as_ref().unwrap().access_token;
-    api.rpc("koipage_history_sync",token,body).await
+    let token=inner.tokens.as_ref().map(|tokens| tokens.access_token.clone())
+        .ok_or_else(||CmdError("FRIENDS_CANCELLED: 当前会话已结束".into()))?;
+    api.rpc("koipage_history_sync",&token,body).await
 }
 
 pub(super) async fn sync(app: &AppHandle, force: bool) -> CmdResult<Status> {

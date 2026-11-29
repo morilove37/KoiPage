@@ -5,9 +5,15 @@ export function runExclusive(run: () => Promise<unknown>): Promise<unknown> {
   running = Promise.resolve().then(run).finally(() => { running = null; });
   return running;
 }
-export function startSyncPolling(run: () => Promise<unknown>, host: Pick<Window, 'setInterval' | 'clearInterval' | 'addEventListener' | 'removeEventListener'>): () => void {
+export function startSyncPolling(
+  run: () => Promise<unknown>,
+  host: Pick<Window, 'setInterval' | 'clearInterval' | 'addEventListener' | 'removeEventListener'>,
+  hidden: () => boolean = () => typeof document !== 'undefined' && document.hidden,
+): () => void {
   let alive = true;
-  const tick = () => { if (alive) void runExclusive(run).catch(() => { /* Backend persists actionable errors in status. */ }); };
+  // A hidden window gets no status refresh: nothing can change on screen, and
+  // the `focus` trigger re-reads status the moment the window returns.
+  const tick = () => { if (alive && !hidden()) void runExclusive(run).catch(() => { /* Backend persists actionable errors in status. */ }); };
   const timer = host.setInterval(tick, 10_000);
   host.addEventListener('focus', tick);
   host.addEventListener('online', tick);

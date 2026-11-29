@@ -462,11 +462,12 @@ pub async fn friends_change_password(app: AppHandle, password: String) -> CmdRes
     validate_login(&name, &password)?;
     runtime::rpc(&mut inner, "koipage_claim", json!({})).await?;
     let api = client::Api::new(&inner.config)?;
-    let token = &inner.tokens.as_ref().unwrap().access_token;
+    let token = inner.tokens.as_ref().map(|tokens| tokens.access_token.clone())
+        .ok_or_else(|| CmdError("FRIENDS_SESSION: 请先登录".into()))?;
     api.request(
         Method::PUT,
         "/auth/v1/user",
-        Some(token),
+        Some(&token),
         json!({"password":password}),
     )
     .await?;

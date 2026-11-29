@@ -201,7 +201,9 @@ pub fn ranked_candidates<'a>(
 /// the original name and a complete release date identify the same edition.
 pub fn enrich_twodfan_aliases(candidates: &mut [MetadataCandidate]) {
     let donors: Vec<_> = candidates.iter().filter(|c| c.provider != super::Provider::TwoDfan).cloned().collect();
-    let date_format = time::format_description::parse_borrowed::<2>("[year]-[month]-[day]").expect("static date format");
+    // Alias enrichment is a best-effort nicety: without the date format nothing
+    // can be matched, so skip it rather than panicking the whole match flow.
+    let Ok(date_format) = time::format_description::parse_borrowed::<2>("[year]-[month]-[day]") else { return };
     for target in candidates.iter_mut().filter(|c| c.provider == super::Provider::TwoDfan) {
         let title = normalise(&target.title);
         if title.is_empty() || !target.release_date.as_deref().is_some_and(|date|

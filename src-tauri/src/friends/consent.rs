@@ -2,9 +2,13 @@ use crate::commands::error::{CmdError, CmdResult};
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 
+/// The bundled policy is embedded at build time. A malformed file leaves the
+/// object empty, which makes every comparison below fail closed: consent and the
+/// disclosed-server check both reject, so nobody is registered against a policy
+/// the application could not read.
 static POLICY: LazyLock<serde_json::Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../../supabase/functions/_shared/legal-policy.json"))
-        .expect("bundled legal policy must be valid JSON")
+        .unwrap_or_else(|_| serde_json::Value::Null)
 });
 
 #[derive(Deserialize, Serialize)]

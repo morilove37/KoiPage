@@ -188,7 +188,7 @@ function HeroGame({ game, tags, lastPlayedId, active, onLaunch }: {
   active: boolean;
   onLaunch?: () => void;
 }) {
-  const { t } = useLocalizedTags();
+  const { t } = useLocalizedTags(tags.length > 0);
   const process = useGameProcess(game.id, active);
   const launching = process.status === "starting";
 

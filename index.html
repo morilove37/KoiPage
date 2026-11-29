@@ -7,6 +7,7 @@
     <meta name="description" content="恋页 KoiPage — 收藏相遇，续写下一页。你的 Galgame 与视觉小说收藏馆。" />
     <link rel="icon" type="image/png" sizes="32x32" href="/brand/koipage-32.png" />
     <link rel="apple-touch-icon" href="/brand/koipage-192.png" />
+    <link rel="stylesheet" href="/startup.css" />
     <title>恋页 KoiPage · Galgame 管理器</title>
   </head>
 
@@ -26,7 +27,35 @@
       </div>
       <div class="lg-veil"></div>
     </div>
-    <div id="root"><div role="status" class="flex h-full items-center justify-center text-sm text-muted-foreground">正在准备游戏库…</div></div>
+    <div id="root" inert></div>
+    <div id="startup-splash">
+      <span class="startup-announcement" role="status">正在启动恋页</span>
+      <div class="startup-content" aria-hidden="true">
+        <div class="startup-mark">
+          <div class="startup-orbit startup-orbit-back"></div>
+          <div class="startup-book">
+            <span class="startup-leaf startup-leaf-left startup-leaf-outer"></span>
+            <span class="startup-leaf startup-leaf-right startup-leaf-outer"></span>
+            <span class="startup-leaf startup-leaf-left startup-leaf-middle"></span>
+            <span class="startup-leaf startup-leaf-right startup-leaf-middle"></span>
+            <span class="startup-leaf startup-leaf-left startup-leaf-inner"></span>
+            <span class="startup-leaf startup-leaf-right startup-leaf-inner"></span>
+            <span class="startup-spine"></span>
+          </div>
+          <div class="startup-emblem">
+            <img src="/brand/koipage-192.png" alt="" width="118" height="118" fetchpriority="high" />
+          </div>
+          <div class="startup-orbit startup-orbit-front"></div>
+          <div class="startup-glimmers">
+            <span></span><span></span><span></span><span></span><span></span>
+          </div>
+        </div>
+        <div class="startup-name">
+          <span class="startup-name-cn">恋页</span>
+          <span class="startup-name-en">KoiPage</span>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

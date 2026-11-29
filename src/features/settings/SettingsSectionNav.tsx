@@ -17,6 +17,7 @@ const SECTIONS = [
   { id: 'settings-announcements', label: '公告' },
   { id: 'settings-account', label: '账号注销' },
   { id: 'settings-about', label: '关于' },
+  { id: 'settings-support', label: '支持恋页' },
 ] as const;
 
 export type SettingsSectionId = typeof SECTIONS[number]['id'];

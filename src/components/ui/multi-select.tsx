@@ -3,6 +3,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -40,6 +41,12 @@ export interface MultiSelectOption {
   value: string;
   label: ReactNode;
   disabled?: boolean;
+  /**
+   * Secondary text pinned to the right of the row (a game count, a shortcut).
+   * Kept separate from `label` so the trigger summary and the search box only
+   * ever see the real name.
+   */
+  hint?: string;
 }
 
 export interface MultiSelectProps {
@@ -51,6 +58,14 @@ export interface MultiSelectProps {
   className?: string;
   /** Leading "全部××" row; picking it clears the selection. */
   allLabel?: string;
+  /**
+   * Show a filter box inside the panel.
+   *
+   * Status and developer lists are short enough to scan; tag lists are not, and
+   * scrolling forty tags to find 纯爱 is the difference between the filter being
+   * used and being ignored. Opt-in so the existing callers keep their layout.
+   */
+  searchable?: boolean;
 }
 
 const EDGE_MARGIN = 8;
@@ -111,8 +126,10 @@ export function MultiSelect({
   options,
   className,
   allLabel,
+  searchable = false,
 }: MultiSelectProps) {
   const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const [flipUp, setFlipUp] = useState(false);
   const [maxHeight, setMaxHeight] = useState<number | undefined>(undefined);
@@ -133,6 +150,7 @@ export function MultiSelect({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const searchRef = useRef<HTMLInputElement | null>(null);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const id = useId();
@@ -141,10 +159,24 @@ export function MultiSelect({
   const optionId = (index: number) => `${listId}-option-${index}`;
 
   const selected = new Set(values);
+  /**
+   * Rows the panel actually renders.
+   *
+   * Filtering here (instead of inside the render map) keeps every index-based
+   * path — keyboard navigation, `aria-activedescendant`, `toggle` — pointing at
+   * the same row the user sees. `selected` and `values` stay unfiltered: a tag
+   * ticked before typing must keep showing as ticked, and unticking it must
+   * still work even while it is filtered out of view.
+   */
+  const visibleOptions = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    if (!needle) return options;
+    return options.filter((option) => labelText(option.label).toLowerCase().includes(needle));
+  }, [options, query]);
   /** Rows are the "全部" entry (index 0 when `allLabel` is set) plus options. */
   const allRow = allLabel !== undefined ? 0 : -1;
   const firstOptionIndex = allLabel !== undefined ? 1 : 0;
-  const rowCount = options.length + firstOptionIndex;
+  const rowCount = visibleOptions.length + firstOptionIndex;
 
   /**
    * Summary in the trigger.
@@ -176,11 +208,11 @@ export function MultiSelect({
     const bounds = scroller ? scroller.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
     const below = bounds.bottom - rect.bottom - EDGE_MARGIN;
     const above = rect.top - bounds.top - EDGE_MARGIN;
-    const estimated = rowCount * 32 + 12;
+    const estimated = rowCount * 32 + 12 + (searchable ? 44 : 0);
     const shouldFlip = below < Math.min(estimated, 220) && above > below;
     setFlipUp(shouldFlip);
     setMaxHeight(Math.max(120, shouldFlip ? above : below));
-  }, [rowCount]);
+  }, [rowCount, searchable]);
 
   const measureSpaceRef = useRef(measureSpace);
   measureSpaceRef.current = measureSpace;
@@ -193,10 +225,12 @@ export function MultiSelect({
   const openMenu = useCallback(() => {
     // Start on the first checked row so keyboard users land where their
     // selection is, not always on "全部".
-    const firstChecked = options.findIndex((option) => selected.has(option.value));
+    const firstChecked = visibleOptions.findIndex((option) => selected.has(option.value));
     setActiveIndex(firstChecked >= 0 ? firstChecked + firstOptionIndex : 0);
+    // A stale query from last time would hide rows the user expects to see.
+    setQuery("");
     setOpen(true);
-  }, [firstOptionIndex, options, selected]);
+  }, [firstOptionIndex, visibleOptions, selected]);
 
   /** Toggle one row without closing: multi-select needs the panel to stay put. */
   const toggle = useCallback(
@@ -205,14 +239,14 @@ export function MultiSelect({
         onValuesChange([]);
         return;
       }
-      const option = options[index - firstOptionIndex];
+      const option = visibleOptions[index - firstOptionIndex];
       if (!option || option.disabled) return;
       const next = new Set(values);
       if (next.has(option.value)) next.delete(option.value);
       else next.add(option.value);
       onValuesChange([...next]);
     },
-    [allRow, firstOptionIndex, onValuesChange, options, values],
+    [allRow, firstOptionIndex, onValuesChange, visibleOptions, values],
   );
 
   useLayoutEffect(() => {
@@ -233,6 +267,12 @@ export function MultiSelect({
     optionRefs.current[activeIndex]?.scrollIntoView({ block: "nearest" });
   }, [open, activeIndex]);
 
+  /** With a search box the caret belongs in it: typing is the common gesture. */
+  useEffect(() => {
+    if (!open || !searchable) return;
+    searchRef.current?.focus({ preventScroll: true });
+  }, [open, searchable]);
+
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (event: PointerEvent) => {
@@ -245,10 +285,17 @@ export function MultiSelect({
     return () => document.removeEventListener("pointerdown", onPointerDown, true);
   }, [open, closeMenu]);
 
-  const onTriggerKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+  /**
+   * Keyboard handling shared by the trigger and the search box.
+   *
+   * `allowToggle` is false for the search box because Space there is a literal
+   * space in the query; Arrow/Home/End/Enter/Escape/Tab behave identically in
+   * both places so a keyboard user never has to move focus to navigate.
+   */
+  const handleKey = (event: KeyboardEvent<HTMLElement>, allowToggle: boolean) => {
     const key = event.key;
     if (!open) {
-      if (key === "ArrowDown" || key === "ArrowUp" || key === "Enter" || key === " ") {
+      if (key === "ArrowDown" || key === "ArrowUp" || key === "Enter" || (allowToggle && key === " ")) {
         event.preventDefault();
         openMenu();
       }
@@ -272,7 +319,11 @@ export function MultiSelect({
         setActiveIndex(Math.max(0, rowCount - 1));
         return;
       case "Enter":
+        event.preventDefault();
+        toggle(activeIndex);
+        return;
       case " ":
+        if (!allowToggle) return;
         event.preventDefault();
         toggle(activeIndex);
         return;
@@ -288,11 +339,15 @@ export function MultiSelect({
     }
   };
 
+  const onTriggerKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => handleKey(event, true);
+  const onSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => handleKey(event, false);
+
   const renderRow = (
     index: number,
     rowLabel: ReactNode,
     checked: boolean,
     disabled = false,
+    hint?: string,
   ) => (
     <button
       key={index}
@@ -320,6 +375,9 @@ export function MultiSelect({
     >
       <span className="w-3.5 shrink-0 text-xs text-primary">{checked ? "✓" : ""}</span>
       <span className="min-w-0 flex-1 truncate">{rowLabel}</span>
+      {hint ? (
+        <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{hint}</span>
+      ) : null}
     </button>
   );
 
@@ -334,8 +392,10 @@ export function MultiSelect({
         data-multi-select-open={open ? "true" : "false"}
         onBlur={(event) => {
           const next = event.relatedTarget as Node | null;
-          if (!next) return;
-          if (!event.currentTarget.contains(next)) closeMenu();
+          // Focus moving into the portal (the search box lives there) is still
+          // "inside" the control, even though it left this DOM subtree.
+          if (next && (rootRef.current?.contains(next) || menuRef.current?.contains(next))) return;
+          closeMenu();
         }}
       >
         <button
@@ -387,11 +447,6 @@ export function MultiSelect({
               <div className={cn("contents", frosted && "glass")}>
                 <div
                   ref={menuRef}
-                  id={listId}
-                  role="listbox"
-                  aria-multiselectable="true"
-                  aria-labelledby={labelId}
-                  tabIndex={-1}
                   style={{
                     left: Math.max(
                       EDGE_MARGIN,
@@ -414,20 +469,45 @@ export function MultiSelect({
                     "animate-fade-in",
                   )}
                 >
-                  {allLabel !== undefined
-                    ? renderRow(0, allLabel, values.length === 0)
-                    : null}
-                  {options.map((option, offset) =>
-                    renderRow(
-                      offset + firstOptionIndex,
-                      option.label,
-                      selected.has(option.value),
-                      option.disabled,
-                    ),
-                  )}
-                  {rowCount === 0 ? (
-                    <p className="px-2.5 py-1.5 text-xs text-muted-foreground">暂无可选项</p>
+                  {/* The search box sits outside the listbox role: a listbox may
+                      only own options, and this input is a control of its own. */}
+                  {searchable ? (
+                    <input
+                      ref={searchRef}
+                      type="text"
+                      value={query}
+                      onChange={(event) => {
+                        setQuery(event.target.value);
+                        // Keep the highlighted row valid for the shorter list.
+                        setActiveIndex(firstOptionIndex);
+                      }}
+                      onKeyDown={onSearchKeyDown}
+                      placeholder={`搜索${label}`}
+                      aria-label={`搜索${label}`}
+                      aria-controls={listId}
+                      aria-activedescendant={optionId(activeIndex)}
+                      className="mb-1 h-8 w-full rounded-md border border-border bg-background px-2 text-sm text-foreground outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 [.glass_&]:bg-[hsl(var(--glass-soft))]"
+                    />
                   ) : null}
+                  <div id={listId} role="listbox" aria-multiselectable="true" aria-labelledby={labelId}>
+                    {allLabel !== undefined
+                      ? renderRow(0, allLabel, values.length === 0)
+                      : null}
+                    {visibleOptions.map((option, offset) =>
+                      renderRow(
+                        offset + firstOptionIndex,
+                        option.label,
+                        selected.has(option.value),
+                        option.disabled,
+                        option.hint,
+                      ),
+                    )}
+                    {visibleOptions.length === 0 ? (
+                      <p className="px-2.5 py-1.5 text-xs text-muted-foreground">
+                        {query.trim() ? "没有匹配的选项" : "暂无可选项"}
+                      </p>
+                    ) : null}
+                  </div>
                 </div>
               </div>,
               portalTarget,

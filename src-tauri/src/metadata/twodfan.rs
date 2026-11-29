@@ -6,7 +6,12 @@ use scraper::{ElementRef, Html, Selector};
 pub(super) const BASE: &str = "https://2dfan.com";
 pub(super) const VERIFY_HINT: &str = "请点击「2DFan 登录 / 验证」，在恋页打开的站点窗口中完成登录或验证后，返回并点击「已完成，重试」。如仍受限，可使用其他数据源。";
 
-pub(super) fn selector(css: &str) -> Selector { Selector::parse(css).expect("static 2DFan selector") }
+/// Build a selector from a CSS literal written in this module.
+///
+/// Every call site passes a compile-time constant, and an invalid one is an
+/// authoring error caught by the scraper tests, so this stays a single checked
+/// panic rather than a runtime branch on every parse.
+pub(super) fn selector(css: &str) -> Selector { Selector::parse(css).expect("CSS literals in this module are covered by tests") }
 pub(super) fn text(element: ElementRef<'_>) -> String {
     element.text().collect::<Vec<_>>().join(" ").split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -185,13 +190,15 @@ fn redirect_target(current: &reqwest::Url, location: &reqwest::header::HeaderVal
 }
 
 pub async fn search(query: &str, limit: u32) -> CmdResult<Vec<MetadataCandidate>> {
-    let mut url = reqwest::Url::parse(&format!("{BASE}/search")).unwrap();
+    let mut url = reqwest::Url::parse(&format!("{BASE}/search"))
+        .map_err(|_| CmdError("2DFan 搜索地址无效".into()))?;
     url.query_pairs_mut().append_pair("keyword", query);
     parse_search(&fetch(url).await?, query, limit as usize)
 }
 pub async fn detail(id: &str) -> CmdResult<MetadataDetail> {
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) { return Err(CmdError("2DFan 条目 ID 必须为数字".into())); }
-    let url = reqwest::Url::parse(&format!("{BASE}/subjects/{id}")).unwrap();
+    let url = reqwest::Url::parse(&format!("{BASE}/subjects/{id}"))
+        .map_err(|_| CmdError("2DFan 条目地址无效".into()))?;
     parse_detail(&fetch(url).await?, id)
 }
 

@@ -1,9 +1,31 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { acceptsLibraryShortcut, isTypingTarget, libraryKeyIntent, nextFocusIndex, rowFocusIndex } from '../src/features/library/keyboard.ts';
+import { acceptsLibraryShortcut, isTypingTarget, libraryKeyIntent, libraryNavigationIndex, nextFocusIndex, rowFocusIndex } from '../src/features/library/keyboard.ts';
 
 const press = (key, patch = {}) => ({ key, ...patch });
 const element = (patch = {}) => ({ tagName: 'DIV', getAttribute: () => null, closest: () => null, ...patch });
+
+test('navigation uses the full filtered library across render batch boundaries', () => {
+  const navigate = (key, focus, length = 365, columns = 4) =>
+    libraryNavigationIndex(libraryKeyIntent(press(key), { selectMode: false }), focus, length, () => columns);
+
+  assert.equal(navigate('ArrowRight', 119), 120);
+  assert.equal(navigate('ArrowDown', 118), 122);
+  assert.equal(navigate('PageDown', 118), 128);
+  assert.equal(navigate('End', 0), 364);
+  assert.equal(navigate('Home', 364), 0);
+  assert.equal(navigate('ArrowRight', 364), 364);
+  assert.equal(navigate('End', -1, 0), -1);
+  assert.equal(navigate('Enter', 0), null);
+});
+
+test('opening with Enter leaves activation to interactive controls inside a game entry', () => {
+  const innerButton = element({ closest: () => ({}) });
+  const card = element({ closest: selector => selector === '[data-game-entry]' ? {} : null });
+  assert.equal(acceptsLibraryShortcut(innerButton, false), false);
+  assert.equal(acceptsLibraryShortcut(innerButton), true);
+  assert.equal(acceptsLibraryShortcut(card, false), true);
+});
 
 test('typing targets keep native keyboard behaviour', () => {
   assert.equal(isTypingTarget({ tagName: 'INPUT' }), true);

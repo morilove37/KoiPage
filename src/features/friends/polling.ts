@@ -1,4 +1,6 @@
 /** Shared scheduling: foreground only, back off after five minutes without input. */
+import { startVisibilityInterval } from '@/lib/visibility-interval';
+
 export const FRIENDS_IDLE_MS = 5 * 60_000;
 export function observeFriendsActivity(report: (idle: boolean) => void) {
   let last = Date.now(), previous: boolean | undefined;
@@ -12,9 +14,12 @@ export function observeFriendsActivity(report: (idle: boolean) => void) {
   events.forEach(event => window.addEventListener(event, input, {passive: true}));
   window.addEventListener('focus', focus); window.addEventListener('blur', check);
   document.addEventListener('visibilitychange', focus);
-  const timer = window.setInterval(check, 10_000); check();
+  // Idle bookkeeping is local, but there is nothing to decide while hidden:
+  // the visibility handler re-checks once when the window returns.
+  const stopTimer = startVisibilityInterval(10_000, check, { immediate: false });
+  check();
   return () => {
-    clearInterval(timer); events.forEach(event => window.removeEventListener(event, input));
+    stopTimer(); events.forEach(event => window.removeEventListener(event, input));
     window.removeEventListener('focus', focus); window.removeEventListener('blur', check);
     document.removeEventListener('visibilitychange', focus);
   };
@@ -27,9 +32,9 @@ export function startFriendsPolling(refresh: () => void | Promise<void>, activeM
     void Promise.resolve().then(refresh).catch(() => {}).finally(() => { pending = false; });
   };
   const remove = observeFriendsActivity(value => { const resume = idle && !value; idle = value; if (resume) run(); });
-  const timer = window.setInterval(() => {
+  const stopTimer = startVisibilityInterval(5_000, () => {
     if (Date.now() - last >= (idle ? Math.max(activeMs, 120_000) : activeMs)) run();
-  }, 5_000);
+  }, { immediate: false });
   run();
-  return () => { stopped = true; clearInterval(timer); remove(); };
+  return () => { stopped = true; stopTimer(); remove(); };
 }

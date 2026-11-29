@@ -20,13 +20,12 @@
  */
 
 import { useCallback, useEffect, useState } from 'react';
-import { isTauri } from '@tauri-apps/api/core';
 import { open, save } from '@tauri-apps/plugin-dialog';
-import { openUrl } from '@tauri-apps/plugin-opener';
 
 import {
   scanRootCreate,
   scanRootDelete,
+  preloadedScanRoots,
   scanRootsList,
   scanRootUpdate,
   settingsGet,
@@ -93,6 +92,7 @@ import { BangumiSyncSettings } from '@/features/bangumi-sync/BangumiSyncSettings
 import { BirthdayReminderSettings } from '@/features/birthdays/BirthdayReminderSettings';
 import { useScanFolderTip } from '@/features/scan/ScanFolderTip';
 import { SettingsSectionNav } from './SettingsSectionNav';
+import { SupportSection } from './SupportSection';
 import { BackupPanel } from '@/features/backup/BackupPanel';
 import { PathRepairPanel } from './PathRepairPanel';
 import { AnnouncementContact } from '@/features/announcements/AnnouncementContact';
@@ -240,8 +240,8 @@ function SkeletonScanRoots() {
 // ---------------------------------------------------------------------------
 
 function ScanRootsSection() {
-  const [roots, setRoots] = useState<ScanRoot[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [roots, setRoots] = useState<ScanRoot[]>(() => preloadedScanRoots() ?? []);
+  const [loading, setLoading] = useState(() => preloadedScanRoots() === undefined);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
@@ -1241,30 +1241,6 @@ function AccountDeletionSection() {
 // Page
 // ---------------------------------------------------------------------------
 
-function ProjectSupportLink() {
-  const [error, setError] = useState<string | null>(null);
-
-  return (
-    <div className="mt-4 text-xs text-muted-foreground">
-      <a
-        href={BRAND.supportUrl}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="rounded-sm underline-offset-4 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        onClick={event => {
-          if (!isTauri()) return;
-          event.preventDefault();
-          setError(null);
-          void openUrl(BRAND.supportUrl).catch(() => setError(`无法打开浏览器，请访问 ${BRAND.supportUrl}`));
-        }}
-      >
-        爱发电 · 支持恋页 <span aria-hidden="true">↗</span>
-      </a>
-      {error ? <p role="alert" className="mt-1">{error}</p> : null}
-    </div>
-  );
-}
-
 export default function SettingsPage() {
   return (
     <div className="mx-auto flex max-w-5xl items-start gap-6 p-6">
@@ -1319,8 +1295,8 @@ export default function SettingsPage() {
           <div className="mt-4 space-y-2"><p className="text-sm font-medium">协议与隐私</p><LegalDocuments/></div>
           <p className="mt-4 text-xs text-muted-foreground">开源协议：GNU GPL v3（GPL-3.0-only）。第三方工具、角色与资料遵循各自的许可声明。</p>
           <AnnouncementContact />
-          <ProjectSupportLink />
         </Section>
+        <SupportSection />
       </div>
     </div>
   );

@@ -106,6 +106,7 @@ export function refreshLibraryData(): Promise<void> {
     : { refreshing: true, error: null });
   fetchInFlight = Promise.all([gamesList(), tagsList(), gamesTagsGet(), gamesStats()])
     .then(([games, tags, links, stats]) => {
+      if (writeSequence !== startedAt) return;
       useLibraryDataStore.setState(state => ({
         games, tags, links, stats, loaded: true, error: null, revision: state.revision + 1,
       }));
@@ -154,5 +155,13 @@ export function setLibraryGames(value: Game[] | ((current: Game[]) => Game[])): 
 export function setLibraryStats(value: GameStats | ((current: GameStats | null) => GameStats)): void {
   useLibraryDataStore.setState(state => ({
     stats: typeof value === 'function' ? value(state.stats) : value,
+  }));
+}
+
+export function removeCachedTags(ids: ReadonlySet<number>): void {
+  if (!ids.size) return;
+  useLibraryDataStore.setState(state => ({
+    tags: state.tags.filter(tag => !ids.has(tag.id)),
+    links: state.links.filter(([, tagId]) => !ids.has(tagId)),
   }));
 }

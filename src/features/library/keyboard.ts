@@ -58,15 +58,15 @@ export function isTypingTarget(target: unknown): boolean {
  * True when a key press may be read as a library shortcut.
  *
  * Focus parked on a button or link keeps its native keyboard behaviour, but a
- * focused game card (which contains links and buttons) still accepts shortcuts
- * so arrow navigation keeps working after a card is focused.
+ * focused game card still accepts shortcuts so arrow navigation keeps working.
+ * Enter can opt out for nested controls that have their own activation.
  */
-export function acceptsLibraryShortcut(target: unknown): boolean {
+export function acceptsLibraryShortcut(target: unknown, allowEntryControls = true): boolean {
   if (!target || typeof target !== 'object') return false;
   if (isTypingTarget(target)) return false;
   const element = target as ElementLike;
   if (!element.closest) return true;
-  if (element.closest('[data-game-entry]')) return true;
+  if (allowEntryControls && element.closest('[data-game-entry]')) return true;
   return !element.closest('a, button, input, select, textarea, [role="button"], [role="checkbox"], [contenteditable="true"]');
 }
 
@@ -125,4 +125,15 @@ export function rowFocusIndex(current: number, rows: number, length: number, col
   const step = Math.max(1, Math.floor(columns)) * rows;
   if (current < 0 || current >= length) return nextFocusIndex(current, step, length);
   return Math.min(Math.max(current + step, 0), length - 1);
+}
+
+export function libraryNavigationIndex(intent: LibraryKeyIntent, current: number, length: number, columns: () => number): number | null {
+  switch (intent.type) {
+    case 'first': return length > 0 ? 0 : -1;
+    case 'last': return length - 1;
+    case 'move': return nextFocusIndex(current, intent.delta, length);
+    case 'row': return rowFocusIndex(current, intent.delta, length, columns());
+    case 'page': return nextFocusIndex(current, intent.delta * 10, length);
+    default: return null;
+  }
 }

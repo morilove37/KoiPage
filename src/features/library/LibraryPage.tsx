@@ -13,11 +13,14 @@ import { ConfirmDialog, Dialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { LabeledSelect } from "@/components/ui/select";
 import { MultiSelect } from "@/components/ui/multi-select";
+import { matchesTags, toggleTagId } from "./tag-filter";
+import type { TagMatchMode } from "./tag-filter";
 import { cn } from "@/lib/utils";
 import { GeometryIcon } from '@/components/ui/geometry-icon';
 import { useLocalizedTags } from "@/lib/localization";
 import {
   gamesDelete,
+  gamesList,
   gamesStats,
   gameUpdate,
   settingsSet,
@@ -58,8 +61,8 @@ import { contextMenuTargets, gameContextActions, isContextMenuCurrent } from './
 import type { GameContextActionId } from './context-menu';
 import { canOpenLibraryContextMenu, focusLibraryModal, LIBRARY_MODAL_SELECTOR } from './modal-boundary';
 import type { LibraryModalState } from './modal-boundary';
-import { acceptsLibraryShortcut, libraryKeyIntent, nextFocusIndex, rowFocusIndex } from './keyboard';
-import { libraryRenderCount, LIBRARY_RENDER_BATCH } from './render-window';
+import { acceptsLibraryShortcut, libraryKeyIntent, libraryNavigationIndex } from './keyboard';
+import { libraryRenderCount, libraryRenderCountForFocus, LIBRARY_RENDER_BATCH } from './render-window';
 import { FolderPanel } from "./FolderPanel";
 import { FolderTile } from './FolderTile';
 import { SocietyFolderTile } from './SocietyFolderTile';
@@ -174,7 +177,7 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
   const setLibraryFilters = useAppStore(s => s.setLibraryFilters);
   const saveLibraryPreset = useAppStore(s => s.saveLibraryPreset);
   const deleteLibraryPreset = useAppStore(s => s.deleteLibraryPreset);
-  const { search, status, favoriteOnly, activeTagIds, developer, installation } = filters;
+  const { search, status, favoriteOnly, activeTagIds, developer, installation, tagMode } = filters;
   /** Multi-select filters read as sets; `status` / `developer` are arrays. */
   const statuses = status;
   const developerNames = developer;
@@ -195,6 +198,11 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
     const current = useAppStore.getState().library.filters;
     setLibraryFilters({ ...current, activeTagIds: typeof value === "function" ? value(current.activeTagIds) : value });
   }, [setLibraryFilters]);
+  const setTagMode = (value: TagMatchMode) => setFilter("tagMode", value);
+  /** Chip click and dropdown edits funnel through the same toggle. */
+  const toggleTagFilter = useCallback((tagId: number) => {
+    setActiveTagIds((current) => toggleTagId(current, tagId));
+  }, [setActiveTagIds]);
   const [presetName, setPresetName] = useState("");
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchStatus, setBatchStatus] = useState("");
@@ -279,11 +287,9 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
   const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  /**
-   * Roving focus for keyboard navigation. `-1` means nothing is focused yet;
-   * the index refers to the currently *rendered* slice of the visible list.
-   */
-  const [focusIndex, setFocusIndex] = useState(-1);
+  // Keep keyboard actions on the same game when a refresh reorders the rows.
+  const [focusedId, setFocusedId] = useState<number | null>(null);
+  const pendingKeyboardFocus = useRef<{ scope: string; gameId: number } | null>(null);
   /** The `?` shortcut and the header button both open this cheat sheet. */
   const [keyboardHelp, setKeyboardHelp] = useState(false);
 
@@ -389,12 +395,63 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
     return tags.filter((tag) => used.has(tag.id));
   }, [tags, links]);
 
-  const { t } = useLocalizedTags();
+  const { t } = useLocalizedTags(!folderOverview && tags.length > 0);
   const tagById = useMemo(() => {
     const map = new Map<number, Tag>();
     for (const tag of tags) map.set(tag.id, { ...tag, name: t(tag.name) });
     return map;
   }, [tags, t]);
+
+  /**
+   * Options for the tag filter: the tags the library actually uses, each with
+   * the number of games behind it. Sorted by count so the tags worth clicking
+   * float to the top instead of a long alphabetical crawl.
+   */
+  const tagFilterOptions = useMemo(() => {
+    const counts = new Map<number, number>();
+    for (const ids of tagsByGame.values()) {
+      for (const id of ids) counts.set(id, (counts.get(id) ?? 0) + 1);
+    }
+    return usedTags
+      .map((tag) => ({
+        id: tag.id,
+        name: tagById.get(tag.id)?.name ?? tag.name,
+        count: counts.get(tag.id) ?? 0,
+      }))
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, "zh-Hans-CN"))
+      .map((tag) => ({ value: String(tag.id), label: tag.name, hint: String(tag.count) }));
+  }, [usedTags, tagById, tagsByGame]);
+
+  /**
+   * Search feedback is instant from the local haystack, but list rows ship with
+   * `notes` blanked out, so a private note can only be matched by SQLite. This
+   * asks the backend for the authoritative hit set (title / 原名 / 开发商 / 标签 /
+   * notes) once typing pauses, and the local match stays as the zero-latency
+   * fast path: a game shows up when either side matches.
+   */
+  const [searchHits, setSearchHits] = useState<{ needle: string; ids: Set<number> } | null>(null);
+  useEffect(() => {
+    const needle = search.trim();
+    if (!needle) {
+      setSearchHits(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void gamesList({ search: needle })
+        .then((rows) => {
+          if (cancelled) return;
+          // Stamp the query: hits computed for an older keyword must never
+          // surface a row the current keyword does not actually match.
+          setSearchHits({ needle: needle.toLowerCase(), ids: new Set(rows.map((row) => row.id)) });
+        })
+        .catch((cause) => { if (!cancelled) console.warn("[library] search:", cause); });
+    }, 200);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [search]);
 
   const metadataGame = metadataQueue[0] ?? null;
 
@@ -454,17 +511,22 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
 
   const visibleGames = useMemo(() => {
     const needle = search.trim().toLowerCase();
+    const remoteHits = searchHits?.needle === needle ? searchHits.ids : null;
     const filtered = games.filter((game) => {
       if (folderPage && folderTab === 'custom' && !matchesFolder(folders, activeFolder, game.id)) return false;
       if (folderPage && folderTab === 'society' && activeSociety !== null && !matchesSociety(activeSociety, game)) return false;
       if (folderPage && folderTab === 'status' && activeStatus !== null && (activeStatus === 'waiting' ? game.status !== 'unplayed' && game.status !== 'wishlist' : game.status !== activeStatus)) return false;
       if (!matchesInstallation(installation, Boolean(archived[game.id]))) return false;
       if (needle) {
-        const haystack = [game.title, game.originalTitle, game.developer]
+        const tagNames = (tagsByGame.get(game.id) ?? [])
+          .map((tagId) => tagById.get(tagId)?.name ?? "")
+          .join("\n");
+        const haystack = [game.title, game.originalTitle, game.developer, tagNames]
           .filter((value): value is string => Boolean(value))
           .join("\n")
           .toLowerCase();
-        if (!haystack.includes(needle)) return false;
+        // Notes never reach the client, so the backend hit set covers them.
+        if (!haystack.includes(needle) && !remoteHits?.has(game.id)) return false;
       }
       // Multi-select: an empty list means "全部"; otherwise any selected value matches.
       if (!(folderPage && folderTab === 'status' && activeStatus) && statuses.length > 0 && !statuses.includes(game.status)) return false;
@@ -472,8 +534,9 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
       if (developerNames.length > 0 && !developerNames.includes(game.developer ?? '')) return false;
       if (activeTagIds.length > 0) {
         const gameTags = tagsByGame.get(game.id) ?? [];
-        // AND semantics: a game must carry every selected tag.
-        if (!activeTagIds.every((tagId) => gameTags.includes(tagId))) return false;
+        // `any` (default) widens: adding a tag never empties the grid.
+        // `all` narrows: a game must carry every selected tag.
+        if (!matchesTags(gameTags, activeTagIds, tagMode)) return false;
       }
       return true;
     });
@@ -526,7 +589,10 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
     favoriteOnly,
     developerNames,
     activeTagIds,
+    tagMode,
     tagsByGame,
+    tagById,
+    searchHits,
     sortKey,
     sortDirection,
   ]);
@@ -539,12 +605,16 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
    * `JSON.stringify` on the raw array would otherwise mint a fresh cache entry
    * (and a fresh batch size) for it.
    */
-  const renderScope = JSON.stringify([folderPage, folderParams.toString(), search, [...statuses].sort(), favoriteOnly, [...developerNames].sort(), activeTagIds, installation, sortKey, sortDirection]);
+  const renderScope = JSON.stringify([folderPage, folderParams.toString(), search, [...statuses].sort(), favoriteOnly, [...developerNames].sort(), [...activeTagIds].sort(), tagMode, installation, sortKey, sortDirection]);
   const [renderState, setRenderState] = useState(() => ({ scope: renderScope, count: rememberedRenderCounts.get(renderScope) ?? LIBRARY_RENDER_BATCH }));
   const renderCount = libraryRenderCount(visibleGames.length, renderState.scope === renderScope ? renderState.count : rememberedRenderCounts.get(renderScope));
-  const renderedGames = visibleGames.slice(0, renderCount);
-  const revealMore = () => {
-    const count = libraryRenderCount(visibleGames.length, renderCount + LIBRARY_RENDER_BATCH);
+  const renderedGames = useMemo(() => visibleGames.slice(0, renderCount), [visibleGames, renderCount]);
+  const focusIndex = useMemo(
+    () => focusedId === null ? -1 : renderedGames.findIndex(game => game.id === focusedId),
+    [focusedId, renderedGames],
+  );
+  const revealThrough = (index: number) => {
+    const count = libraryRenderCountForFocus(visibleGames.length, renderCount, index);
     rememberedRenderCounts.set(renderScope, count);
     if (rememberedRenderCounts.size > 30) rememberedRenderCounts.delete(rememberedRenderCounts.keys().next().value!);
     setRenderState({ scope: renderScope, count });
@@ -595,17 +665,16 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
     setSelectedIds(new Set());
   }, []);
 
-  const allVisibleSelected =
-    visibleGames.length > 0 && selectedIds.size === visibleGames.length;
-
   /** Games backing the current selection, in display order (for the confirm). */
   const selectedGames = useMemo(
     () => visibleGames.filter((game) => selectedIds.has(game.id)),
     [visibleGames, selectedIds],
   );
+  const selectedVisibleIds = useMemo(() => selectedGames.map(game => game.id), [selectedGames]);
+  const allVisibleSelected = visibleGames.length > 0 && selectedGames.length === visibleGames.length;
 
   const bulkDelete = useCallback(async () => {
-    const ids = visibleSelection(selectedIds, visibleGames);
+    const ids = selectedVisibleIds;
     if (ids.length === 0) return;
     setDeleting(true);
     setError(null);
@@ -627,10 +696,10 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
     } finally {
       setDeleting(false);
     }
-  }, [selectedIds, visibleGames, reload]);
+  }, [selectedVisibleIds, reload]);
 
   const applyBatch = async (patch: LibraryBatchPatch, requestedIds?: readonly number[]) => {
-    const ids = visibleSelection(requestedIds ? new Set(requestedIds) : selectedIds, visibleGames);
+    const ids = requestedIds ? visibleSelection(new Set(requestedIds), visibleGames) : selectedVisibleIds;
     if (!ids.length || batchBusy || batchPending.current) return;
     batchPending.current = true;
     setBatchBusy(true);
@@ -652,6 +721,7 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
     setFavoriteOnly(false);
     setDevelopers([]);
     setActiveTagIds([]);
+    setTagMode("any");
   };
 
   const toggleFavorite = async (game: Game) => {
@@ -713,8 +783,8 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
   // ---------------------------------------------------------------------
   // Keyboard navigation
   //
-  // Arrow keys move a roving focus over the rendered slice — left/right step one
-  // item, up/down step a visual row in the grid — Enter opens the detail page,
+  // Arrow keys move a roving focus over the filtered library, revealing the
+  // target batch as needed. Enter opens the detail page,
   // F toggles the favourite, L launches, X toggles multi-select and 1-6 set a
   // status. The handler reads everything through a ref so it can be registered
   // once: `applyBatch`/`toggleFavorite` change identity on every render, and
@@ -724,22 +794,30 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
     games: [] as Game[], focus: -1, selectMode: false, blocked: true,
     open: (_game: Game) => {}, favorite: (_game: Game) => {}, launch: (_game: Game) => {},
     toggle: (_id: number) => {}, selectAll: () => {}, exit: () => {},
-    status: (_game: Game, _status: GameStatus) => {}, setFocus: (_index: number) => {}, help: () => {},
+    status: (_game: Game, _status: GameStatus) => {}, focusAt: (_index: number, _game: Game) => {}, help: () => {},
     columnsOf: (): number => 1,
   });
   keyboard.current = {
-    games: renderedGames, focus: focusIndex, selectMode, blocked: loading || folderOverview || pendingLibraryModal,
+    games: visibleGames, focus: focusIndex, selectMode, blocked: loading || folderOverview || pendingLibraryModal,
     open: game => navigate(`/library/${game.id}`),
     favorite: game => void toggleFavorite(game),
     launch: game => void launcher.launch(game),
     toggle: id => { if (!selectMode) setSelectMode(true); toggleSelected(id); },
     selectAll: selectAllVisible,
-    exit: () => { if (selectMode) exitSelectMode(); else setFocusIndex(-1); },
+    exit: () => { if (selectMode) exitSelectMode(); else setFocusedId(null); },
     status: (game, status) => {
-      if (selectMode && selectedIds.size > 0) void applyBatch({ status }, [...selectedIds]);
+      if (selectMode && selectedVisibleIds.length > 0) void applyBatch({ status });
       else if (game.status !== status) void applyBatch({ status }, [game.id]);
     },
-    setFocus: index => setFocusIndex(index),
+    focusAt: (index, game) => {
+      setFocusedId(game.id);
+      if (index >= renderCount) {
+        pendingKeyboardFocus.current = { scope: renderScope, gameId: game.id };
+        revealThrough(index);
+      } else {
+        rootRef.current?.querySelector<HTMLElement>(`[data-game-entry="${game.id}"]`)?.focus();
+      }
+    },
     help: () => setKeyboardHelp(true),
     columnsOf: gridColumns,
   };
@@ -748,25 +826,10 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
       if (event.defaultPrevented || event.isComposing) return;
       const state = keyboard.current;
       if (state.blocked) return;
-      if (!acceptsLibraryShortcut(event.target)) return;
       // Escape already exits full screen at the app level; do not fight it.
       if (event.key === 'Escape' && document.fullscreenElement) return;
       const intent = libraryKeyIntent(event, { selectMode: state.selectMode });
-      if (!intent) return;
-      const length = state.games.length;
-      /** Move the roving focus to `next` and pull the DOM focus along with it. */
-      const focusAt = (next: number) => {
-        if (next < 0 || next >= length) return;
-        event.preventDefault();
-        const game = state.games[next];
-        if (!game) return;
-        const card = rootRef.current?.querySelector<HTMLElement>(`[data-game-entry="${game.id}"]`);
-        // Keep the DOM focus in sync even when the index did not move: after a
-        // view or filter switch the index can already be right while the focus
-        // sits on a toolbar button.
-        if (next !== state.focus) state.setFocus(next);
-        if (card && document.activeElement !== card) card.focus({ preventScroll: false });
-      };
+      if (!intent || !acceptsLibraryShortcut(event.target, intent.type !== 'open')) return;
       if (intent.type === 'selectAll') {
         event.preventDefault(); state.selectAll(); return;
       }
@@ -777,23 +840,13 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
       if (intent.type === 'help') {
         event.preventDefault(); state.help(); return;
       }
-      if (intent.type === 'first' || intent.type === 'last') {
-        if (!length) return;
-        focusAt(intent.type === 'first' ? 0 : length - 1);
-        return;
-      }
-      if (intent.type === 'move') {
-        focusAt(nextFocusIndex(state.focus, intent.delta, length));
-        return;
-      }
-      if (intent.type === 'row') {
-        // Grid: one visual row at a time. List view reports a single column, so
-        // up/down simply walk the list there.
-        focusAt(rowFocusIndex(state.focus, intent.delta, length, state.columnsOf()));
-        return;
-      }
-      if (intent.type === 'page') {
-        focusAt(nextFocusIndex(state.focus, intent.delta * 10, length));
+      const next = libraryNavigationIndex(intent, state.focus, state.games.length, state.columnsOf);
+      if (next !== null) {
+        const target = state.games[next];
+        if (target) {
+          event.preventDefault();
+          state.focusAt(next, target);
+        }
         return;
       }
       const game = state.games[state.focus];
@@ -808,15 +861,22 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
-  /** Keep the roving index inside the rendered slice as filters change. */
+  useLayoutEffect(() => {
+    const pending = pendingKeyboardFocus.current;
+    if (!pending) return;
+    pendingKeyboardFocus.current = null;
+    if (pending.scope !== renderScope || keyboard.current.blocked) return;
+    rootRef.current?.querySelector<HTMLElement>(`[data-game-entry="${pending.gameId}"]`)?.focus();
+  }, [renderScope, renderedGames]);
+
   useEffect(() => {
-    setFocusIndex(current => (current >= renderedGames.length ? renderedGames.length - 1 : current));
-  }, [renderedGames.length]);
+    if (focusIndex < 0 && focusedId !== null) setFocusedId(null);
+  }, [focusIndex, focusedId]);
   /**
    * The card that is tabbable. With no roving focus yet, the first entry keeps
    * Tab entry into the grid working; `onFocusEntry` then adopts that index.
    */
-  const focusedGameId = (focusIndex >= 0 ? renderedGames[focusIndex] : renderedGames[0])?.id;
+  const focusedGameId = focusIndex >= 0 ? focusedId : renderedGames[0]?.id;
 
   const openContextMenu = (game: Game, event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>) => {
     event.preventDefault(); event.stopPropagation();
@@ -1010,12 +1070,12 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
             {folderPage ? <><LabeledSelect label="批量文件夹" className="w-48" value={folderTarget} onValueChange={setFolderTarget} options={[{value:'',label:'选择文件夹'}, ...folders.filter(folder => getFolderMode(folders,folder.id) !== 'folders' && getFolderMode(folders,folder.id) !== 'mixed').map(folder => ({value:folder.id,label:folderPath(folders, folder.id).map(item => item.name).join(' / ')}))]} />
             <Button variant="outline" disabled={!foldersLoaded || !selectedGames.length || !folders.some(folder => folder.id === folderTarget && getFolderMode(folders,folder.id) !== 'folders' && getFolderMode(folders,folder.id) !== 'mixed') || folderBusy || batchBusy || loading}
               onClick={() => { void (async () => {
-                const ids = visibleSelection(selectedIds, visibleGames);
+                const ids = selectedVisibleIds;
                 if (await saveFolders(assignFolder(folders, folderTarget, ids, true))) setImportNotice(`已将 ${ids.length} 部游戏加入文件夹。`);
               })(); }}>加入文件夹</Button>
             <Button variant="outline" disabled={!foldersLoaded || !selectedGames.length || !folders.some(folder => folder.id === activeFolder) || folderBusy || batchBusy || loading}
               onClick={() => { void (async () => {
-                const ids = visibleSelection(selectedIds, visibleGames);
+                const ids = selectedVisibleIds;
                 if (await saveFolders(assignFolder(folders, activeFolder, ids, false))) setImportNotice(`已将 ${ids.length} 部游戏移出当前文件夹。`);
               })(); }}>移出当前文件夹</Button></> : null}
             <LabeledSelect label="批量状态" className="w-28" value={batchStatus} onValueChange={setBatchStatus} options={[{value:"",label:"选择状态"}, ...STATUS_OPTIONS.slice(1)]} />
@@ -1081,7 +1141,7 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
             <Input
               value={search}
               onChange={(event) => setSearch(event.target.value)}
-              placeholder="标题 / 原名 / 开发商"
+              placeholder="标题 / 原名 / 开发商 / 标签 / 笔记"
             />
           </div>
 
@@ -1116,6 +1176,16 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
             values={developerNames}
             onValuesChange={setDevelopers}
             options={developers.map((name) => ({ value: name, label: name }))}
+          />
+
+          <MultiSelect
+            label="标签"
+            className="w-44"
+            allLabel="全部标签"
+            searchable
+            values={activeTagIds.map(String)}
+            onValuesChange={(next) => setActiveTagIds(next.map(Number))}
+            options={tagFilterOptions}
           />
 
           <LabeledSelect
@@ -1153,6 +1223,48 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
             </Button>
           ) : null}
         </div>
+
+        {/* Active tag chips: the dropdown compresses to "已选 N 项", so this
+            strip is the only place the selection is actually readable — and
+            each chip is one click away from being removed. ----------------- */}
+        {activeTagIds.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setTagMode(tagMode === "all" ? "any" : "all")}
+              title="切换标签匹配方式"
+              className="text-muted-foreground underline-offset-2 hover:text-primary hover:underline"
+            >
+              {tagMode === "all" ? "同时包含" : "任一标签"}
+            </button>
+            {activeTagIds.map((tagId) => {
+              const name = tagById.get(tagId)?.name ?? `#${tagId}`;
+              return (
+                <span
+                  key={tagId}
+                  className="inline-flex items-center gap-1 rounded-full border border-primary/40 bg-primary/10 px-2 py-0.5"
+                >
+                  {name}
+                  <button
+                    type="button"
+                    aria-label={`移除标签 ${name}`}
+                    onClick={() => toggleTagFilter(tagId)}
+                    className="text-muted-foreground hover:text-destructive"
+                  >
+                    ×
+                  </button>
+                </span>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => setActiveTagIds([])}
+              className="text-muted-foreground underline-offset-2 hover:text-primary hover:underline"
+            >
+              清空
+            </button>
+          </div>
+        ) : null}
 
         <div className="flex flex-wrap items-center gap-2">
           <Input className="w-36" aria-label="筛选名称" placeholder="常用筛选名称" maxLength={40} value={presetName} onChange={event => setPresetName(event.target.value)} />
@@ -1205,9 +1317,10 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
               selected={selectedIds.has(game.id)}
               onToggleSelected={toggleSelected}
               focused={game.id === focusedGameId}
-              onFocusEntry={() => setFocusIndex(renderedGames.indexOf(game))}
+              onFocusEntry={() => setFocusedId(game.id)}
               onOpenContextMenu={openContextMenu}
-              dragInteraction={folderPage?folderDrag.gameProps(selectedIds.has(game.id)?visibleSelection(selectedIds,visibleGames):[game.id]):undefined}
+              onTagClick={toggleTagFilter}
+              dragInteraction={folderPage ? folderDrag.gameProps(selectedIds.has(game.id) ? selectedVisibleIds : [game.id]) : undefined}
             />
           ))}
         </div>
@@ -1238,9 +1351,10 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
               selected={selectedIds.has(game.id)}
               onToggleSelected={toggleSelected}
               focused={game.id === focusedGameId}
-              onFocusEntry={() => setFocusIndex(renderedGames.indexOf(game))}
+              onFocusEntry={() => setFocusedId(game.id)}
               onOpenContextMenu={openContextMenu}
-              dragInteraction={folderPage?folderDrag.gameProps(selectedIds.has(game.id)?visibleSelection(selectedIds,visibleGames):[game.id]):undefined}
+              onTagClick={toggleTagFilter}
+              dragInteraction={folderPage ? folderDrag.gameProps(selectedIds.has(game.id) ? selectedVisibleIds : [game.id]) : undefined}
             />
           ))}
           </div>
@@ -1248,7 +1362,7 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
       )}
 
       {!loading && renderCount < visibleGames.length && !folderOverview ? <div className="flex flex-col items-center gap-2 py-4">
-        <Button variant="outline" onClick={revealMore}>加载更多（已显示 {renderCount} / {visibleGames.length}）</Button>
+        <Button variant="outline" onClick={() => revealThrough(renderCount)}>加载更多（已显示 {renderCount} / {visibleGames.length}）</Button>
         <p className="text-xs text-muted-foreground">搜索、筛选和全选仍覆盖全部 {visibleGames.length} 部匹配游戏。</p>
       </div> : null}
 

@@ -13,8 +13,9 @@ fn validate_png(bytes: &[u8]) -> CmdResult<()> {
         || !bytes.ends_with(b"\0\0\0\0IEND\xaeB`\x82") {
         return Err(CmdError("分享图片无效或超过 24 MB，请减少每张图片的内容。".into()));
     }
-    let width = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
-    let height = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
+    // The length check above guarantees 24 readable bytes, so index directly.
+    let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+    let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
     if width == 0 || height == 0 || width > 6000 || height > 16000 || u64::from(width) * u64::from(height) > 30_000_000 {
         return Err(CmdError("分享图片尺寸无效，请重新生成。".into()));
     }

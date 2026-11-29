@@ -324,7 +324,8 @@ fn numeric_id(value: &str) -> CmdResult<&str> {
 /// Scrape the topic list of a subject.
 pub async fn topics(subject_id: &str) -> CmdResult<Vec<TwodfanTopic>> {
     let subject_id = numeric_id(subject_id)?;
-    let url = reqwest::Url::parse(&format!("https://2dfan.com/subjects/{subject_id}/topics")).unwrap();
+    let url = reqwest::Url::parse(&format!("https://2dfan.com/subjects/{subject_id}/topics"))
+        .map_err(|_| CmdError("2DFan 帖子列表地址无效".into()))?;
     parse_topics(&fetch(url).await?)
 }
 
@@ -337,13 +338,15 @@ pub async fn topic(topic_id: i64) -> CmdResult<TwodfanTopicContent> {
         return Err(CmdError("2DFan 帖子 ID 必须为正整数".into()));
     }
     const MAX_PAGES: u32 = 30;
-    let first_url = reqwest::Url::parse(&format!("https://2dfan.com/topics/{topic_id}")).unwrap();
+    let first_url = reqwest::Url::parse(&format!("https://2dfan.com/topics/{topic_id}"))
+        .map_err(|_| CmdError("2DFan 帖子地址无效".into()))?;
     let first = fetch(first_url).await?;
     let (title, author, published_at) = parse_header(&first, topic_id);
     let page_count = page_count(&first).clamp(1, MAX_PAGES);
     let mut blocks = parse_blocks(&first)?;
     for page in 2..=page_count {
-        let url = reqwest::Url::parse(&format!("https://2dfan.com/topics/{topic_id}?page={page}")).unwrap();
+        let url = reqwest::Url::parse(&format!("https://2dfan.com/topics/{topic_id}?page={page}"))
+            .map_err(|_| CmdError("2DFan 帖子分页地址无效".into()))?;
         let html = fetch(url).await?;
         blocks.extend(parse_blocks(&html)?);
     }

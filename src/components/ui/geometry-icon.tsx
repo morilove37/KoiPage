@@ -1,7 +1,7 @@
 import type { SVGProps } from "react";
 import { cn } from "@/lib/utils";
 
-export type GeometryIconName = "mail" | "search" | "assistant" | "home" | "library" | "folder" | "tools" | "tags" | "friends" | "settings" | "clock" | "play" | "check" | "bookmark" | "calendar" | "chart" | "stop" | "history" | "cake" | "arrow-left" | "close";
+export type GeometryIconName = "mail" | "search" | "assistant" | "home" | "library" | "folder" | "tools" | "tags" | "friends" | "settings" | "clock" | "play" | "check" | "bookmark" | "calendar" | "chart" | "stop" | "history" | "cake" | "heart" | "arrow-left" | "arrow-up" | "close";
 
 /** Small geometric glyphs share the text color and a consistent 24px grid. */
 export function GeometryIcon({ name, className, ...props }: SVGProps<SVGSVGElement> & { name: GeometryIconName }) {
@@ -28,6 +28,7 @@ export function GeometryIcon({ name, className, ...props }: SVGProps<SVGSVGEleme
       {name === "chart" ? <><path d="M3 3v18h18" /><rect x="6" y="12" width="3" height="6" rx=".5" /><rect x="12" y="8" width="3" height="10" rx=".5" /><rect x="18" y="4" width="3" height="14" rx=".5" /></> : null}
       {name === "stop" ? <><rect x="4" y="4" width="16" height="16" rx="4" /><rect x="9" y="9" width="6" height="6" rx=".5" fill="currentColor" stroke="none" /></> : null}
       {name === "history" ? <><path d="M4 8a9 9 0 1 1-1 8M3 3v6h6" /><path d="M12 7v5l3 2" /></> : null}
+      {name === "heart" ? <><path d="M12 20.5S3.5 15.2 3.5 9.4A4.9 4.9 0 0 1 12 6.2a4.9 4.9 0 0 1 8.5 3.2c0 5.8-8.5 11.1-8.5 11.1Z" /><path d="M12 20.5S3.5 15.2 3.5 9.4A4.9 4.9 0 0 1 12 6.2a4.9 4.9 0 0 1 8.5 3.2c0 5.8-8.5 11.1-8.5 11.1Z" fill="currentColor" opacity=".16" stroke="none" /></> : null}
     </svg>
   );
 }

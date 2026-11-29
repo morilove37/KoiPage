@@ -9,7 +9,6 @@ import type { GeometryIconName } from "@/components/ui/geometry-icon";
 import { cn } from "@/lib/utils";
 import { loadBackdrop, syncBackdrop } from "@/lib/backdrop";
 import { appearanceApplied } from "@/lib/startup-appearance";
-import { syncAssetScope } from "@/lib/db";
 import { loadLocalizationPreference } from "@/lib/localization";
 import { BRAND } from "@/lib/brand";
 import { CloseBehaviorDialog } from "@/features/window/CloseBehaviorDialog";
@@ -18,6 +17,7 @@ import type { RefreshState } from "@/features/metadata/metadata-refresh-state";
 import { useAppStore } from "@/store/app";
 import { useGameProcessSync } from "@/features/launch/useGameProcess";
 import { allowsGameContextEvent } from '@/features/library/context-menu';
+import { home, library, gameDetail, tools, tags, settings, friends, friendProfile, pageForPath } from '@/routes/pages';
 
 /**
  * Application shell: sidebar navigation + routed page area.
@@ -34,14 +34,14 @@ import { allowsGameContextEvent } from '@/features/library/context-menu';
  *   /settings         设置
  */
 
-const HomePage = lazy(() => import("@/features/home/HomePage"));
-const LibraryPage = lazy(() => import("@/features/library/LibraryPage"));
-const GameDetailPage = lazy(() => import("@/features/detail/GameDetailPage"));
-const ToolsPage = lazy(() => import("@/features/tools/ToolsPage"));
-const TagsPage = lazy(() => import("@/features/tags/TagsPage"));
-const SettingsPage = lazy(() => import("@/features/settings/SettingsPage"));
-const FriendsPage = lazy(() => import("@/features/friends/FriendsPage"));
-const FriendProfilePage = lazy(() => import("@/features/friends/FriendProfilePage"));
+const { Page: HomePage } = home;
+const { Page: LibraryPage } = library;
+const { Page: GameDetailPage } = gameDetail;
+const { Page: ToolsPage } = tools;
+const { Page: TagsPage } = tags;
+const { Page: SettingsPage } = settings;
+const { Page: FriendsPage } = friends;
+const { Page: FriendProfilePage } = friendProfile;
 
 /**
  * Resident shell components (dialogs + background runtimes) are code-split too.
@@ -103,7 +103,14 @@ function PageFallback() {
   );
 }
 
-export default function App() {
+function PageReady({ pathname, onReady }: { pathname: string; onReady: () => void }) {
+  useEffect(() => {
+    if (pageForPath(pathname)) onReady();
+  }, [pathname, onReady]);
+  return null;
+}
+
+export default function App({ onPageReady }: { onPageReady: () => void }) {
   useGameProcessSync();
   const { pathname } = useLocation();
   const pathnameRef = useRef(pathname);
@@ -191,15 +198,10 @@ export default function App() {
     };
   }, []);
 
-  // Runtime scope is not persisted; restore access to saved cover files. The
-  // stored glass wallpaper was already granted before the first paint, so only
-  // re-grant it when that bootstrap did not run (it failed, or a hot reload
-  // remounted the shell without re-running `main.tsx`).
+  // The startup snapshot normally grants the saved glass wallpaper before the
+  // first page. Retry here if applying the snapshot failed.
   useEffect(() => {
     void loadLocalizationPreference().catch(cause => console.warn("[localization] settings:", cause));
-    syncAssetScope().catch((cause) => {
-      console.warn("[asset-scope] sync failed:", cause);
-    });
     if (appearanceApplied()) return;
     void (async () => {
       try {
@@ -300,6 +302,7 @@ export default function App() {
               <Route path="/settings" element={<SettingsPage />} />
               <Route path="*" element={<Navigate to="/home" replace />} />
             </Routes>
+            <PageReady pathname={pathname} onReady={onPageReady} />
           </Suspense>
         </ErrorBoundary>
       </main>

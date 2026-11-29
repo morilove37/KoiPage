@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { libraryRenderCount, LIBRARY_RENDER_BATCH } from '../src/features/library/render-window.ts';
+import { libraryRenderCount, libraryRenderCountForFocus, LIBRARY_RENDER_BATCH } from '../src/features/library/render-window.ts';
 
 test('large libraries initially mount one batch and can reveal every result', () => {
   const ids = Array.from({ length: 10000 }, (_, id) => id);
@@ -16,4 +16,12 @@ test('restored counts keep scrollable results and shrink safely after filtering'
   assert.equal(libraryRenderCount(23, 600), 23);
   assert.equal(libraryRenderCount(0, 120), 0);
   for (const invalid of [NaN, Infinity, -1]) assert.equal(libraryRenderCount(1000, invalid), LIBRARY_RENDER_BATCH);
+});
+
+test('keyboard navigation grows the rendered prefix only as far as the target batch', () => {
+  assert.equal(libraryRenderCountForFocus(365, 120, 119), 120);
+  assert.equal(libraryRenderCountForFocus(365, 120, 120), 240);
+  assert.equal(libraryRenderCountForFocus(365, 120, 364), 365);
+  assert.equal(libraryRenderCountForFocus(365, 240, 0), 240);
+  assert.equal(libraryRenderCountForFocus(0, 0, -1), 0);
 });

@@ -17,7 +17,7 @@ import {RegistrationConsent} from '@/features/legal/RegistrationConsent';
 import {emptyRegistrationConsent,isRegistrationConsentValid,isPolicyService} from '@/features/legal/consent';
 import * as api from './api';
 import {startFriendsPolling} from './polling';
-import {clearSnapshotCache,createSnapshotController,elapsedSeconds,normalizePrivacy,sortFriends} from './model';
+import {clearSnapshotCache,createSnapshotController,elapsedSeconds,normalizePrivacy,readFriendsSnapshot,sortFriends} from './model';
 import {useFriendsStore} from './store';
 import {FriendAvatar as Avatar} from './FriendAvatar';
 import {avatarPreset} from './avatar-catalog';
@@ -47,7 +47,7 @@ export default function FriendsPage(){
   const mail=useMailbox(account?.id);
   const toast=useToast();
   useEffect(()=>{setSearchResults(null);setAddTarget(null);setReportTarget(null);setConfirm(null);setNewPassword('');},[account?.id]);
-  const [viewState,setViewState]=useState<{accountId:string;value:ViewSnapshot|null}>({accountId:account?.id??'',value:null}),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+  const [viewState,setViewState]=useState<{accountId:string;value:ViewSnapshot|null}>(()=>({accountId:account?.id??'',value:account?readFriendsSnapshot(account.id):null})),[error,setError]=useState(''),[busy,setBusy]=useState(false);
   const view=viewState.accountId===account?.id?viewState.value:null;
   const [mode,setMode]=useState<'login'|'register'|'reset'>('login'),[username,setUsername]=useState(''),[password,setPassword]=useState(''),[resetCode,setResetCode]=useState('');
   const [registrationConsent,setRegistrationConsent]=useState(emptyRegistrationConsent);

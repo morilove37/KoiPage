@@ -102,7 +102,7 @@ pub async fn run<C: Api>(
     }
     let mut counts = HashMap::<i64, usize>::new();
     for row in &eligible {
-        *counts.entry(row.subject_id().unwrap()).or_default() += 1;
+        if let Some(subject) = row.subject_id() { *counts.entry(subject).or_default() += 1; }
     }
     for old in eligible {
         let row = match store::row(db, old.game_id).await {
@@ -204,7 +204,10 @@ async fn sync_one<C: Api>(
     let chosen = match resolution {
         Some(side @ ("local" | "remote")) => {
             let selected = if side == "local" { &local } else { &remote };
-            let fields = &stored_conflict.as_ref().unwrap().fields;
+            // A resolution cannot exist without a stored conflict, so this slice is
+            // only empty in the defensive case: neither side wins a field and the
+            // merged value is returned untouched.
+            let fields: &[String] = stored_conflict.as_ref().map_or(&[], |conflict| conflict.fields.as_slice());
             if fields
                 .iter()
                 .any(|f| f == "collection" || f == "remote_changed")

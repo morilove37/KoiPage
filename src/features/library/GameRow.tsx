@@ -11,6 +11,7 @@ import { openGameWithTransition } from "@/lib/game-opening";
 import { GAME_STATUS_LABELS, formatPlayTime, isFavorite } from "@/types/game";
 import type { Game, Tag } from "@/types/game";
 import { isContextMenuKey } from './context-menu';
+import { isHighlightedChip, orderTagChips } from './tag-chips';
 
 export interface GameRowProps {
   game: Game;
@@ -25,6 +26,10 @@ export interface GameRowProps {
   onFocusEntry?: () => void;
   dragInteraction?:HTMLAttributes<HTMLElement>;
   onOpenContextMenu?: (game: Game, event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>) => void;
+  /** Filter the library by this tag; same contract as `GameCard.onTagClick`. */
+  onTagClick?: (tagId: number) => void;
+  /** Tags a search matched: theme-coloured and moved ahead of the other chips. */
+  highlightTagIds?: readonly number[];
 }
 
 /** Formats an ISO8601 timestamp for the "last played" column. */
@@ -51,6 +56,8 @@ export function GameRow({
   onFocusEntry,
   dragInteraction,
   onOpenContextMenu,
+  onTagClick,
+  highlightTagIds,
 }: GameRowProps) {
   const favorite = isFavorite(game);
   const { archived } = useGameInstallation(game.id);
@@ -120,11 +127,34 @@ export function GameRow({
         {archived ? <Badge variant="secondary" className="mt-1">已卸载 / 已归档</Badge> : null}
         {tags.length > 0 ? (
           <div className="mt-0.5 flex flex-nowrap gap-1 overflow-hidden" title={tags.map(tag => tag.name).join('、')}>
-            {tags.slice(0, 4).map((tag) => (
-              <Badge key={tag.id} color={tag.color} variant="outline" className="max-w-36 shrink-0 truncate whitespace-nowrap">
-                {tag.name}
-              </Badge>
-            ))}
+            {orderTagChips(tags, highlightTagIds, 4).visible.map((tag) => {
+              const highlighted = isHighlightedChip(tag, highlightTagIds);
+              const chip = (
+                <Badge
+                  color={highlighted ? null : tag.color}
+                  variant={highlighted ? "default" : "outline"}
+                  className="max-w-36 shrink-0 truncate whitespace-nowrap"
+                >
+                  {tag.name}
+                </Badge>
+              );
+              if (!onTagClick) return <span key={tag.id}>{chip}</span>;
+              return (
+                <button
+                  key={tag.id}
+                  type="button"
+                  onClick={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    onTagClick(tag.id);
+                  }}
+                  title={`按标签筛选：${tag.name}`}
+                  className="shrink-0 cursor-pointer rounded-full transition-[filter] duration-120 hover:brightness-110"
+                >
+                  {chip}
+                </button>
+              );
+            })}
           </div>
         ) : game.originalTitle ? (
           <p className="line-clamp-1 text-xs text-muted-foreground">

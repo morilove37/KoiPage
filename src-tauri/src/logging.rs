@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::io::{self, Write};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex, OnceLock};
 use serde::{Deserialize, Serialize};
 
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
@@ -56,7 +56,8 @@ impl LogStore {
         for index in (0..self.max_files).rev() {
             let path = self.path(index);
             if !path.exists() { continue; }
-            output.push_str(&format!("--- {} ---\n", path.file_name().unwrap().to_string_lossy()));
+            let name = path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
+            output.push_str(&format!("--- {name} ---\n"));
             for line in std::fs::read_to_string(path)?.lines() {
                 if let Ok(entry) = serde_json::from_str::<Entry>(line) {
                     output.push_str(&redact(&format!("{} [{}] [{}] {}\n", entry.time, entry.level, entry.module, entry.message)));
@@ -67,22 +68,30 @@ impl LogStore {
         std::fs::write(target, output)
     }
 }
+/// The redaction rules, compiled once.
+///
+/// These patterns are compile-time literals, so a failure means the source itself
+/// is broken. Compiling lazily into an `Option` keeps that case out of the panic
+/// path: `redact` then drops the payload instead of writing a secret to disk.
+struct Redaction { quoted: regex::Regex, auth: regex::Regex, secrets: regex::Regex, bearer: regex::Regex, url_auth: regex::Regex }
+
+static REDACTION: LazyLock<Option<Redaction>> = LazyLock::new(|| {
+    Some(Redaction {
+        quoted: regex::Regex::new(r#"(?i)((?:api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|password|secret|token)["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')"#).ok()?,
+        auth: regex::Regex::new(r#"(?i)(\bauthorization\s*[:=]\s*)(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]+"#).ok()?,
+        secrets: regex::Regex::new(r#"(?i)((?:api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|password|secret|token)["']?\s*[:=]\s*["']?(?:bearer\s+)?)(\[REDACTED\]|[^\s"'&,;}\]]+)"#).ok()?,
+        bearer: regex::Regex::new(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+").ok()?,
+        url_auth: regex::Regex::new(r"(?i)(https?://)[^/\s:@]+:[^/\s@]+@").ok()?,
+    })
+});
+
 pub fn redact(message: &str) -> String {
-    static SECRETS: OnceLock<regex::Regex> = OnceLock::new();
-    static QUOTED: OnceLock<regex::Regex> = OnceLock::new();
-    static AUTH: OnceLock<regex::Regex> = OnceLock::new();
-    static BEARER: OnceLock<regex::Regex> = OnceLock::new();
-    static URL_AUTH: OnceLock<regex::Regex> = OnceLock::new();
-    let quoted = QUOTED.get_or_init(|| regex::Regex::new(r#"(?i)((?:api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|password|secret|token)["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')"#).unwrap());
-    let auth = AUTH.get_or_init(|| regex::Regex::new(r#"(?i)(\bauthorization\s*[:=]\s*)(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]+"#).unwrap());
-    let secrets = SECRETS.get_or_init(|| regex::Regex::new(r#"(?i)((?:api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|password|secret|token)["']?\s*[:=]\s*["']?(?:bearer\s+)?)(\[REDACTED\]|[^\s"'&,;}\]]+)"#).unwrap());
-    let bearer = BEARER.get_or_init(|| regex::Regex::new(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+").unwrap());
-    let url_auth = URL_AUTH.get_or_init(|| regex::Regex::new(r"(?i)(https?://)[^/\s:@]+:[^/\s@]+@").unwrap());
-    let value = quoted.replace_all(message, "${1}\"[REDACTED]\"");
-    let value = auth.replace_all(&value, "${1}[REDACTED]");
-    let value = secrets.replace_all(&value, "${1}[REDACTED]");
-    let value = bearer.replace_all(&value, "Bearer [REDACTED]");
-    url_auth.replace_all(&value, "${1}[REDACTED]@").into_owned()
+    let Some(rules) = REDACTION.as_ref() else { return "[redaction unavailable]".to_string() };
+    let value = rules.quoted.replace_all(message, "${1}\"[REDACTED]\"");
+    let value = rules.auth.replace_all(&value, "${1}[REDACTED]");
+    let value = rules.secrets.replace_all(&value, "${1}[REDACTED]");
+    let value = rules.bearer.replace_all(&value, "Bearer [REDACTED]");
+    rules.url_auth.replace_all(&value, "${1}[REDACTED]@").into_owned()
 }
 
 fn directory() -> PathBuf {

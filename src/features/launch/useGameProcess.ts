@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import type { GameExitedPayload } from "@/features/io/io";
 import { useAppStore } from "@/store/app";
+import { startVisibilityInterval } from "@/lib/visibility-interval";
 import { gameProcesses } from "./game-process";
 import type { GameProcessState } from "./process-state";
 
@@ -71,10 +72,12 @@ export function useGameProcessSync() {
       if (document.visibilityState === "hidden") return;
       for (const id of ids) refresh(id);
     };
-    const timer = window.setInterval(refreshRunning, 5000);
+    // A hidden window has no launches to reconcile; the scheduler stops the
+    // timer outright and refreshes once when the window comes back.
+    const stop = startVisibilityInterval(5000, refreshRunning);
     window.addEventListener("focus", refreshRunning);
     return () => {
-      window.clearInterval(timer);
+      stop();
       window.removeEventListener("focus", refreshRunning);
     };
   }, [runningIds]);

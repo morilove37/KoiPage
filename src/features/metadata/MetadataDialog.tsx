@@ -204,7 +204,7 @@ export default function MetadataDialog({
       cancelled = true;
     };
   }, [open, gameId, initialQuery, autoSearchOnOpen, initialMode, draft?.installPath]);
-  const { t, enabled: localizationEnabled } = useLocalizedTags();
+  const { t, enabled: localizationEnabled } = useLocalizedTags(open && (detail?.tags.length ?? 0) > 0);
   // Use the submitted query that produced these candidates. Editing the input
   // without searching again must not attach an unrelated name to stale results.
   const searchName = searchedTitle || query.trim() || draft?.title.trim() || initialQuery?.trim() || "";

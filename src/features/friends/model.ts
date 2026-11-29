@@ -36,19 +36,49 @@ export function sortFriends(friends:readonly Friend[]):Friend[]{
   return [...friends].sort((a,b)=>rank(b)-rank(a)||a.nickname.localeCompare(b.nickname,'zh-CN')||a.id.localeCompare(b.id));
 }
 const snapshotCache=new Map<string,ViewSnapshot>();
+const snapshotPreloads=new Map<string,Promise<void>>();
+
+export function readFriendsSnapshot(accountId:string):ViewSnapshot|null{
+  return snapshotCache.get(accountId)??null;
+}
+
+export function preloadFriendsSnapshot(accountId:string,load:()=>Promise<Snapshot>,isCurrent:()=>boolean):Promise<void>{
+  if(snapshotCache.has(accountId)||!isCurrent())return Promise.resolve();
+  const pending=snapshotPreloads.get(accountId);
+  if(pending)return pending;
+  const request=Promise.resolve().then(load).then(snapshot=>{
+    if(snapshotPreloads.get(accountId)!==request||!isCurrent()||snapshotCache.has(accountId))return;
+    if(!snapshot.unchanged&&snapshot.me.id===accountId){
+      snapshotCache.set(accountId,{...snapshot,receivedAt:Date.now(),stale:false});
+    }
+  }).catch(()=>{}).finally(()=>{
+    if(snapshotPreloads.get(accountId)===request)snapshotPreloads.delete(accountId);
+  });
+  snapshotPreloads.set(accountId,request);
+  return request;
+}
 
 export function createSnapshotController(deps:{accountId:string;load:(revision:string|null)=>Promise<Snapshot>;onChange:(value:ViewSnapshot|null)=>void;onError:(error:unknown)=>void;now?:()=>number}){
-  let view=snapshotCache.get(deps.accountId)??null,epoch=0,pending:Promise<void>|undefined;
+  let view=readFriendsSnapshot(deps.accountId),epoch=0,pending:Promise<void>|undefined;
   const now=deps.now??Date.now;
   if(view)deps.onChange(view);
   function publish(){if(view)snapshotCache.set(deps.accountId,view);else snapshotCache.delete(deps.accountId);deps.onChange(view);}
-  function reset(){epoch++;view=null;pending=undefined;snapshotCache.delete(deps.accountId);deps.onChange(null);}
+  function reset(){epoch++;view=null;pending=undefined;clearSnapshotCache(deps.accountId);deps.onChange(null);}
   function dispose(){epoch++;pending=undefined;}
   function refresh():Promise<void>{
     if(pending)return pending;
     const generation=epoch;
     const request=(async()=>{
-      try{const next=await deps.load(view?.revision??null);if(generation!==epoch)return;view=mergeSnapshot(view,next,now());publish();}
+      try{
+        const preload=snapshotPreloads.get(deps.accountId);
+        if(!view&&preload){
+          await preload;
+          if(generation!==epoch)return;
+          view=readFriendsSnapshot(deps.accountId);
+          if(view){deps.onChange(view);return;}
+        }
+        const next=await deps.load(view?.revision??null);if(generation!==epoch)return;view=mergeSnapshot(view,next,now());publish();
+      }
       catch(error){if(generation!==epoch)return;if(String(error).includes('FRIENDS_SESSION')){view=null;}else if(view){view={...view,stale:true};}publish();deps.onError(error);}
     })().finally(()=>{if(pending===request)pending=undefined;});
     pending=request;return request;
@@ -57,7 +87,8 @@ export function createSnapshotController(deps:{accountId:string;load:(revision:s
 }
 
 export function clearSnapshotCache(accountId?:string){
-  if(accountId)snapshotCache.delete(accountId);else snapshotCache.clear();
+  if(accountId){snapshotCache.delete(accountId);snapshotPreloads.delete(accountId);}
+  else{snapshotCache.clear();snapshotPreloads.clear();}
 }
 
 /** Each page/filter request owns its result; stale requests cannot restore a revoked library. */

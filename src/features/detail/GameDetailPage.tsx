@@ -39,7 +39,6 @@ import {
   gameGet,
   gameUpdate,
   playSessionsList,
-  tagsList,
 } from "@/lib/db";
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/store/app";
@@ -60,6 +59,29 @@ import { GuidePanel } from "./GuidePanel";
 import { RelationsPanel } from "./RelationsPanel";
 import { detailFields, detailPatchFor, launchPathUnavailable } from "./detail-edits";
 import type { DetailSection, GamePathState } from "./detail-edits";
+import { useDetailTags } from "./useDetailTags";
+
+const detailTabs = ["info", "guide", "files", "tags", "history", "saves"];
+
+function requestedTab(params: URLSearchParams): string {
+  const requested = params.get("tab");
+  return requested && detailTabs.includes(requested) ? requested : "info";
+}
+
+function DetailLoadStatus({ label, error, onRetry }: { label: string; error: string | null; onRetry: () => void }) {
+  if (error === null) return <p role="status" className="text-xs text-muted-foreground">{label}</p>;
+  return <div className="flex flex-wrap items-center gap-2">
+    <p role="alert" className="text-xs text-destructive">{error}</p>
+    <Button size="sm" variant="outline" onClick={onRetry}>重试</Button>
+  </div>;
+}
+
+type HistoryResult = {
+  gameId: number;
+  revision: number;
+  rows: PlaySession[] | null;
+  error: string | null;
+};
 
 /** Form state: every field is a string so inputs stay controlled and empty-able. */
 interface FormState {
@@ -131,8 +153,9 @@ export default function GameDetailPage() {
   const [game, setGame] = useState<GameDetail | null>(null);
   const [coverSize, setCoverSize] = useState<{ path: string | null; width: number; height: number } | null>(null);
   const cropEditor = useCoverCropEditor({ gameId, sourcePath: game?.coverPath ?? null, title: game?.title ?? '', dimensions: coverSize });
-  const [allTags, setAllTags] = useState<Tag[]>([]);
-  const [sessions, setSessions] = useState<PlaySession[]>([]);
+  const [sessionRevision, setSessionRevision] = useState(0);
+  const [sessionResult, setSessionResult] = useState<HistoryResult | null>(null);
+  const sessionRead = useRef<{ gameId: number; revision: number; promise: Promise<PlaySession[]> } | null>(null);
   const [form, setForm] = useState<FormState | null>(null);
   const formBaseline = useRef<FormState | null>(null);
   const tagBaseline = useRef<number[]>([]);
@@ -140,7 +163,7 @@ export default function GameDetailPage() {
   const [newTagName, setNewTagName] = useState("");
   const [pendingTagNames, setPendingTagNames] = useState<string[]>([]);
   const [tagError, setTagError] = useState<string | null>(null);
-  const [tab, setTab] = useState("info");
+  const [tab, setTab] = useState(() => requestedTab(searchParams));
   const contentRef = useRef<HTMLDivElement>(null);
   const tabsRef = useRef<HTMLDivElement>(null);
   const moreActions = useRef<HTMLDetailsElement>(null);
@@ -158,8 +181,7 @@ export default function GameDetailPage() {
   }, [gameId]);
 
   useEffect(() => {
-    const requested = searchParams.get("tab");
-    setTab(requested && ["info", "guide", "files", "tags", "history", "saves"].includes(requested) ? requested : "info");
+    setTab(requestedTab(searchParams));
     contentRef.current?.scrollTo({ top: 0, behavior: "instant" });
   }, [searchParams]);
 
@@ -184,6 +206,42 @@ export default function GameDetailPage() {
   const launching = process.status === "starting";
   const [error, setError] = useState<string | null>(null);
   const toast = useToast();
+  const loadRequest = useRef(0);
+  const quietRequest = useRef(0);
+  const loadingGame = useRef(true);
+  const quietRefreshQueued = useRef(false);
+  const needsTags = game?.id === gameId && (tab === "tags" || (tab === "info" && game.tags.length > 0));
+  const tagCatalog = useDetailTags(needsTags ? gameId : null, game?.tags);
+  const allTags = tagCatalog.tags;
+  const tagCatalogReady = !tagCatalog.loading && tagCatalog.error === null;
+  const { t } = useLocalizedTags(needsTags && allTags.length > 0);
+  const visibleHistory = !loading && game?.id === gameId && tab === "history";
+  const historyResult = sessionResult?.gameId === gameId ? sessionResult : null;
+  const historySettled = historyResult?.revision === sessionRevision;
+  const historyError = historySettled ? historyResult.error : null;
+
+  const refreshHistory = useCallback(() => setSessionRevision(value => value + 1), []);
+
+  useEffect(() => {
+    if (!visibleHistory || historySettled) return;
+    let pending = sessionRead.current;
+    if (pending?.gameId !== gameId || pending.revision !== sessionRevision) {
+      pending = { gameId, revision: sessionRevision, promise: playSessionsList(gameId, 50) };
+      sessionRead.current = pending;
+    }
+    let active = true;
+    void pending.promise.then(rows => {
+      if (active) setSessionResult({ gameId, revision: sessionRevision, rows, error: null });
+    }).catch(cause => {
+      if (!active) return;
+      setSessionResult(current => ({
+        gameId, revision: sessionRevision,
+        rows: current?.gameId === gameId ? current.rows : null,
+        error: errorMessage(cause),
+      }));
+    });
+    return () => { active = false; };
+  }, [gameId, historySettled, sessionRevision, visibleHistory]);
 
   const checkedPathKey = JSON.stringify([game?.id, game?.exePath, game?.installPath]);
   const savedGameId = game?.id;
@@ -214,25 +272,41 @@ export default function GameDetailPage() {
     const idx = (window.history.state as { idx?: number } | null)?.idx;
     canGoBackRef.current = typeof idx === "number" && idx > 0;
   }
-  const { t } = useLocalizedTags();
+  /** Refresh the saved game while leaving its drafts and open dialogs intact. */
+  const refreshSavedGame = useCallback(async () => {
+    if (!Number.isFinite(gameId)) return;
+    // A game event received during the first read must still be reflected once
+    // that read establishes the draft baseline.
+    if (loadingGame.current) {
+      quietRefreshQueued.current = true;
+      return;
+    }
+    const loadVersion = loadRequest.current;
+    const request = ++quietRequest.current;
+    try {
+      const detail = await gameGet(gameId);
+      if (loadVersion === loadRequest.current && request === quietRequest.current) {
+        setGame(current => current?.id === gameId ? detail : current);
+      }
+    } catch {
+      // A failed background refresh leaves the last saved state in place.
+    }
+  }, [gameId]);
 
   const load = useCallback(async () => {
+    const request = ++loadRequest.current;
     if (!Number.isFinite(gameId)) {
       setError(`无效的游戏 ID：${id ?? ""}`);
       setLoading(false);
       return;
     }
+    loadingGame.current = true;
     setLoading(true);
     setError(null);
     try {
-      const [detail, tagList, sessionList] = await Promise.all([
-        gameGet(gameId),
-        tagsList(),
-        playSessionsList(gameId, 50),
-      ]);
+      const detail = await gameGet(gameId);
+      if (request !== loadRequest.current) return;
       setGame(detail);
-      setAllTags(tagList);
-      setSessions(sessionList);
       const draft = toForm(detail);
       formBaseline.current = draft;
       tagBaseline.current = detail.tags;
@@ -242,14 +316,22 @@ export default function GameDetailPage() {
       setPendingTagNames([]);
       setTagError(null);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      if (request === loadRequest.current) setError(errorMessage(cause));
     } finally {
-      setLoading(false);
+      if (request === loadRequest.current) {
+        loadingGame.current = false;
+        setLoading(false);
+        if (quietRefreshQueued.current) {
+          quietRefreshQueued.current = false;
+          void refreshSavedGame();
+        }
+      }
     }
-  }, [gameId, id]);
+  }, [gameId, id, refreshSavedGame]);
 
   useEffect(() => {
     void load();
+    return () => { loadRequest.current++; };
   }, [load]);
 
   /** Back out of the detail view, preferring the real previous page. */
@@ -263,29 +345,10 @@ export default function GameDetailPage() {
     });
   }, [gameId, navigate]);
 
-  /**
-   * Re-read the game and its sessions **without** the full-page loading state.
-   *
-   * `load()` sets `loading`, and the render path early-returns a full-page
-   * 「载入中…」 while it is true — which unmounts any open dialog. That is fine
-   * for navigation but wrong when a launch or a process exit happens while the
-   * launch dialog is on screen, so this lighter path keeps the modal alive and
-   * just updates the numbers behind it.
-   */
-  const refreshQuietly = useCallback(async () => {
-    if (!Number.isFinite(gameId)) return;
-    try {
-      const [detail, sessionList] = await Promise.all([
-        gameGet(gameId),
-        playSessionsList(gameId, 50),
-      ]);
-      setGame(detail);
-      setSessions(sessionList);
-    } catch {
-      // A failed background refresh must not surface as a page error; the next
-      // explicit action will retry.
-    }
-  }, [gameId]);
+  const refreshQuietly = useCallback(() => {
+    refreshHistory();
+    void refreshSavedGame();
+  }, [refreshHistory, refreshSavedGame]);
 
   const lastPlayTimeRevision = useRef(playTimeRevision);
   useEffect(() => {
@@ -298,20 +361,16 @@ export default function GameDetailPage() {
 
   useEffect(() => {
     let alive = true;
-    let request = 0;
     let unlisten: UnlistenFn | undefined;
     void listen<SyncReport>('bangumi-sync-updated', ({ payload }) => {
       if (!alive || (payload.downloaded <= 0 && payload.errors <= 0)) return;
-      const currentRequest = ++request;
       // Refresh saved state only; personal sync must never reset the draft.
-      void gameGet(gameId).then(detail => {
-        if (alive && currentRequest === request) setGame(detail);
-      }).catch(() => {});
+      void refreshSavedGame();
     }).then(cleanup => {
       if (alive) unlisten = cleanup; else cleanup();
     }).catch(() => {});
-    return () => { alive = false; request++; unlisten?.(); };
-  }, [gameId]);
+    return () => { alive = false; unlisten?.(); };
+  }, [refreshSavedGame]);
 
   /**
    * Play time is accumulated by the Rust side when the launched process exits,
@@ -324,7 +383,7 @@ export default function GameDetailPage() {
     let cancelled = false;
 
     void listen<GameExitedPayload>("game-exited", (event) => {
-      if (event.payload.gameId !== gameId) return;
+      if (cancelled || event.payload.gameId !== gameId) return;
       void refreshQuietly();
     })
       .then((dispose) => {
@@ -349,7 +408,7 @@ export default function GameDetailPage() {
   }, [allTags]);
 
   const addTag = () => {
-    if (saving) return;
+    if (saving || !tagCatalogReady) return;
     const name = newTagName.trim();
     if (!name) {
       setTagError("请输入标签名称。");
@@ -427,6 +486,7 @@ export default function GameDetailPage() {
 
   const save = async (section: DetailSection) => {
     if (!game || !form || saving || statusPending.current) return;
+    if (section === "tags" && !tagCatalogReady) return;
     if (section === "info") {
       if (!form.title.trim()) { setError("标题不能为空。"); return; }
       const rating = Number(form.rating);
@@ -444,15 +504,16 @@ export default function GameDetailPage() {
     try {
       const updated = await gameUpdate(gameId, patch);
       if (section === "tags") {
-        const [detail, tagList] = await Promise.all([gameGet(gameId), tagsList()]);
+        const detail = await gameGet(gameId);
+        quietRequest.current++;
         setGame(detail);
-        setAllTags(tagList);
         tagBaseline.current = detail.tags;
         setSelectedTagIds(detail.tags);
         setPendingTagNames([]);
         setNewTagName("");
         setTagError(null);
       } else {
+        quietRequest.current++;
         setGame(current => current?.id === updated.id ? { ...current, ...updated } : current);
         resetDraft(section, { ...updated, tags: game.tags });
         if (section === "info") closeInfoEditor();
@@ -602,7 +663,7 @@ export default function GameDetailPage() {
     );
   }
 
-  if (!game || !form) {
+  if (!game || game.id !== gameId || !form) {
     return (
       <div className="flex flex-col items-start gap-3 p-5" data-detail-state="error" data-game-id={gameId}>
         <BackButton onClick={goBack} title="返回上一页" />
@@ -648,7 +709,7 @@ export default function GameDetailPage() {
       <span className="text-xs text-muted-foreground" aria-live="polite">{changed ? "有未保存的修改" : ""}</span>
       <div className="flex gap-2">
         <Button size="sm" variant="outline" disabled={saving || (section !== "info" && !changed)} onClick={() => cancelEdits(section)}>取消</Button>
-        <Button size="sm" loading={saving} disabled={!changed || statusSaving} onClick={() => void save(section)}>{label}</Button>
+        <Button size="sm" loading={saving} disabled={!changed || statusSaving || (section === "tags" && !tagCatalogReady)} onClick={() => void save(section)}>{label}</Button>
       </div>
     </div>;
   };
@@ -874,6 +935,9 @@ export default function GameDetailPage() {
                         ) : null}
                       </div>
                     ) : null}
+                    {needsTags && !tagCatalogReady ? (
+                      <DetailLoadStatus label="正在载入标签…" error={tagCatalog.error} onRetry={tagCatalog.retry} />
+                    ) : null}
                   </div>
                 )}
               </CardContent>
@@ -982,9 +1046,10 @@ export default function GameDetailPage() {
                     </Badge>
                   </Link>
                 ))}
-                {tags.length === 0 ? <p className="text-xs text-muted-foreground">这个游戏还没有标签。</p> : null}
+                {tagCatalogReady && tags.length === 0 ? <p className="text-xs text-muted-foreground">这个游戏还没有标签。</p> : null}
               </div>
-              <fieldset disabled={saving} className="flex min-w-0 flex-col gap-3 rounded-md border border-border p-3">
+              {!tagCatalogReady ? <DetailLoadStatus label="正在载入标签…" error={tagCatalog.error} onRetry={tagCatalog.retry} /> : null}
+              <fieldset disabled={saving || !tagCatalogReady} className="flex min-w-0 flex-col gap-3 rounded-md border border-border p-3">
                 <legend className="px-1 text-sm font-medium">添加标签</legend>
                 <form
                   className="flex flex-wrap items-end gap-2"
@@ -1054,7 +1119,19 @@ export default function GameDetailPage() {
         ) : null}
 
         {tab === "history" ? (
-          <PlayHistoryPanel game={game} sessions={sessions} />
+          <>
+            {historyResult?.rows ? (
+              <PlayHistoryPanel game={game} sessions={historyResult.rows} />
+            ) : null}
+            {historyError !== null || !historyResult?.rows ? (
+              <Card>
+                <CardHeader><CardTitle>{historyResult?.rows ? "历史刷新失败" : "游玩历史"}</CardTitle></CardHeader>
+                <CardContent>
+                  <DetailLoadStatus label="正在载入游玩历史…" error={historyError} onRetry={refreshHistory} />
+                </CardContent>
+              </Card>
+            ) : null}
+          </>
         ) : null}
         </div>
       </div>

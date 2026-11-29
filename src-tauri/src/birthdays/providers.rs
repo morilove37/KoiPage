@@ -54,7 +54,7 @@ pub fn parse_vndb(value: &Value, game: &str) -> CmdResult<Vec<SourceCharacter>> 
             day,
             raw: (!row["birthday"].is_null()).then(|| row["birthday"].to_string()),
             avatar: text(&row["image"]["url"]),
-            role: link["role"].as_str().unwrap().into(),
+            role: link["role"].as_str().unwrap_or_default().into(),
             spoiler: 0,
         });
     }
