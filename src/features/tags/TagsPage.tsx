@@ -158,6 +158,7 @@ export default function TagsPage() {
   // Keep navigation tied to the tag id: translated names can coincide or change.
   // Wait for the async list, then reveal, focus and scroll to its exact row once
   // per navigation. Later edits / translations must not steal the user's scroll.
+  const headerRef = useRef<HTMLElement>(null);
   const locatedNavigation = useRef<string | null>(null);
   useEffect(() => {
     if (loading || targetTagId === null || !tags.some(tag => tag.id === targetTagId)) return;
@@ -169,7 +170,13 @@ export default function TagsPage() {
       const row = document.getElementById(`tag-${targetTagId}`);
       if (!row) return;
       row.focus({ preventScroll: true });
-      row.scrollIntoView({ block: "start", behavior: "instant" });
+      const header = headerRef.current;
+      const scroller = header?.closest("main");
+      if (header && scroller) {
+        const top = scroller.scrollTop + row.getBoundingClientRect().top -
+          scroller.getBoundingClientRect().top - header.offsetHeight - 16;
+        scroller.scrollTo({ top, behavior: "instant" });
+      }
       locatedNavigation.current = navigation;
     });
     return () => cancelAnimationFrame(frame);
@@ -436,16 +443,75 @@ export default function TagsPage() {
 
   return (
     <div className="flex flex-col gap-4 p-5">
-      <div>
-        <h1 className="text-lg font-semibold tracking-tight">标签管理</h1>
-        <p role="status" className="text-xs text-muted-foreground">
-          {loading
-            ? "载入中…"
-            : gameMode
-              ? `共 ${tags.length} 个标签 · 同时带有这些标签的作品 ${matchedGames.length} 部`
-              : tagSearchSummary(tags.length, visibleTags.length, search)}
-        </p>
-      </div>
+      <header ref={headerRef} className="page-header -mx-5 -mt-5 -mb-2 space-y-4 px-5 pt-5 pb-2">
+        <div>
+          <h1 className="text-lg font-semibold tracking-tight">标签管理</h1>
+          <p role="status" className="text-xs text-muted-foreground">
+            {loading
+              ? "载入中…"
+              : gameMode
+                ? `共 ${tags.length} 个标签 · 同时带有这些标签的作品 ${matchedGames.length} 部`
+                : tagSearchSummary(tags.length, visibleTags.length, search)}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card p-3" data-tag-selection>
+          {/* Search -------------------------------------------------------- */}
+          <div role="search" className="flex min-w-56 flex-1 items-center gap-2">
+            <Input
+              type="search"
+              aria-label="搜索标签"
+              placeholder="搜索标签名称，多个关键词用空格分隔"
+              maxLength={40}
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape" && search !== "") {
+                  event.preventDefault();
+                  setSearch("");
+                }
+              }}
+              className="h-8"
+            />
+            {search !== "" ? (
+              <Button size="sm" variant="ghost" onClick={() => setSearch("")}>清除</Button>
+            ) : null}
+            {keywords.length >= 2 ? (
+              <Button
+                size="sm"
+                variant={searchMode === "all" ? "default" : "outline"}
+                aria-pressed={searchMode === "all"}
+                title={
+                  searchMode === "all"
+                    ? "当前：同时满足所有关键词，点击改为任一命中"
+                    : "当前：任一关键词命中即可，点击改为同时满足"
+                }
+                onClick={() => {
+                  const next: TagSearchMode = searchMode === "all" ? "any" : "all";
+                  setSearchMode(next);
+                  writeTagSearchMode(next);
+                }}
+              >
+                {searchMode === "all" ? "同时满足" : "任一命中"}
+              </Button>
+            ) : null}
+          </div>
+
+          {!gameMode ? (
+            <>
+              <Button size="sm" variant="outline" disabled={loading || deleting || !tags.length || creating || savingEdit} aria-pressed={selecting} onClick={() => {
+                setSelecting(!selecting); setSelectedIds(new Set()); setEditingId(null);
+              }}>{selecting ? '取消多选' : '多选删除'}</Button>
+              {selecting && <>
+                <span className="text-xs text-muted-foreground">已选 {selectedTags.length} / {visibleTags.length} 个标签</span>
+                <Button size="sm" variant="ghost" disabled={deleting || !visibleTags.length} onClick={() => setSelectedIds(new Set(visibleTags.map(tag => tag.id)))}>{searching ? '全选匹配项' : '全选'}</Button>
+                <Button size="sm" variant="ghost" disabled={deleting || !selectedTags.length} onClick={() => setSelectedIds(new Set())}>清空选择</Button>
+                <Button size="sm" variant="destructive" disabled={deleting || !selectedTags.length} onClick={() => { setDeleteError(null); setPendingDelete(selectedTags); }}>删除选中（{selectedTags.length}）</Button>
+              </>}
+            </>
+          ) : null}
+        </div>
+      </header>
 
       {error ? (
         <div className="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-xs text-destructive">
@@ -457,63 +523,6 @@ export default function TagsPage() {
           这个标签已被删除或不再被游戏使用。
         </p>
       ) : null}
-
-      <div className="sticky top-0 z-20 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card p-3" data-tag-selection>
-        {/* Search -------------------------------------------------------- */}
-        <div role="search" className="flex min-w-56 flex-1 items-center gap-2">
-          <Input
-            type="search"
-            aria-label="搜索标签"
-            placeholder="搜索标签名称，多个关键词用空格分隔"
-            maxLength={40}
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Escape" && search !== "") {
-                event.preventDefault();
-                setSearch("");
-              }
-            }}
-            className="h-8"
-          />
-          {search !== "" ? (
-            <Button size="sm" variant="ghost" onClick={() => setSearch("")}>清除</Button>
-          ) : null}
-          {keywords.length >= 2 ? (
-            <Button
-              size="sm"
-              variant={searchMode === "all" ? "default" : "outline"}
-              aria-pressed={searchMode === "all"}
-              title={
-                searchMode === "all"
-                  ? "当前：同时满足所有关键词，点击改为任一命中"
-                  : "当前：任一关键词命中即可，点击改为同时满足"
-              }
-              onClick={() => {
-                const next: TagSearchMode = searchMode === "all" ? "any" : "all";
-                setSearchMode(next);
-                writeTagSearchMode(next);
-              }}
-            >
-              {searchMode === "all" ? "同时满足" : "任一命中"}
-            </Button>
-          ) : null}
-        </div>
-
-        {!gameMode ? (
-          <>
-            <Button size="sm" variant="outline" disabled={loading || deleting || !tags.length || creating || savingEdit} aria-pressed={selecting} onClick={() => {
-              setSelecting(!selecting); setSelectedIds(new Set()); setEditingId(null);
-            }}>{selecting ? '取消多选' : '多选删除'}</Button>
-            {selecting && <>
-              <span className="text-xs text-muted-foreground">已选 {selectedTags.length} / {visibleTags.length} 个标签</span>
-              <Button size="sm" variant="ghost" disabled={deleting || !visibleTags.length} onClick={() => setSelectedIds(new Set(visibleTags.map(tag => tag.id)))}>{searching ? '全选匹配项' : '全选'}</Button>
-              <Button size="sm" variant="ghost" disabled={deleting || !selectedTags.length} onClick={() => setSelectedIds(new Set())}>清空选择</Button>
-              <Button size="sm" variant="destructive" disabled={deleting || !selectedTags.length} onClick={() => { setDeleteError(null); setPendingDelete(selectedTags); }}>删除选中（{selectedTags.length}）</Button>
-            </>}
-          </>
-        ) : null}
-      </div>
 
       {/* Create ---------------------------------------------------------- */}
       {!gameMode ? (

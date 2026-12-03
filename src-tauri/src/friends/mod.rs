@@ -499,6 +499,67 @@ pub async fn friends_request_user(app: AppHandle, target: String) -> CmdResult<V
     .await
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TitleInput {
+    #[serde(default)]
+    show_admin: Option<bool>,
+    #[serde(default)]
+    worn: Option<String>,
+}
+
+#[tauri::command]
+pub async fn friends_title_state(app: AppHandle) -> CmdResult<Value> {
+    runtime::ensure(&app).await;
+    let state = app.state::<FriendsState>();
+    let mut inner = state.inner.lock().await;
+    runtime::rpc(&mut inner, "koipage_title_state", json!({})).await
+}
+
+#[tauri::command]
+pub async fn friends_title_claim(app: AppHandle, code: String) -> CmdResult<Value> {
+    // Length only: the digest comparison happens on the server, so a wrong code
+    // and an unknown one produce the same answer.
+    let code = code.trim();
+    if !(8..=128).contains(&code.len()) {
+        return Err(CmdError("FRIENDS_TITLE_CODE: 兑换码不可用，请确认后重试。".into()));
+    }
+    runtime::ensure(&app).await;
+    let state = app.state::<FriendsState>();
+    let mut inner = state.inner.lock().await;
+    runtime::rpc(&mut inner, "koipage_title_claim", json!({"p_code":code})).await
+}
+
+#[tauri::command]
+pub async fn friends_title_save(app: AppHandle, input: TitleInput) -> CmdResult<Value> {
+    if let Some(worn) = input.worn.as_deref() {
+        if !["none", "contributor"].contains(&worn) {
+            return Err(CmdError("FRIENDS_INPUT: 头衔设置无效".into()));
+        }
+    }
+    if input.show_admin.is_none() && input.worn.is_none() {
+        return Err(CmdError("FRIENDS_INPUT: 头衔设置无效".into()));
+    }
+    runtime::ensure(&app).await;
+    let state = app.state::<FriendsState>();
+    let mut inner = state.inner.lock().await;
+    // Only send the fields being changed: the server treats a present key as a
+    // write, so `null` must never travel as "leave it alone".
+    let mut value = serde_json::Map::new();
+    if let Some(show_admin) = input.show_admin {
+        value.insert("showAdmin".into(), json!(show_admin));
+    }
+    if let Some(worn) = input.worn {
+        value.insert("worn".into(), json!(worn));
+    }
+    runtime::rpc(
+        &mut inner,
+        "koipage_title_save",
+        json!({"p_value":Value::Object(value)}),
+    )
+    .await
+}
+
 fn valid_game_key(value: &str) -> bool {
     (1..=160).contains(&value.len())
         && value

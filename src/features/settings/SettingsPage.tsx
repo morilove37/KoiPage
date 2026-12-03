@@ -488,14 +488,7 @@ function useBackdropImageError(src: string | undefined): string | null {
   return failure;
 }
 
-/**
- * 自定义背景 — shown inside 外观, next to the theme buttons.
- *
- * The image itself is painted by CSS on `#lg-backdrop-image` (see
- * `src/index.css` §3b) and it is only visible when the glass theme is active;
- * these controls are mounted only while that theme is selected. Switching to
- * another theme hides the controls and image without clearing saved settings.
- */
+/** Wallpaper settings shared across all themes. */
 function BackdropControls() {
   const { backdrop, setBackdrop, loaded } = useBackdropState();
   const [error, setError] = useState<string | null>(null);
@@ -573,12 +566,7 @@ function BackdropControls() {
 
   return (
     <div className="mt-5 border-t border-border pt-4">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h3 className="text-sm font-medium">自定义背景</h3>
-        <span className="text-xs text-muted-foreground">
-          仅在「液态玻璃」下显示
-        </span>
-      </div>
+      <h3 className="text-sm font-medium">自定义背景</h3>
 
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <Button variant="primary" disabled={!loaded} onClick={() => void pickImage()}>
@@ -729,7 +717,8 @@ function ThemeSection() {
       <ThemePreview theme={theme} />
 
       <AccentSettings />
-      {loaded && isGlassTheme(theme) ? <><GlassAppearanceSettings /><BackdropControls /></> : null}
+      {loaded && isGlassTheme(theme) ? <GlassAppearanceSettings /> : null}
+      <BackdropControls />
 
       {error ? (
         <div className="mt-3">
@@ -1243,16 +1232,13 @@ function AccountDeletionSection() {
 
 export default function SettingsPage() {
   return (
-    <div className="mx-auto flex max-w-5xl items-start gap-6 p-6">
-      {/* The anchor nav lives in the empty gutter beside the content and stays
-          pinned while the sections scroll — the same place a desktop sidebar
-          would occupy, without taking width away from the cards. */}
-      <aside className="sticky top-6 z-10 w-36 shrink-0 self-start">
+    <div className="flex max-w-7xl items-start gap-6 p-6">
+      <aside className="sticky top-6 z-10 max-h-[calc(100dvh-6rem)] w-36 shrink-0 overflow-y-auto">
         <SettingsSectionNav />
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col gap-4">
-        <header>
+        <header className="page-header section-page-header -mt-6 -mb-2 pt-6 pb-2">
           <h1 className="text-xl font-semibold">设置</h1>
         </header>
 

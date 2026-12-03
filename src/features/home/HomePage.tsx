@@ -381,7 +381,7 @@ export default function HomePage() {
 
   return (
     <div className="flex flex-col gap-4 px-4 py-3" data-home-page>
-      <header className="flex flex-wrap items-center justify-between gap-3">
+      <header className="page-header -mx-4 -mt-3 -mb-2 flex flex-wrap items-center justify-between gap-3 px-4 pt-3 pb-2">
         <div>
           <h1 className="text-lg font-semibold tracking-tight">首页</h1>
           <p className="text-xs text-muted-foreground">{loading ? "正在读取游戏库…" : `共 ${games.length} 部游戏 · 收藏 ${games.filter(isFavorite).length} 部 · 累计 ${formatPlayTime(games.reduce((sum, game) => sum + game.playTimeSeconds, 0))}`}</p>

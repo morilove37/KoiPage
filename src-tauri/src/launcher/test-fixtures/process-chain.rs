@@ -32,6 +32,16 @@ fn main() {
             }
             fs::write(directory.join("game-ended"), "done").unwrap();
         }
+        "shell-launcher" => {
+            let deadline = Instant::now() + Duration::from_secs(6);
+            while !directory.join("replaced").exists() {
+                assert!(
+                    Instant::now() < deadline,
+                    "shell did not start the replacement"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
         _ => panic!("unknown fixture mode"),
     }
 }

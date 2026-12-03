@@ -43,7 +43,9 @@ jobs:
           "displayVersion=$displayVersion" >> $env:GITHUB_OUTPUT
           "version=$version" >> $env:GITHUB_OUTPUT
           "body<<KOIPAGE_RELEASE_NOTES" >> $env:GITHUB_OUTPUT
-          Get-Content "docs/releases/v$displayVersion.md" -Raw >> $env:GITHUB_OUTPUT
+          $notes = Get-Content "docs/releases/v$displayVersion.md" -Raw
+          $mediaBase = "https://raw.githubusercontent.com/$env:GITHUB_REPOSITORY/$env:GITHUB_SHA/docs/releases/media/"
+          $notes -replace '(!\[[^\]\r\n]+\]\()\./media/', ('${1}' + $mediaBase) >> $env:GITHUB_OUTPUT
           "KOIPAGE_RELEASE_NOTES" >> $env:GITHUB_OUTPUT
       - name: Build signed installers and updater manifest
         uses: tauri-apps/tauri-action@v1

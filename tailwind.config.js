@@ -80,20 +80,15 @@ export default {
         snap: "cubic-bezier(0.4, 0, 0.2, 1)",
       },
       keyframes: {
-        /** Page/route content entering: fade in, drift up slightly. */
-        "fade-up": {
-          from: { opacity: "0", transform: "translate3d(0, 8px, 0)" },
-          to: { opacity: "1", transform: "translate3d(0, 0, 0)" },
-        },
-        /** Plain fade, for scrims and lazy-load fallbacks. */
+        /** Plain fade for route content, scrims and lazy-load fallbacks. */
         "fade-in": {
           from: { opacity: "0" },
           to: { opacity: "1" },
         },
         /** Dialog panel: fade + small scale-up (never from 0 — that reads as a pop). */
         "dialog-in": {
-          from: { opacity: "0", transform: "translate3d(0, 4px, 0) scale(0.97)" },
-          to: { opacity: "1", transform: "translate3d(0, 0, 0) scale(1)" },
+          from: { opacity: "0", transform: "translateY(3px) scale(0.985)" },
+          to: { opacity: "1", transform: "none" },
         },
         /** Skeleton sweep: background-position travels across the element. */
         shimmer: {
@@ -124,9 +119,8 @@ export default {
         },
       },
       animation: {
-        "fade-up": "fade-up 180ms cubic-bezier(0.22, 1, 0.36, 1) both",
         "fade-in": "fade-in 160ms ease-out both",
-        "dialog-in": "dialog-in 160ms cubic-bezier(0.22, 1, 0.36, 1) both",
+        "dialog-in": "dialog-in 160ms cubic-bezier(0.22, 1, 0.36, 1) backwards",
         shimmer: "shimmer 1.6s ease-in-out infinite",
         "progress-slide": "progress-slide 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite",
         "blob-a": "blob-drift-a 22s ease-in-out infinite",

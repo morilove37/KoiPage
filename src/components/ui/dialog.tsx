@@ -70,8 +70,6 @@ export function Dialog({
         className={cn(
           "flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-lg",
           "border border-border bg-card text-card-foreground shadow-xl",
-          // Entrance: fade + 3% scale-up over 160 ms. Long enough to feel
-          // deliberate, short enough that a repeat open never drags.
           "animate-dialog-in",
           // On glass the panel needs a *heavier* frost than a page card: it
           // has to separate from whatever content it covers.

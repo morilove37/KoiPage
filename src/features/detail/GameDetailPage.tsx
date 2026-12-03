@@ -57,11 +57,12 @@ import { TagSelector } from "./TagSelector";
 import PlayHistoryPanel from "./PlayHistoryPanel";
 import { GuidePanel } from "./GuidePanel";
 import { RelationsPanel } from "./RelationsPanel";
+import { GameMediaPanel } from "@/features/media/GameMediaPanel";
 import { detailFields, detailPatchFor, launchPathUnavailable } from "./detail-edits";
 import type { DetailSection, GamePathState } from "./detail-edits";
 import { useDetailTags } from "./useDetailTags";
 
-const detailTabs = ["info", "guide", "files", "tags", "history", "saves"];
+const detailTabs = ["info", "guide", "history", "files", "saves", "tags", "media"];
 
 function requestedTab(params: URLSearchParams): string {
   const requested = params.get("tab");
@@ -812,6 +813,7 @@ export default function GameDetailPage() {
             { value: "files", label: "路径与启动" },
             { value: "saves", label: "存档备份" },
             { value: "tags", label: "标签" },
+            { value: "media", label: "影音" },
           ]}
         />
       </div>
@@ -949,6 +951,8 @@ export default function GameDetailPage() {
             <BangumiSyncProfilePanel key={game.id} gameId={game.id} />
           </>
         ) : null}
+
+        {tab === "media" ? <GameMediaPanel key={game.id} game={game} /> : null}
 
         {tab === "guide" ? (
           <>

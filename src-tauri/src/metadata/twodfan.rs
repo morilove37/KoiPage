@@ -2,9 +2,12 @@
 //! Scores use a five-point scale; normalize them before exposing metadata.
 use super::{CmdError, CmdResult, MetadataCandidate, MetadataDetail, Provider, SourceRating};
 use scraper::{ElementRef, Html, Selector};
+use std::time::Duration;
 
 pub(super) const BASE: &str = "https://2dfan.com";
 pub(super) const VERIFY_HINT: &str = "请点击「2DFan 登录 / 验证」，在恋页打开的站点窗口中完成登录或验证后，返回并点击「已完成，重试」。如仍受限，可使用其他数据源。";
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+const TIMEOUT_MESSAGE: &str = "2DFan 请求超时，请稍后重试";
 
 /// Build a selector from a CSS literal written in this module.
 ///
@@ -53,6 +56,12 @@ fn search_aliases(card: ElementRef<'_>, query: &str) -> Vec<String> {
 fn parse_search(html: &str, query: &str, limit: usize) -> CmdResult<Vec<MetadataCandidate>> {
     let document = Html::parse_document(html);
     if document.select(&selector("#subject-list")).next().is_none() {
+        // Nexus replaces the results list entirely when there are no matching games.
+        if first_text(document.root_element(), "#subject-list-container .subject-list-empty .empty-title")
+            .as_deref() == Some("没有找到符合条件的游戏")
+        {
+            return Ok(Vec::new());
+        }
         return Err(CmdError(format!("2DFan 搜索页面无法识别，可能需要登录、遇到访问验证或网站结构已变化。{VERIFY_HINT}")));
     }
     let mut result = Vec::new();
@@ -129,15 +138,15 @@ fn parse_detail(html: &str, id: &str) -> CmdResult<MetadataDetail> {
 }
 
 pub(super) async fn fetch(url: reqwest::Url) -> CmdResult<String> {
-    tokio::time::timeout(std::time::Duration::from_secs(20), fetch_page(url)).await
-        .map_err(|_| CmdError("2DFan 请求超时，请稍后重试".into()))?
+    tokio::time::timeout(REQUEST_TIMEOUT, fetch_page(url)).await
+        .map_err(|_| CmdError(TIMEOUT_MESSAGE.into()))?
 }
 
 pub(super) async fn fetch_page(mut url: reqwest::Url) -> CmdResult<String> {
     let client = crate::net::proxy::apply(
         reqwest::Client::builder()
             .user_agent(super::verification::user_agent())
-            .timeout(std::time::Duration::from_secs(20))
+            .timeout(REQUEST_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none()),
     )
     .build()
@@ -153,7 +162,7 @@ pub(super) async fn fetch_page(mut url: reqwest::Url) -> CmdResult<String> {
             .map_err(|e| {
                 let hint = crate::net::proxy::failure_hint();
                 CmdError(if e.is_timeout() {
-                    format!("2DFan 请求超时，请稍后重试{hint}")
+                    format!("{TIMEOUT_MESSAGE}{hint}")
                 } else {
                     format!("2DFan 请求失败：{e}{hint}")
                 })
@@ -189,11 +198,44 @@ fn redirect_target(current: &reqwest::Url, location: &reqwest::header::HeaderVal
     }
 }
 
-pub async fn search(query: &str, limit: u32) -> CmdResult<Vec<MetadataCandidate>> {
-    let mut url = reqwest::Url::parse(&format!("{BASE}/search"))
-        .map_err(|_| CmdError("2DFan 搜索地址无效".into()))?;
+/// File names often append a localisation tag or a separated v1.2 version.
+/// Retain the title's own punctuation and any unprefixed sequel number.
+fn fallback_keyword(query: &str) -> Option<&str> {
+    let trimmed = query.trim();
+    let base = ["汉化版", "漢化版", "汉化", "漢化", "官中", "免安装"]
+        .into_iter()
+        .find_map(|suffix| trimmed.strip_suffix(suffix))
+        .unwrap_or(trimmed)
+        .trim_end_matches([' ', '_', '-']);
+    let without_version = base.rsplit_once(['v', 'V'])
+        .filter(|(title, version)| {
+            title.ends_with([' ', '_', '-']) && version.split('.').all(|part| {
+                !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())
+            })
+        })
+        .map_or(base, |(title, _)| title.trim_end_matches([' ', '_', '-']));
+    (without_version != trimmed && without_version.chars().filter(|ch| ch.is_alphanumeric()).take(2).count() == 2)
+        .then_some(without_version)
+}
+
+async fn search_page(mut url: reqwest::Url, query: &str, limit: usize) -> CmdResult<Vec<MetadataCandidate>> {
     url.query_pairs_mut().append_pair("keyword", query);
-    parse_search(&fetch(url).await?, query, limit as usize)
+    parse_search(&fetch_page(url).await?, query, limit)
+}
+
+pub async fn search(query: &str, limit: u32) -> CmdResult<Vec<MetadataCandidate>> {
+    let url = reqwest::Url::parse(&format!("{BASE}/search"))
+        .map_err(|_| CmdError("2DFan 搜索地址无效".into()))?;
+    let limit = limit as usize;
+    tokio::time::timeout(REQUEST_TIMEOUT, async {
+        let results = search_page(url.clone(), query, limit).await?;
+        if results.is_empty() && limit > 0 {
+            if let Some(keyword) = fallback_keyword(query) {
+                return search_page(url, keyword, limit).await;
+            }
+        }
+        Ok(results)
+    }).await.map_err(|_| CmdError(TIMEOUT_MESSAGE.into()))?
 }
 pub async fn detail(id: &str) -> CmdResult<MetadataDetail> {
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) { return Err(CmdError("2DFan 条目 ID 必须为数字".into())); }
@@ -290,6 +332,29 @@ mod tests {
         assert!(parse_search(SEARCH, "test", 0).unwrap().is_empty());
     }
 
+    #[test]
+    fn genuine_empty_search_does_not_ask_for_login() {
+        let html = r#"<form class="search-form" action="/search"><input name="keyword" value="test"></form>
+          <div id="subject-list-container"><div class="subject-list-empty">
+            <p class="empty-title">没有找到符合条件的游戏</p>
+          </div></div>"#;
+        assert!(parse_search(html, "test", 10).unwrap().is_empty());
+        let login = r#"<form action="/users/sign_in"><input name="password"></form>
+          <div class="subject-list-empty"><p class="empty-title">请先登录</p></div>"#;
+        assert!(parse_search(login, "test", 10).is_err());
+    }
+
+    #[test]
+    fn fallback_keyword_removes_folder_suffixes_and_preserves_work_names() {
+        assert_eq!(fallback_keyword("CLANNAD_v1.0"), Some("CLANNAD"));
+        assert_eq!(fallback_keyword("CLANNAD汉化版"), Some("CLANNAD"));
+        assert_eq!(fallback_keyword("Steins;Gate 0 - V2.10 汉化"), Some("Steins;Gate 0"));
+        assert_eq!(fallback_keyword("Ever17"), None);
+        assert_eq!(fallback_keyword("Steins;Gate 0"), None);
+        assert_eq!(fallback_keyword("CLANNAD v1.beta"), None);
+        assert_eq!(fallback_keyword("汉化"), None);
+    }
+
     #[tokio::test]
     async fn cloudflare_challenge_has_a_specific_actionable_error() {
         use std::io::{Read, Write};
@@ -358,5 +423,13 @@ mod tests {
         assert!(detail.tags.contains(&"ADV".to_string()));
         assert!(detail.ratings[0].vote_count.unwrap_or_default() > 0);
         println!("2DFan: {} hits; {} / {:?} / {:?}; {} tags", results.len(), detail.title, detail.developer, detail.rating, detail.tags.len());
+    }
+
+    #[tokio::test]
+    #[ignore = "requests the live 2DFan website"]
+    async fn live_search_recovers_localized_filename_and_accepts_no_results() {
+        let results = search("CLANNAD_v1.0", 10).await.unwrap();
+        assert!(results.iter().any(|candidate| candidate.external_id == "21"));
+        assert!(search("KoiPage-fixture-404-1203", 10).await.unwrap().is_empty());
     }
 }

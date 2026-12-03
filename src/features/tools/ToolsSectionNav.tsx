@@ -11,9 +11,6 @@ const SECTIONS = [
 
 type ToolSectionId = typeof SECTIONS[number]['id'];
 
-/** Space kept between the viewport top and the section it jumps to. */
-const JUMP_OFFSET = 24;
-
 /**
  * Vertical anchor navigation for the tools page.
  *
@@ -48,7 +45,7 @@ export function ToolsSectionNav() {
         setActiveId(SECTIONS[SECTIONS.length - 1].id);
         return;
       }
-      const readingLine = scroller.getBoundingClientRect().top + JUMP_OFFSET;
+      const readingLine = scroller.getBoundingClientRect().top + parseFloat(getComputedStyle(scroller).scrollPaddingTop);
       let next: ToolSectionId = SECTIONS[0].id;
       sections.forEach((section, index) => {
         if (section && section.getBoundingClientRect().top <= readingLine + 1) next = SECTIONS[index].id;
@@ -86,7 +83,7 @@ export function ToolsSectionNav() {
     const scroller = nav?.closest('main');
     const section = document.getElementById(id);
     if (!nav || !scroller || !section) return;
-    const desired = scroller.scrollTop + section.getBoundingClientRect().top - scroller.getBoundingClientRect().top - JUMP_OFFSET;
+    const desired = scroller.scrollTop + section.getBoundingClientRect().top - scroller.getBoundingClientRect().top - parseFloat(getComputedStyle(scroller).scrollPaddingTop);
     const top = Math.max(0, Math.min(desired, scroller.scrollHeight - scroller.clientHeight));
     jumpRef.current = { top, settled: Math.abs(scroller.scrollTop - top) <= 2 };
     setActiveId(id);
@@ -101,7 +98,7 @@ export function ToolsSectionNav() {
           onClick={event => { event.preventDefault(); goTo(item.id); }}
           className={cn(
             'relative flex h-9 min-w-0 items-center rounded-lg px-3 text-sm font-medium transition-colors',
-            'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+            'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
             activeId === item.id
               ? 'bg-primary text-primary-foreground'
               : 'text-muted-foreground hover:bg-accent hover:text-foreground',

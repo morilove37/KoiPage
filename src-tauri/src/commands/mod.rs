@@ -16,6 +16,8 @@ pub mod resource_storage;
 pub mod data_storage;
 pub mod downloader;
 pub mod games;
+pub mod game_media;
+pub mod game_media_search;
 pub mod library_health;
 pub mod metadata;
 pub mod metadata_refresh;
@@ -98,6 +100,11 @@ pub fn migrations() -> Vec<tauri_plugin_sql::Migration> {
         version: 7,
         description: "list ordering indexes",
         sql: include_str!("../../migrations/0007_indexes.sql"),
+        kind: MigrationKind::Up,
+    }, tauri_plugin_sql::Migration {
+        version: 8,
+        description: "game media",
+        sql: include_str!("../../migrations/0008_game_media.sql"),
         kind: MigrationKind::Up,
     }]
 }

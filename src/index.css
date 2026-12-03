@@ -205,7 +205,7 @@
 }
 
 /* ==========================================================================
-   3. Animated backdrop for the glass theme
+   3. Custom wallpaper and animated glass backdrop
    --------------------------------------------------------------------------
    `backdrop-filter` is invisible over a flat colour: it needs something with
    contrast to blur. `#lg-backdrop` paints four slow, drifting radial
@@ -220,25 +220,30 @@
    `lg-` namespace is unambiguous and dodges that entirely.
    ========================================================================== */
 
-html:not(.glass) #lg-backdrop,
-html:not(.glass) #lg-backdrop-image {
+#lg-backdrop,
+html:not(.wallpaper-active) #lg-backdrop-image,
+html:not(.glass) #lg-backdrop :is(.lg-hue, .lg-veil) {
   display: none;
 }
 
-html.glass #lg-backdrop {
+html:is(.glass, .wallpaper-active) #lg-backdrop {
   display: block;
   position: fixed;
   inset: 0;
   z-index: 0;
   pointer-events: none;
   overflow: hidden;
+  background-color: hsl(var(--background));
+}
+
+html.glass #lg-backdrop {
   background-color: hsl(var(--glass-scrim));
 }
 
 /* Keep all application content above the fixed wallpaper, including static
    text that has no stacking context of its own (detail titles and labels).
    Only the shell fill is transparent; cards and controls keep their surfaces. */
-html.glass #root {
+html:is(.glass, .wallpaper-active) #root {
   position: relative;
   z-index: 1;
 }
@@ -247,26 +252,19 @@ html.glass #root > .bg-background {
   background-color: transparent;
 }
 
-/* --- 3b. The user's custom wallpaper ------------------------------------
-   Optional, and only ever visible under `.glass`: the block below inherits the
-   `display: none` above through `#lg-backdrop`, so a custom image never leaks
-   into the flat 浅色 / 深色 themes.
+/* Tint the page behind text in light and dark themes. */
+html.wallpaper-active:not(.glass) #root > .bg-background {
+  background-color: hsl(var(--background) / 0.74);
+  --muted-foreground: 240 4% 29%;
+}
 
-   Everything is driven by custom properties that `src/lib/backdrop.ts` writes
-   onto `<html>`, which keeps the module free of any CSS knowledge:
+html.dark.wallpaper-active:not(.glass) #root > .bg-background {
+  background-color: hsl(var(--background) / 0.78);
+  --muted-foreground: 240 5% 73%;
+}
 
-     --lg-bg-image    inline `url("asset://...")`; absent = no custom image
-     --lg-bg-opacity  0–1   (the UI slider is 0–100)
-     --lg-bg-blur     0–60px
-     --lg-bg-fit      a `background-size` keyword (auto when tiling)
-
-   The picture deliberately sits *under* `.lg-hue`: that layer animates
-   `hue-rotate`, which must tint the colour blobs, never the user's wallpaper. */
-
-html.glass #lg-backdrop-image {
-  /* `background-image` is set inline (or not at all). Gating the box on it
-     means "no custom image" costs exactly zero paint work. */
-  display: block;
+/* The image sits below the animated glass colours. */
+#lg-backdrop-image {
   position: absolute;
   inset: 0;
   background-image: var(--lg-bg-image, none);
@@ -286,14 +284,6 @@ html.glass #lg-backdrop-image {
   transform: scale(1.02);
   transition: opacity 220ms ease;
 }
-
-/* Tiling is the one fit mode that repeats — and it is NOT done here.
-   The module sets `background-repeat` inline on the layer element itself,
-   together with `background-size: auto`, which is both simpler and immune to a
-   cascade trap observed in WebView2: a `.lg-bg-tile #lg-backdrop-image
-   { background-repeat: repeat }` rule kept losing to the `:is(.glass, .glass.dark)`
-   block above even though it is more specific, while the very same declaration
-   with `!important` won. `src/lib/backdrop.ts` records the experiment. */
 
 /* The blobs themselves. Kept as pseudo-elements of a single element so the
    DOM stays clean and only one layer is promoted per group. */
@@ -336,7 +326,7 @@ html.glass #lg-backdrop-image {
       transparent 78%
     );
   filter: blur(60px) saturate(120%);
-  animation: blob-drift-a 22s ease-in-out infinite;
+  @apply animate-blob-a;
 }
 
 /* Two extra orbs, each on its own clock so the motion never looks looped. */
@@ -349,7 +339,7 @@ html.glass #lg-backdrop-image {
     transparent 76%
   );
   filter: blur(52px);
-  animation: blob-drift-b 28s ease-in-out infinite;
+  @apply animate-blob-b;
 }
 
 .lg-blobs::after {
@@ -361,7 +351,7 @@ html.glass #lg-backdrop-image {
     transparent 78%
   );
   filter: blur(46px);
-  animation: blob-drift-c 34s ease-in-out infinite;
+  @apply animate-blob-c;
 }
 
 /* Vignette + sheen on top of the blobs: keeps the window edges dark so the
@@ -386,7 +376,7 @@ html.glass #lg-backdrop-image {
 :is(.glass, .glass.dark) .lg-hue {
   position: absolute;
   inset: 0;
-  animation: hue-drift 48s linear infinite;
+  @apply animate-hue-drift;
 }
 
 /* ==========================================================================
@@ -562,7 +552,7 @@ html.glass #lg-backdrop-image {
   border-radius: calc(var(--radius) - 2px);
   background-color: hsl(var(--primary));
   box-shadow: 0 2px 5px hsl(var(--primary) / 0.16);
-  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
+  transition: transform 190ms cubic-bezier(0.22, 1, 0.36, 1),
     background-color 220ms ease, border-color 220ms ease, box-shadow 220ms ease;
 }
 
@@ -838,12 +828,88 @@ html[data-custom-accent] .sidebar-slider {
 }
 .detail-content-enter { animation: detail-content-open 240ms cubic-bezier(0.22, 1, 0.36, 1) both; }
 
-.animate-page {
-  animation: fade-up 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+.page-header {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  background-color: hsl(var(--background) / 0.94);
+  backdrop-filter: blur(12px);
+}
+
+:where(html.glass) .page-header {
+  background-color: hsl(var(--glass));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+}
+
+.section-page-header {
+  --section-title-fill: hsl(var(--background) / 0.94);
+  background-color: transparent;
+  backdrop-filter: none;
+}
+
+.section-page-header::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-color: var(--section-title-fill);
+  backdrop-filter: blur(12px);
+  mask-image: linear-gradient(black 80%, transparent);
+}
+
+:where(html.glass) .section-page-header {
+  --section-title-fill: hsl(var(--glass));
+}
+
+:where(html.glass) .section-page-header::before {
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+}
+
+@supports (container-type: scroll-state) {
+  .section-page-header {
+    container: section-title / scroll-state;
+  }
+
+  .section-page-header::before {
+    opacity: 0;
+    transition: opacity 140ms ease-out;
+  }
+
+  @container section-title scroll-state(stuck: top) {
+    .section-page-header::before {
+      opacity: 1;
+    }
+  }
+}
+
+/* Keep section jumps below the 60px title bar, with 8px of space. */
+main:has(.section-page-header) {
+  scroll-padding-top: 4.25rem;
+}
+
+.animate-page,
+.animate-page-slow {
+  @apply animate-fade-in;
 }
 
 .animate-page-slow {
-  animation: fade-up 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-duration: 200ms;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .animate-page[data-page-slide="up"] { --page-slide-offset: 40px; }
+  .animate-page[data-page-slide="down"] { --page-slide-offset: -40px; }
+
+  /* Start the slide when the routed content replaces the loading placeholder. */
+  .animate-page[data-page-slide]:not(:has([data-route-loading])) {
+    animation: page-slide-in 230ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}
+
+@keyframes page-slide-in {
+  from { opacity: 0.2; transform: translateY(var(--page-slide-offset)); }
+  to { opacity: 1; transform: none; }
 }
 
 /* Skeleton sweep. Two layers: a static base plus a travelling highlight. */
@@ -864,8 +930,7 @@ html[data-custom-accent] .sidebar-slider {
     hsl(var(--foreground) / 0.06) 50%,
     transparent 100%
   );
-  animation: shimmer 1.6s ease-in-out infinite;
-  will-change: transform;
+  @apply animate-shimmer;
 }
 
 .shimmer-strong::after {
@@ -887,7 +952,8 @@ html[data-custom-accent] .sidebar-slider {
 }
 
 .tap:active:not(:disabled) {
-  transform: scale(0.97);
+  transform: scale(0.98);
+  transition-duration: 75ms;
 }
 
 /* Lift for interactive cards. Transform + shadow only — no layout work. */
@@ -895,15 +961,17 @@ html[data-custom-accent] .sidebar-slider {
   transition-property: transform, box-shadow, border-color, background-color;
   transition-duration: 180ms;
   transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
-  will-change: transform;
 }
 
-.lift:hover {
-  transform: translate3d(0, -3px, 0);
+@media (hover: hover) and (pointer: fine) {
+  .lift:hover {
+    transform: translateY(-2px);
+  }
 }
 
 .lift:active {
-  transform: translate3d(0, -1px, 0) scale(0.995);
+  transform: scale(0.995);
+  transition-duration: 75ms;
 }
 
 /* ==========================================================================
@@ -990,37 +1058,32 @@ html[data-custom-accent] .sidebar-slider {
     animation: none !important;
   }
 
-  /* Skeletons become a flat pulse rather than a travel sweep. */
+  /* The placeholder's base remains visible while data loads. */
   .shimmer::after {
-    animation: fade-in 1.4s ease-in-out infinite alternate !important;
-    transform: none !important;
-    background: hsl(var(--foreground) / 0.05);
+    display: none;
+    animation: none !important;
   }
 }
 
 @keyframes toast-in {
   from {
     opacity: 0;
-    transform: translateY(-10px) scale(0.97);
-    filter: blur(2px);
+    transform: translateY(-6px);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
-    filter: blur(0);
+    transform: none;
   }
 }
 
 @keyframes toast-out {
   from {
     opacity: 1;
-    transform: translateY(0) scale(1);
-    filter: blur(0);
+    transform: none;
   }
   to {
     opacity: 0;
-    transform: translateY(-8px) scale(0.98);
-    filter: blur(2px);
+    transform: translateY(-4px);
   }
 }
 
@@ -1058,8 +1121,7 @@ html[data-custom-accent] .sidebar-slider {
   line-height: 1.55;
   backdrop-filter: blur(14px) saturate(1.1);
   pointer-events: auto;
-  animation: toast-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
-  will-change: opacity, transform, filter;
+  animation: toast-in 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
 .toast-text {
@@ -1102,4 +1164,78 @@ html[data-custom-accent] .sidebar-slider {
     filter: none !important;
     transform: none !important;
   }
+}
+
+/* ── 恋页头衔徽章 ────────────────────────────────────────────────
+   两枚徽章共用同一套尺寸：24px 高、12px 文字、13px 图标、
+   8px 横向内边距、4px 图文间距、1px 描边、胶囊圆角。
+   配色走 CSS 变量，深色与液态玻璃统一使用实色渐变，
+   保证徽章压在玻璃卡片或封面上时文字对比度不塌。 */
+.koi-title-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  box-sizing: border-box;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid;
+  border-radius: 9999px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.koi-title-badge__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--koi-title-light-icon);
+}
+
+.koi-title-badge__label {
+  display: block;
+}
+
+.koi-title-badge--tile {
+  width: 100%;
+  height: 100%;
+  flex-direction: column;
+  justify-content: center;
+  gap: 5px;
+  padding: 3px;
+  border-radius: 8px;
+  font-size: 11px;
+  white-space: normal;
+  text-align: center;
+  line-height: 1.15;
+}
+
+.koi-title-badge--tile svg {
+  width: 25px;
+  height: 25px;
+}
+
+.dark .koi-title-badge,
+.glass .koi-title-badge {
+  background-image: var(--koi-title-dark-bg) !important;
+  border-color: var(--koi-title-dark-border) !important;
+  color: var(--koi-title-dark-text) !important;
+}
+
+.dark .koi-title-badge__icon,
+.glass .koi-title-badge__icon {
+  color: var(--koi-title-dark-icon);
+}
+
+/* 昵称旁的头衔组：管理员在前、普通徽章在后，放不下时整枚换行。 */
+.koi-title-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
 }

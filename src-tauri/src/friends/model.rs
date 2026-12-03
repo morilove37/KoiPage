@@ -44,6 +44,9 @@ pub struct Account {
     pub nickname: String,
     pub avatar: u8,
     pub friend_code: String,
+    // Older servers do not send titles at all; an absent list simply means "no badge".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub titles: Vec<String>,
 }
 
 #[derive(Serialize, sqlx::FromRow)]

@@ -165,15 +165,13 @@ export default function ToolsPage() {
   }
 
   return (
-    <div data-tools-page className="mx-auto flex max-w-5xl items-start gap-6 p-6">
-      {/* Section navigation sits immediately right of the app's main sidebar,
-          exactly like the settings page, and stays pinned while scrolling. */}
-      <aside className="sticky top-6 z-10 w-36 shrink-0 self-start">
+    <div data-tools-page className="flex max-w-7xl items-start gap-6 p-6">
+      <aside className="sticky top-6 z-10 max-h-[calc(100dvh-6rem)] w-36 shrink-0 overflow-y-auto">
         <ToolsSectionNav />
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col gap-4">
-        <header>
+        <header className="page-header section-page-header -mt-6 -mb-2 pt-6 pb-2">
           <h1 className="text-xl font-semibold">实用工具</h1>
         </header>
 

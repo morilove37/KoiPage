@@ -142,6 +142,7 @@ export default function MetadataDialog({
   const [result, setResult] = useState<MetadataSearchResult | null>(null);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [sourceSnapshot, setSourceSnapshot] = useState<SourceSearchSnapshot>({ query: '', sources: [], searching: false, result: null });
+  const twodfanSearch = sourceSnapshot.sources.find(source => source.provider === '2dfan');
 
   // --- detail step ---------------------------------------------------------
   const [selected, setSelected] = useState<MetadataCandidate | null>(null);
@@ -626,9 +627,11 @@ export default function MetadataDialog({
 
           <SourceSearchPanel sources={sourceSnapshot.sources} query={sourceSnapshot.query} disabled={applying || manualSaving}
             onRetry={provider => { if (enabledSources.includes(provider)) void sourceSearch.retry(provider); }} />
-          {sourceSnapshot.sources.some(source => source.provider === '2dfan' && source.phase === 'error') && enabledSources.includes('2dfan') ? (
-            <TwoDfanVerification disabled={applying || manualSaving}
-              onRetry={async () => { if (enabledSources.includes('2dfan')) await sourceSearch.retry('2dfan'); }} />
+          {twodfanSearch && enabledSources.includes('2dfan') ? (
+            <div hidden={!twodfanSearch.message?.includes('2DFan 登录 / 验证')}>
+              <TwoDfanVerification disabled={applying || manualSaving || twodfanSearch.phase === 'searching'}
+                onRetry={async () => { if (enabledSources.includes('2dfan')) await sourceSearch.retry('2dfan'); }} />
+            </div>
           ) : null}
 
           {/* Whole-command failure (empty query, bad source list, …) ------- */}

@@ -314,7 +314,7 @@ mod tests {
                 let mut inner=state.inner.lock().await;
                 inner.config.enabled=true;
                 inner.config.server_url="http://127.0.0.1:1".into();
-                inner.account=Some(Account {id:"id".into(),username:"alice".into(),nickname:"Alice".into(),avatar:0,friend_code:"CODE".into()});
+                inner.account=Some(Account {id:"id".into(),username:"alice".into(),nickname:"Alice".into(),avatar:0,friend_code:"CODE".into(),titles:Vec::new()});
                 inner.generation=generation;
                 inner.deletion_pending=pending;
                 inner.tokens=Some(Tokens {access_token:"old-access".into(),refresh_token:"old-refresh".into(),expires_at:0});

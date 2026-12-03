@@ -1,7 +1,7 @@
 import type { SVGProps } from "react";
 import { cn } from "@/lib/utils";
 
-export type GeometryIconName = "mail" | "search" | "assistant" | "home" | "library" | "folder" | "tools" | "tags" | "friends" | "settings" | "clock" | "play" | "check" | "bookmark" | "calendar" | "chart" | "stop" | "history" | "cake" | "heart" | "arrow-left" | "arrow-up" | "close";
+export type GeometryIconName = "mail" | "search" | "assistant" | "home" | "library" | "folder" | "tools" | "tags" | "friends" | "settings" | "clock" | "play" | "pause" | "music" | "skip-prev" | "skip-next" | "repeat" | "volume" | "check" | "bookmark" | "calendar" | "chart" | "stop" | "history" | "cake" | "heart" | "arrow-left" | "arrow-up" | "close";
 
 /** Small geometric glyphs share the text color and a consistent 24px grid. */
 export function GeometryIcon({ name, className, ...props }: SVGProps<SVGSVGElement> & { name: GeometryIconName }) {
@@ -22,6 +22,12 @@ export function GeometryIcon({ name, className, ...props }: SVGProps<SVGSVGEleme
       {name === "settings" ? <><path d="m12 2.5 8.2 4.75v9.5L12 21.5l-8.2-4.75v-9.5Z" /><circle cx="12" cy="12" r="4" /><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none" /></> : null}
       {name === "clock" ? <><circle cx="12" cy="12" r="9" /><path d="M12 6.5V12l3.5 2" /><path d="M12 3a9 9 0 0 1 9 9h-9Z" fill="currentColor" opacity=".12" stroke="none" /></> : null}
       {name === "play" ? <><path d="m8 4 12 8-12 8Z" /><path d="m8 4 12 8-12 8Z" fill="currentColor" opacity=".14" stroke="none" /><path d="M4 5v14" opacity=".5" /></> : null}
+      {name === "pause" ? <><path d="M8 5v14M16 5v14" strokeWidth="3" /></> : null}
+      {name === "music" ? <><path d="M10 17V5l11-2v12M10 8l11-2" /><ellipse cx="7" cy="17.5" rx="3" ry="2.5" /><ellipse cx="18" cy="15.5" rx="3" ry="2.5" /></> : null}
+      {name === "skip-prev" ? <><path d="M5 5v14m14-14L8 12l11 7Z" /></> : null}
+      {name === "skip-next" ? <><path d="M19 5v14M5 5l11 7-11 7Z" /></> : null}
+      {name === "repeat" ? <path d="m17 2 4 4-4 4m4-4H7a4 4 0 0 0-4 4m4 12-4-4 4-4m-4 4h14a4 4 0 0 0 4-4" /> : null}
+      {name === "volume" ? <path d="M4 9h4l5-4v14l-5-4H4Zm12-1a6 6 0 0 1 0 8m2-11a10 10 0 0 1 0 14" /> : null}
       {name === "check" ? <><path d="m12 2 10 10-10 10L2 12Z" /><path d="m8 12 3 3 5-6" /></> : null}
       {name === "bookmark" ? <><path d="M6 3h12v18l-6-4-6 4Z" /><path d="M9 7h6M9 10h4" /><path d="M6 3h12v4H6Z" fill="currentColor" opacity=".14" stroke="none" /></> : null}
       {name === "calendar" ? <><rect x="3" y="5" width="18" height="16" rx="2" /><path d="M7 3v4M17 3v4M3 10h18M7 14h2M15 14h2M7 17h2" /></> : null}

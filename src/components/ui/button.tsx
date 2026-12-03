@@ -75,9 +75,7 @@ export function buttonClassName({
   return cn(
     "inline-flex shrink-0 items-center justify-center gap-2 rounded-xl font-medium",
     "whitespace-nowrap outline-none",
-    // `tap` (src/index.css) supplies the 120–180 ms colour/shadow
-    // transition *and* the `scale(.97)` press feedback, all of which is
-    // neutralised under `prefers-reduced-motion: reduce`.
+    // Shared press feedback and reduced-motion handling live in index.css.
     "tap",
     "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
     "disabled:pointer-events-none disabled:opacity-50",

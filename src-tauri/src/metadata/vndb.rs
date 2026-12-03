@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use super::{MetadataCandidate, MetadataDetail, Provider, SourceRating};
 
 const ENDPOINT: &str = "https://api.vndb.org/kana/vn";
+const RELEASE_ENDPOINT: &str = "https://api.vndb.org/kana/release";
 
 /// Fields requested for a detail lookup.
 ///
@@ -47,6 +48,35 @@ titles{lang,title,official,main}}";
 struct KanaResponse {
     #[serde(default)]
     results: Vec<Vn>,
+}
+
+#[derive(Deserialize)]
+struct KanaReleases {
+    results: Vec<KanaRelease>,
+}
+
+#[derive(Deserialize)]
+struct KanaRelease {
+    title: String,
+    vns: Vec<KanaReleaseGame>,
+    extlinks: Vec<KanaExternalLink>,
+}
+
+#[derive(Deserialize)]
+struct KanaReleaseGame {
+    id: String,
+    rtype: String,
+}
+
+#[derive(Deserialize)]
+struct KanaExternalLink {
+    name: String,
+    url: String,
+}
+
+pub(crate) struct SteamRelease {
+    pub app_id: u64,
+    pub title: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -318,9 +348,12 @@ fn relation_label(code: &str) -> &'static str {
 ///
 /// Generic over the response type so each lookup can name its own shape while
 /// every request keeps the identical timeout / rate-limit / parse error strings.
-async fn post_typed<T: serde::de::DeserializeOwned>(body: KanaQuery<'_>) -> super::CmdResult<T> {
+async fn post_typed<T: serde::de::DeserializeOwned>(
+    endpoint: &str,
+    body: KanaQuery<'_>,
+) -> super::CmdResult<T> {
     let response = super::http_client()?
-        .post(ENDPOINT)
+        .post(endpoint)
         .header("Accept", "application/json")
         .json(&body)
         .send()
@@ -357,9 +390,73 @@ async fn post_typed<T: serde::de::DeserializeOwned>(body: KanaQuery<'_>) -> supe
 
 /// Standard `results`-shaped query, kept for the existing search/detail callers.
 async fn post(body: KanaQuery<'_>) -> super::CmdResult<Vec<Vn>> {
-    post_typed::<KanaResponse>(body)
+    post_typed::<KanaResponse>(ENDPOINT, body)
         .await
         .map(|parsed| parsed.results)
+}
+
+pub(crate) fn app_id_from_steam_url(value: &str) -> Option<u64> {
+    let url = reqwest::Url::parse(value).ok()?;
+    if url.scheme() != "https"
+        || url.host_str() != Some("store.steampowered.com")
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    let mut path = url.path_segments()?;
+    if path.next()? != "app" {
+        return None;
+    }
+    path.next()?.parse::<u64>().ok().filter(|&id| id > 0)
+}
+
+fn steam_games_from_releases(response: KanaReleases, id: &str) -> Vec<SteamRelease> {
+    let mut seen = std::collections::HashSet::new();
+    response
+        .results
+        .into_iter()
+        // Bundles and trial releases can point to a trailer for another product.
+        .filter(|release| matches!(release.vns.as_slice(), [game] if game.id == id && game.rtype == "complete"))
+        .filter_map(|release| {
+            let app_id = release
+                .extlinks
+                .iter()
+                .filter(|link| link.name == "steam")
+                .find_map(|link| app_id_from_steam_url(&link.url))?;
+            seen.insert(app_id).then_some(SteamRelease { app_id, title: release.title })
+        })
+        .take(3)
+        .collect()
+}
+
+/// Find Steam products through official VNDB release links for the bound visual novel.
+pub(crate) async fn steam_releases(id: &str) -> super::CmdResult<Vec<SteamRelease>> {
+    let id = id.trim();
+    let number = id.strip_prefix(['v', 'V']).unwrap_or(id);
+    let Ok(number) = number.parse::<u64>() else {
+        return Ok(Vec::new());
+    };
+    if number == 0 {
+        return Ok(Vec::new());
+    }
+    let id = format!("v{number}");
+    let response = post_typed::<KanaReleases>(
+        RELEASE_ENDPOINT,
+        KanaQuery {
+            filters: serde_json::json!([
+                "and",
+                ["vn", "=", ["id", "=", id]],
+                ["official", "=", 1],
+                ["extlink", "=", "steam"]
+            ]),
+            fields: "title,vns{id,rtype},extlinks{name,url}",
+            results: Some(30),
+        },
+    )
+    .await?;
+    Ok(steam_games_from_releases(response, &id))
 }
 
 /// Search VNDB by title.
@@ -522,11 +619,14 @@ fn relation_from_vn(entry: VnRelation) -> VndbRelation {
 /// A VN with no relations is a normal, non-error answer and yields an empty
 /// list; only a missing VN is reported as 未找到.
 pub async fn relations(id: &str) -> super::CmdResult<Vec<VndbRelation>> {
-    let parsed = post_typed::<KanaResponse>(KanaQuery {
-        filters: serde_json::json!(["id", "=", id]),
-        fields: RELATION_FIELDS,
-        results: Some(1),
-    })
+    let parsed = post_typed::<KanaResponse>(
+        ENDPOINT,
+        KanaQuery {
+            filters: serde_json::json!(["id", "=", id]),
+            fields: RELATION_FIELDS,
+            results: Some(1),
+        },
+    )
     .await?;
 
     let vn = parsed
@@ -541,6 +641,47 @@ pub async fn relations(id: &str) -> super::CmdResult<Vec<VndbRelation>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vndb_steam_releases_keep_distinct_complete_store_links_for_the_linked_game() {
+        let response = serde_json::from_value::<KanaReleases>(serde_json::json!({
+            "results": [
+                {
+                    "title": "Game demo",
+                    "vns": [{"id": "v4", "rtype": "trial"}],
+                    "extlinks": [{"name": "steam", "url": "https://store.steampowered.com/app/10/"}]
+                },
+                {
+                    "title": "Game bundle",
+                    "vns": [{"id": "v4", "rtype": "complete"}, {"id": "v8", "rtype": "complete"}],
+                    "extlinks": [{"name": "steam", "url": "https://store.steampowered.com/app/11/"}]
+                },
+                {
+                    "title": "Game for Windows",
+                    "vns": [{"id": "v4", "rtype": "complete"}],
+                    "extlinks": [
+                        {"name": "steam", "url": "https://store.steampowered.com.example.com/app/12/"},
+                        {"name": "steamdb", "url": "https://steamdb.info/app/13/info/"},
+                        {"name": "steam", "url": "https://store.steampowered.com/app/324160/CLANNAD/"}
+                    ]
+                },
+                {
+                    "title": "Same store item",
+                    "vns": [{"id": "v4", "rtype": "complete"}],
+                    "extlinks": [{"name": "steam", "url": "https://store.steampowered.com/app/324160/"}]
+                },
+                {
+                    "title": "Another game",
+                    "vns": [{"id": "v8", "rtype": "complete"}],
+                    "extlinks": [{"name": "steam", "url": "https://store.steampowered.com/app/14/"}]
+                }
+            ]
+        })).unwrap();
+        let releases = steam_games_from_releases(response, "v4");
+        assert_eq!(releases.len(), 1);
+        assert_eq!(releases[0].app_id, 324160);
+        assert_eq!(releases[0].title, "Game for Windows");
+    }
 
     #[test]
     fn adult_source_evidence_survives_vndb_projection_without_guessing_safe_from_a_cover() {

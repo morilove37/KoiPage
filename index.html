@@ -12,14 +12,8 @@
   </head>
 
   <body>
-    <!-- Backdrop for the 液态玻璃 theme. Always present, hidden unless
-         <html> carries `.glass` (see `#lg-backdrop` in src/index.css), so no
-         component has to mount it and `src/App.tsx` stays untouched.
-
-         `#lg-backdrop-image` is the user's custom wallpaper and stays empty
-         here: `src/lib/backdrop.ts` paints it through the `--lg-bg-*` custom
-         properties. It sits *below* `.lg-hue`, so the hue rotation that keeps
-         the glass tint alive never recolours the user's own picture. -->
+    <!-- The wallpaper sits below the optional glass effects. Its image and
+         display settings are applied by src/lib/backdrop.ts. -->
     <div id="lg-backdrop" aria-hidden="true">
       <div id="lg-backdrop-image"></div>
       <div class="lg-hue">

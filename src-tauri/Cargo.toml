@@ -1,6 +1,6 @@
 [package]
 name = "galgame-manager"
-version = "0.7.8000"
+version = "0.7.9000"
 license = "GPL-3.0-only"
 description = "KoiPage - a Galgame and visual novel library manager"
 authors = ["morilove37"]
@@ -54,6 +54,7 @@ regex = "1"
 scraper = { version = "0.24", default-features = false }
 # Decode avatar contents before accepting personal or imported image data.
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
+lofty = "0.25.5"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

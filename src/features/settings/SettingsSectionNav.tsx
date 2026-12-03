@@ -22,13 +22,10 @@ const SECTIONS = [
 
 export type SettingsSectionId = typeof SECTIONS[number]['id'];
 
-/** Space kept between the viewport top and the section it jumps to. */
-const JUMP_OFFSET = 24;
-
 /**
  * Vertical anchor navigation for the settings page.
  *
- * It sits in the left column of the page (the empty gutter beside the content)
+ * It sits next to the main sidebar
  * and stays pinned while the main scroller moves. Tracking remains anchored to
  * the app's `main` scroller, including async resizing.
  */
@@ -59,10 +56,8 @@ export function SettingsSectionNav() {
         setActiveId(SECTIONS[SECTIONS.length - 1].id);
         return;
       }
-      // A section counts as current once its top reaches the reading line a
-      // little below the viewport top. The nav is vertical now, so its own
-      // height must not push that line down.
-      const readingLine = scroller.getBoundingClientRect().top + JUMP_OFFSET;
+      // A section becomes current when it reaches the space below the title.
+      const readingLine = scroller.getBoundingClientRect().top + parseFloat(getComputedStyle(scroller).scrollPaddingTop);
       let next: SettingsSectionId = SECTIONS[0].id;
       sections.forEach((section, index) => {
         if (section && section.getBoundingClientRect().top <= readingLine + 1) next = SECTIONS[index].id;
@@ -100,7 +95,7 @@ export function SettingsSectionNav() {
     const scroller = nav?.closest('main');
     const section = document.getElementById(id);
     if (!nav || !scroller || !section) return;
-    const desired = scroller.scrollTop + section.getBoundingClientRect().top - scroller.getBoundingClientRect().top - JUMP_OFFSET;
+    const desired = scroller.scrollTop + section.getBoundingClientRect().top - scroller.getBoundingClientRect().top - parseFloat(getComputedStyle(scroller).scrollPaddingTop);
     const top = Math.max(0, Math.min(desired, scroller.scrollHeight - scroller.clientHeight));
     jumpRef.current = { top, settled: Math.abs(scroller.scrollTop - top) <= 2 };
     setActiveId(id);
@@ -117,7 +112,7 @@ export function SettingsSectionNav() {
           onClick={event => { event.preventDefault(); goTo(item.id); }}
           className={cn(
             'relative flex h-9 min-w-0 items-center rounded-lg px-3 text-sm font-medium transition-colors',
-            'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+            'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
             activeId === item.id
               ? 'bg-primary text-primary-foreground'
               : 'text-muted-foreground hover:bg-accent hover:text-foreground',

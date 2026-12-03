@@ -1,5 +1,5 @@
 /**
- * Custom backdrop for the 液态玻璃 theme.
+ * Custom wallpaper shared by all themes.
  *
  * The glass theme paints four drifting colour blobs behind the UI (see
  * `#lg-backdrop` in `index.html` and section 3 of `src/index.css`). This module
@@ -18,18 +18,16 @@
  *
  * RENDERING CONTRACT — the image is painted by CSS, not by React:
  *   `index.html` ships an empty `<div id="lg-backdrop-image">` inside the
- *   backdrop, and everything this module does is set the custom properties
- *   (`--lg-bg-image`, `--lg-bg-opacity`, `--lg-bg-blur`, `--lg-bg-fit`) on
- *   `<html>` plus `background-repeat` on the layer element itself. `src/index.css`
- *   decides whether the layer is visible at all: it is gated on `.glass`, so
- *   switching to 浅色 / 深色 hides it without clearing the setting.
+ *   backdrop. This module sets the image properties and toggles
+ *   `wallpaper-active` on `<html>`. The stylesheet adds the glass effects
+ *   when the glass theme is active.
  *
  * WHY A RUST CALL: a WebView cannot read `E:\...\bg.jpg` directly. Tauri serves
  * local files through the asset protocol, whose runtime scope is **empty** in
  * `tauri.conf.json` (`allow: []`) — every path is granted explicitly at runtime,
  * which is what `syncAssetScope` does for cover images. A background image is
  * not a cover, so it needs its own grant; {@link backdropAssetGrant} is that
- * call. The grant is per-process, hence {@link syncBackdrop} re-grants on every
+ * call. The grant is per-process, hence {@link initBackdrop} re-grants on every
  * launch.
  *
  * NAMING: the DOM hooks are `lg-*` (never `glass-*`), by the same rule the rest
@@ -144,21 +142,6 @@ export function backdropAssetGrant(path: string): Promise<void> {
   return invoke<void>('background_asset_grant', { path });
 }
 
-/**
- * Ask Rust to re-grant the stored background image.
- *
- * Deliberately fire-and-forget: the fact that the file could not be granted is
- * reported by the image failing to load, and a stale path must never stop the
- * app from starting. The rejection is swallowed here so callers can `void` the
- * call without an unhandled-rejection warning.
- */
-export function syncBackdrop(path: string): void {
-  if (path.trim() === '') return;
-  void backdropAssetGrant(path).catch((cause) => {
-    console.warn('[backdrop] could not grant read access:', cause);
-  });
-}
-
 // ---------------------------------------------------------------------------
 // DOM application
 // ---------------------------------------------------------------------------
@@ -171,22 +154,7 @@ const ROOT_VARS = {
   fit: '--lg-bg-fit',
 } as const;
 
-/**
- * `background-repeat` is written inline rather than left to the stylesheet.
- *
- * A rule like `.lg-bg-tile #lg-backdrop-image { background-repeat: repeat }`
- * looks like it should win the cascade — it is more specific than the
- * `:is(.glass, .glass.dark) #lg-backdrop-image` block that sets `no-repeat` —
- * but in WebView2 it does **not**: the class rule was verified present *and*
- * matching (`layer.matches(...)` → true) yet the computed value stayed
- * `no-repeat`, and the very same declaration with `!important` did win. Rather
- * than depend on that edge, the repeat mode is set here, where nothing can
- * out-rank it.
- *
- * It must be set on the layer itself, not on `<html>`: the declaration that
- * sets `no-repeat` targets `#lg-backdrop-image` directly, and inherited values
- * lose to any declaration on the element.
- */
+/** The wallpaper element receives the inline repeat setting for tile mode. */
 const LAYER_ID = 'lg-backdrop-image';
 
 /**
@@ -240,6 +208,7 @@ export function applyBackdrop(settings: BackdropSettings): void {
   const src = backdropSrc(settings.path);
   if (src) root.style.setProperty(ROOT_VARS.image, `url("${src}")`);
   else root.style.removeProperty(ROOT_VARS.image);
+  root.classList.toggle('wallpaper-active', Boolean(src));
 
   root.style.setProperty(ROOT_VARS.opacity, String(settings.opacity / 100));
   root.style.setProperty(ROOT_VARS.blur, `${settings.blur}px`);
@@ -251,10 +220,11 @@ export function applyBackdrop(settings: BackdropSettings): void {
   if (layer) layer.style.backgroundRepeat = backgroundRepeat(settings.fit);
 }
 
-/** Drop every variable this module owns, returning the plain blob backdrop. */
+/** Reset the wallpaper layer to its defaults. */
 export function clearBackdrop(): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
+  root.classList.remove('wallpaper-active');
   for (const name of Object.values(ROOT_VARS)) root.style.removeProperty(name);
   const layer = document.getElementById(LAYER_ID);
   if (layer) layer.style.removeProperty('background-repeat');
@@ -319,7 +289,11 @@ export async function saveBackdrop(settings: BackdropSettings): Promise<void> {
  */
 export async function initBackdrop(snapshot?: SettingsSnapshot): Promise<BackdropSettings> {
   const settings = await loadBackdrop(snapshot);
+  if (settings.path) {
+    await backdropAssetGrant(settings.path).catch(cause => {
+      console.warn('[backdrop] could not grant read access:', cause);
+    });
+  }
   applyBackdrop(settings);
-  syncBackdrop(settings.path);
   return settings;
 }

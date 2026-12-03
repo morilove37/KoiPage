@@ -88,3 +88,7 @@ dist-ssr
 /tests/friends-review-html.test.mjs
 /tests/helpers/friends-db.mjs
 /tests/hk-auth-migration.test.mjs
+/tests/friends-mail-gateway.test.mjs
+/tests/friends-mailbox.test.mjs
+/tests/friends-report-mail.test.mjs
+/tests/friends-titles.test.mjs

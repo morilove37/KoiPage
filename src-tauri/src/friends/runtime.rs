@@ -706,6 +706,7 @@ mod tests {
                 nickname: "Alice".into(),
                 avatar: 0,
                 friend_code: "CODE".into(),
+                titles: Vec::new(),
             }),
             ..Inner::default()
         });
@@ -745,6 +746,7 @@ mod tests {
             nickname: "Alice".into(),
             avatar: 0,
             friend_code: "CODE".into(),
+            titles: Vec::new(),
         }
     }
 

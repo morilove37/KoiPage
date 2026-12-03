@@ -8,7 +8,8 @@
 //!
 //! `launch_game` inserts a `play_sessions` row and spawns the child process, then
 //! hands the waiting to a background task so the command returns immediately
-//! with the new session id. When the tracked launch and its descendants exit,
+//! with the new session id. When the tracked launch, its descendants, and any
+//! game process that took over through the Windows desktop shell exit,
 //! that task closes the session,
 //! folds the elapsed time into `games.play_time_seconds`, and emits a
 //! `game-exited` event so the UI can refetch without polling.
@@ -380,7 +381,8 @@ pub async fn launch_game(app: AppHandle, game_id: i64) -> CmdResult<LaunchResult
 
     automatic_save_backup(&app, game_id, crate::commands::save_backups::BackupReason::BeforeLaunch).await?;
 
-    let mut child = TrackedChild::spawn(&mut command).map_err(|e| {
+    let game_exe = (!script).then_some(exe_path.as_path());
+    let mut child = TrackedChild::spawn(&mut command, game_exe).map_err(|e| {
         CmdError(format!(
             "启动失败 {}: {e}",
             program.to_string_lossy()
@@ -597,8 +599,8 @@ pub async fn stop_game(app: AppHandle, game_id: i64) -> CmdResult<bool> {
         return Ok(false);
     };
 
-    // The original patch/locale launcher may already be gone. Terminate the
-    // tracked launch, including its remaining game descendants.
+    // The original launcher may already be gone. Terminate the remaining
+    // processes in the launch job or the game that took over from the shell.
     if let Err(error) = entry.child.kill() {
         if !matches!(entry.child.try_wait(), Ok(Some(_))) {
             // A failed termination must keep the process controllable and
@@ -1124,7 +1126,7 @@ mod tests {
         command
             .args(["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 10"])
             .creation_flags(0x0800_0000);
-        let child = TrackedChild::spawn(&mut command).unwrap();
+        let child = TrackedChild::spawn(&mut command, None).unwrap();
         let running = RunningGames::default();
         running.0.lock().unwrap().insert(1, RunningGame { child, session_id: 42, started_at: now_iso8601(), clock: std::time::Instant::now() });
         let live = matches!(running.poll_exit(1, 42), Ok(ProcessState::Alive));

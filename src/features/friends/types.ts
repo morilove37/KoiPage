@@ -1,4 +1,11 @@
-export interface Account { id:string; username:string; nickname:string; avatar:number; friendCode:string }
+export interface Account { id:string; username:string; nickname:string; avatar:number; friendCode:string; titles?:FriendTitle[] }
+/** 昵称旁可佩戴的头衔；顺序固定为管理员在前、普通徽章在后。 */
+export type FriendTitle='admin'|'contributor';
+/** 头衔资格与显示状态；`worn` 是普通徽章位当前佩戴项，`none` 表示留空。 */
+export interface TitleBadgeState {id:FriendTitle;kind:'admin'|'badge';unlocked:boolean;visible:boolean}
+export interface TitleState {supported:true;worn:'none'|'contributor';badges:TitleBadgeState[]}
+/** 兑换结果：`duplicate` 表示重复提交同一枚码，`alreadyOwned` 表示已有头衔未消耗新码。 */
+export interface TitleClaimResult {state:TitleState|null;duplicate:boolean;alreadyOwned:boolean}
 export type MailKind='announcement'|'library'|'report';
 export type MailFilter='all'|'unread'|MailKind;
 export interface MailMessage {id:string;kind:MailKind;title:string;body:string;createdAt:string;readAt:string|null}

@@ -1,6 +1,6 @@
 import {invoke} from '@/lib/logging';
 import {initDatabase} from '@/lib/db';
-import type {FriendsStatus,Privacy,Snapshot,HideableGame,FriendProfile,ProfileFilters,UserSearchResult,FriendRelation,FriendHistory,HistorySession,CoverStatus,SharedLibraryGame} from './types';
+import type {FriendsStatus,Privacy,Snapshot,HideableGame,FriendProfile,ProfileFilters,UserSearchResult,FriendRelation,FriendHistory,HistorySession,CoverStatus,SharedLibraryGame,TitleState,TitleBadgeState,TitleClaimResult,FriendTitle} from './types';
 import type {RegistrationConsentValue} from '@/features/legal/consent';
 import type {MailFilter,Mailbox} from './types';
 import {parseMailbox} from './mailbox-model';
@@ -26,6 +26,33 @@ function coverStatus(value:unknown):CoverStatus|null{
   const raw=value.reviewStatus;
   const reviewStatus:CoverStatus['reviewStatus']=raw==='disabled'||raw==='pending'||raw==='approved'||raw==='rejected'||raw==='notSubmitted'||raw==='unavailable'?raw:'offline';
   return{gameId:value.gameId,title:text(value.title)??`作品 ${value.gameId}`,nsfw:value.nsfw===true,customCover:value.customCover===true,verified:reviewStatus==='approved'&&value.verified===true,reviewStatus};
+}
+export function titleState(value:unknown):TitleState|null{
+  if(!isRecord(value))return null;
+  const worn=value.worn==='contributor'?'contributor':'none';
+  const badges=Array.isArray(value.badges)?value.badges.flatMap((row):TitleBadgeState[]=>{
+    if(!isRecord(row))return[];
+    const id: FriendTitle|null=row.id==='admin'?'admin':row.id==='contributor'?'contributor':null;
+    if(!id)return[];
+    return[{id,kind:id==='admin'?'admin':'badge',unlocked:row.unlocked===true,visible:row.visible===true}];
+  }):[];
+  // 旧版服务端没有头衔接口；只要结构不对就当作「不支持」，界面据此提示。
+  if(badges.length===0)return null;
+  return{supported:true,worn,badges};
+}
+export function titleClaim(value:unknown):TitleClaimResult{
+  const record=isRecord(value)?value:{};
+  return{state:titleState(record.state),duplicate:record.duplicate===true,alreadyOwned:record.alreadyOwned===true};
+}
+export async function friendsTitleState():Promise<TitleState|null>{
+  const value=await call<unknown>('friends_title_state');
+  return titleState(value);
+}
+export async function friendsTitleClaim(code:string):Promise<TitleClaimResult>{
+  return titleClaim(await call<unknown>('friends_title_claim',{code}));
+}
+export async function friendsTitleSave(input:{showAdmin?:boolean;worn?:'none'|'contributor'}):Promise<TitleState|null>{
+  return titleState(await call<unknown>('friends_title_save',{input}));
 }
 export const friendsStatus=()=>call<FriendsStatus>('friends_status');
 export async function friendsMailbox(action:'list'|'read'|'read_all'='list',id:string|null=null,offset=0,filter:MailFilter='all'):Promise<Mailbox>{

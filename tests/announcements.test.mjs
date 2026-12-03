@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { parsePreferences, planStartup, setDismissed } from "../src/features/announcements/model.ts";
 
 test("first launch shows welcome without treating a new installation as an upgrade", () => {
@@ -50,4 +51,14 @@ test("invalid settings recover safely and stored values are validated", () => {
   }
   const preferences = setDismissed(planStartup(parsePreferences(null), "0.3.1").preferences, "welcome", "0.3.1", true);
   assert.deepEqual(parsePreferences(JSON.stringify(preferences)), preferences);
+});
+
+test("the v0.7.9 announcement puts the bundled comic between its introduction and details", () => {
+  const notesFile = new URL("../docs/releases/v0.7.9.md", import.meta.url);
+  const notes = readFileSync(notesFile, "utf8");
+  const comic = notes.match(/\n!\[更新小漫画《放映室开张！》\]\((\.\/media\/v0\.7\.9-comic\.webp)\)\r?\n/);
+  assert.ok(comic, "Missing the inline announcement comic");
+  assert.ok(notes.indexOf("本次更新") < comic.index && comic.index < notes.indexOf("### 影音与播放器"));
+  const image = readFileSync(new URL(comic[1], notesFile));
+  assert.equal(image.toString("ascii", 8, 12), "WEBP");
 });

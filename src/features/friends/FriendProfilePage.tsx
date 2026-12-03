@@ -11,7 +11,8 @@ import {formatRating} from '@/lib/rating';
 import type {GameStatus} from '@/types/game';
 import {errorMessage} from '@/features/io/io';
 import {FriendAvatar} from './FriendAvatar';
-import {createProfileController,elapsedSeconds,libraryCoverSource,loadHistoryLibrary,profilePlaying} from './model';
+import {TitleBadges} from './TitleBadge';
+import {createProfileController,elapsedSeconds,libraryCoverSource,loadHistoryLibrary,profilePlaying,readFriendsSnapshot} from './model';
 import {useAppStore} from '@/store/app';
 import {ProfilePlayHistory} from './ProfilePlayHistory';
 import {friendsHistory,friendsHistoryCovers,friendsProfile,friendsReport,friendsStatus} from './api';
@@ -19,7 +20,7 @@ import type {ReportReason} from './api';
 import {ReportDialog} from './ReportDialog';
 import {startFriendsPolling} from './polling';
 import {useFriendsStore} from './store';
-import type {FriendHistory,FriendProfileView,SharedLibraryGame} from './types';
+import type {Friend,FriendHistory,FriendProfileView,SharedLibraryGame} from './types';
 
 function syncTime(value:number|null){
   if(value===null||!Number.isFinite(value))return '尚未同步';
@@ -71,7 +72,7 @@ export default function FriendProfilePage(){
   const [filter,setFilter]=useState<{query:string;status:GameStatus|null;offset:number}>({query:'',status:null,offset:0});
   const identity=`${status?.config.serverUrl??''}:${account?.id??''}:${epoch}:${target}`;
   const requestKey=`${identity}:${JSON.stringify(filter)}`;
-  const [result,setResult]=useState<{key:string;value:FriendProfileView|null}>({key:'',value:null});
+  const [result,setResult]=useState<{key:string;value:FriendProfileView|null;heading:{identity:string;profile:Friend}|null}>({key:'',value:null,heading:null});
   const [failure,setFailure]=useState<{key:string;message:string}>({key:'',message:''});
   const [pending,setPending]=useState<{key:string;loading:boolean}>({key:'',loading:false});
   const [history,setHistory]=useState<{key:string;value:FriendHistory|null;error:string}>({key:'',value:null,error:''});
@@ -87,6 +88,11 @@ export default function FriendProfilePage(){
   const fallbackCovers=useRef<{key:string;games:SharedLibraryGame[]}|null>(null);
   const libraryVersion=useRef<number|null>(null);
   const view=result.key===requestKey?result.value:null;
+  const snapshot=account?readFriendsSnapshot(account.id):null;
+  const cachedProfile=mine
+    ? account&&{...account,titles:snapshot?.me.titles??account.titles}
+    : snapshot?.friends.find(friend=>friend.id===target);
+  const profile=result.heading?.identity===identity?result.heading.profile:cachedProfile;
   const error=failure.key===requestKey?failure.message:'';
   const loading=Boolean(account)&&(pending.key!==requestKey||pending.loading);
   const historyValue=history.key===identity?history.value:null;
@@ -105,7 +111,7 @@ export default function FriendProfilePage(){
     const next=createProfileController({
       load:friendsProfile,
       onChange:value=>{if(alive){
-        setResult({key:requestKey,value});
+        setResult(current=>({key:requestKey,value,heading:value?{identity,profile:value.profile}:current.heading}));
         if(value){
           libraryVersion.current=value.syncedAt;
           setFailure({key:requestKey,message:''});
@@ -176,31 +182,40 @@ export default function FriendProfilePage(){
       the viewport while the profile scrolls underneath it. The negative margins
       cancel the page padding so the bar starts flush and spans the full column.
     */}
-    <div className="sticky top-0 z-20 -mx-6 -mt-6 flex flex-wrap items-center justify-between gap-3 border-b border-border bg-background/95 px-6 py-3 shadow-sm backdrop-blur-md [.glass_&]:border-[hsl(var(--glass-border))] [.glass_&]:bg-[hsl(var(--glass))] [.glass_&]:backdrop-blur-glass [.glass_&]:backdrop-saturate-150 [.glass_&]:shadow-[inset_0_1px_0_0_hsl(var(--glass-highlight)),0_12px_36px_-14px_var(--glass-shadow)]">
-      <BackLink to="/friends" className="h-10 gap-2.5 pl-2 pr-4 text-sm">返回好友列表</BackLink>
+    <header className="page-header -mx-6 -mt-6 flex flex-wrap items-center justify-between gap-3 border-b border-border px-6 py-3 shadow-sm [.glass_&]:border-[hsl(var(--glass-border))] [.glass_&]:bg-[hsl(var(--glass))] [.glass_&]:backdrop-blur-glass [.glass_&]:backdrop-saturate-150 [.glass_&]:shadow-[inset_0_1px_0_0_hsl(var(--glass-highlight)),0_12px_36px_-14px_var(--glass-shadow)]">
+      <div className="flex min-w-0 flex-wrap items-center gap-3">
+        <BackLink to="/friends" className="h-10 gap-2.5 pl-2 pr-4 text-sm">返回好友列表</BackLink>
+        {account && !error && profile ? <h1 className="min-w-0 break-words text-xl font-semibold">{profile.nickname}</h1> : null}
+      </div>
       <Button size="md" variant="outline" className="h-10" disabled={!account||loading} onClick={refresh}>{loading?'更新中…':'刷新主页'}</Button>
-    </div>
+    </header>
     {reportError?<p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{reportError}</p>:null}
     {!status?<p role="status" className="py-12 text-center text-sm text-muted-foreground">正在读取登录状态…</p>:!account?<EmptyState title="登录后查看好友主页" description="返回好友列表登录，即可浏览好友公开的收藏。" action={<Link to="/friends" className={buttonClassName({variant:'default',size:'sm'})}>前往登录</Link>}/>:error?<div role="alert"><EmptyState title="好友主页暂时不可用" description={error} action={<Button size="sm" variant="outline" disabled={loading} onClick={refresh}>重新读取</Button>}/></div>:null}
-    {account&&!error&&view?<>
+    {account&&!error&&profile?(
       <Card className="overflow-hidden">
         <div className="h-12 border-b border-primary/10 bg-primary/5 sm:h-16" aria-hidden="true"/>
         <div className="flex flex-wrap items-start gap-4 p-5 sm:p-6">
-          <div className="-mt-12 rounded-2xl border-4 border-card bg-card"><FriendAvatar user={view.profile} large/></div>
+          <div className="-mt-12 rounded-2xl border-4 border-card bg-card"><FriendAvatar user={profile} large/></div>
           <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2"><h1 className="break-words text-xl font-semibold">{view.profile.nickname}</h1><Badge variant="secondary">{isSelf?'我的主页':'好友主页'}</Badge></div>
-            <p className="mt-1 truncate text-xs text-muted-foreground">@{view.profile.username}</p>
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+              <h1 className="min-w-0 break-words text-xl font-semibold">{profile.nickname}</h1>
+              <TitleBadges titles={profile.titles}/>
+              <Badge variant="secondary">{isSelf?'我的主页':'好友主页'}</Badge>
+            </div>
+            <p className="mt-1 truncate text-xs text-muted-foreground">@{profile.username}</p>
+            {view?<>
             <div className="mt-3 flex items-center gap-2 text-sm"><span aria-hidden="true" className={`size-2 rounded-full ring-2 ring-background ${playing||view.profile.online?'bg-emerald-500':'bg-muted-foreground/50'}`}/><span>{playing?'正在游玩':view.profile.online?'在线':'离线'}</span>{isSelf&&status.config.invisible?<Badge variant="secondary">隐身中</Badge>:null}</div>
             {playing?<div className="mt-3 rounded-xl border border-primary/15 bg-primary/5 p-4"><p className="break-words text-sm font-medium text-primary">{playing.title}</p><p className="mt-2 text-xs text-muted-foreground">本次已玩 {formatPlayTime(elapsedSeconds(playing,view,clock))}</p>{isSelf?<p className="mt-2 text-xs text-muted-foreground">{!status.config.shareGame||status.config.invisible||!view.profile.game?'当前作品仅自己可见，分享仍遵循你的隐私设置。':'好友可见你的游玩状态。'}</p>:null}</div>:isSelf?<p className="mt-2 text-xs text-muted-foreground">当前没有正在运行的作品。</p>:null}
+            </>:null}
           </div>
         </div>
       </Card>
-      {view.libraryShared&&view.stats?<div className="grid grid-cols-3 gap-3" aria-label="公开游戏库统计">
+    ):null}
+    {account&&!error&&view?.libraryShared&&view.stats?<div className="grid grid-cols-3 gap-3" aria-label="公开游戏库统计">
         <Card className="p-4"><p className="text-xs text-muted-foreground">公开作品</p><p className="mt-2 text-xl font-semibold tabular-nums">{view.stats.total}<span className="ml-1 text-xs font-normal text-muted-foreground">部</span></p></Card>
         <Card className="p-4"><p className="text-xs text-muted-foreground">已通关</p><p className="mt-2 text-xl font-semibold tabular-nums">{view.stats.completed}<span className="ml-1 text-xs font-normal text-muted-foreground">部</span></p></Card>
         <Card className="p-4"><p className="text-xs text-muted-foreground">累计游玩</p><p className="mt-2 break-words text-sm font-semibold tabular-nums sm:text-lg">{formatPlayTime(view.stats.playTimeSeconds)}</p></Card>
-      </div>:null}
-    </>:null}
+    </div>:null}
     {account&&!error&&historyAccess.key===identity?<ProfilePlayHistory key={identity} history={historyValue} error={historyError} isSelf={mine||historyAccess.self}
       games={historyLibrary.key===identity&&historyAccess.allowed?historyLibrary.games:[]}
       onRetry={()=>setHistoryAttempt(value=>value+1)}/>:null}

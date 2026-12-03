@@ -28,18 +28,20 @@ function loadPage(importPage: () => Promise<{ default: ComponentType<PageProps> 
 export const home = loadPage(() => import('@/features/home/HomePage'));
 export const library = loadPage(() => import('@/features/library/LibraryPage'));
 export const gameDetail = loadPage(() => import('@/features/detail/GameDetailPage'));
+export const player = loadPage(() => import('@/features/media/PlayerPage'));
 export const tools = loadPage(() => import('@/features/tools/ToolsPage'));
 export const tags = loadPage(() => import('@/features/tags/TagsPage'));
 export const settings = loadPage(() => import('@/features/settings/SettingsPage'));
 export const friends = loadPage(() => import('@/features/friends/FriendsPage'));
 export const friendProfile = loadPage(() => import('@/features/friends/FriendProfilePage'));
 
-export const backgroundPages = [library, tags, tools, friends, settings, gameDetail, friendProfile, home];
+export const backgroundPages = [library, tags, tools, friends, settings, gameDetail, friendProfile, home, player];
 
 export function pageForPath(pathname: string) {
   const path = pathname.replace(/\/+$/, '').toLowerCase() || '/';
   switch (path) {
     case '/home': return home;
+    case '/player': return player;
     case '/library':
     case '/folders': return library;
     case '/tags': return tags;

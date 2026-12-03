@@ -18,7 +18,7 @@ export interface SkeletonProps extends HTMLAttributes<HTMLDivElement> {
  * Loading placeholder.
  *
  * Both variants are pure CSS (see `.shimmer` in `src/index.css`), and both are
- * reduced to a slow steady pulse under `prefers-reduced-motion: reduce`.
+ * static under `prefers-reduced-motion: reduce`.
  *
  * Marked `aria-hidden` because a skeleton is decoration: the accessible
  * "something is loading" signal belongs on the surrounding region, e.g.

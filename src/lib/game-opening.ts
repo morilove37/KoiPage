@@ -158,7 +158,7 @@ export function returnFromGameWithTransition(gameId: number, navigate: () => voi
     && !matchMedia('(prefers-reduced-motion: reduce)').matches;
   const prepare = () => {
     const main = document.querySelector('main');
-    // The route's normal entrance would move the destination during capture.
+    // The route's normal fade would affect the destination snapshot.
     if (animate) main?.classList.remove('animate-page');
     if (location.pathname !== '/library') return null;
     if (saved && window.history.state?.idx === saved.index) {

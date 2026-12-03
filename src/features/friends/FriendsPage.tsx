@@ -24,7 +24,9 @@ import {avatarPreset} from './avatar-catalog';
 import {AvatarPickerDialog} from './AvatarPickerDialog';
 import {ReportDialog} from './ReportDialog';
 import {useToast} from '@/components/Toast';
-import type {Account,FriendsStatus,ViewSnapshot,HideableGame,UserSearchResult,FriendRelation} from './types';
+import {TitleBadges} from './TitleBadge';
+import {TitleRedemption,TitleSettings,useTitleActions,visibleTitles} from './TitleSettings';
+import type {Account,FriendsStatus,ViewSnapshot,HideableGame,UserSearchResult,FriendRelation,TitleState} from './types';
 import type {ReportReason} from './api';
 
 function formatSyncTime(value:string|number|null|undefined):string|null{
@@ -46,7 +48,7 @@ export default function FriendsPage(){
   const go=(value:string)=>setParams(value==='friends'?{}:{tab:value});
   const mail=useMailbox(account?.id);
   const toast=useToast();
-  useEffect(()=>{setSearchResults(null);setAddTarget(null);setReportTarget(null);setConfirm(null);setNewPassword('');},[account?.id]);
+  useEffect(()=>{setSearchResults(null);setAddTarget(null);setReportTarget(null);setConfirm(null);setNewPassword('');setTitleState(null);setTitleSupported(null);setAvatarOpen(false);},[account?.id]);
   const [viewState,setViewState]=useState<{accountId:string;value:ViewSnapshot|null}>(()=>({accountId:account?.id??'',value:account?readFriendsSnapshot(account.id):null})),[error,setError]=useState(''),[busy,setBusy]=useState(false);
   const view=viewState.accountId===account?.id?viewState.value:null;
   const [mode,setMode]=useState<'login'|'register'|'reset'>('login'),[username,setUsername]=useState(''),[password,setPassword]=useState(''),[resetCode,setResetCode]=useState('');
@@ -57,6 +59,7 @@ export default function FriendsPage(){
   const [reportTarget,setReportTarget]=useState<ReportTarget|null>(null);
   const [games,setGames]=useState<HideableGame[]>([]),[query,setQuery]=useState(''),[clock,setClock]=useState(Date.now());
   const [friendQuery,setFriendQuery]=useState(''),[onlineOnly,setOnlineOnly]=useState(false);
+  const [titleState,setTitleState]=useState<TitleState|null>(null);
   const [confirm,setConfirm]=useState<{action:'remove'|'block';user:Account}|null>(null);
   const controller=useRef<ReturnType<typeof createSnapshotController>|null>(null);
   const active=useRef(true);
@@ -73,12 +76,33 @@ export default function FriendsPage(){
     return()=>{alive=false;stopPolling();next.dispose();if(controller.current===next)controller.current=null;};
   },[account?.id,refreshStatus]);
   useEffect(()=>{const timer=window.setInterval(()=>setClock(Date.now()),1000);return()=>window.clearInterval(timer);},[]);
-  async function perform(action:()=>Promise<FriendsStatus|void>,message='',identity=false,onSuccess?:()=>void){
+  const [titleSupported,setTitleSupported]=useState<boolean|null>(null);
+  const [titleAttempt,setTitleAttempt]=useState(0);
+  useEffect(()=>{
+    if(!account){setTitleState(null);setTitleSupported(null);return;}
+    let alive=true;
+    api.friendsTitleState().then(value=>{if(!alive)return;setTitleState(value);setTitleSupported(value!==null);}).catch(cause=>{
+      if(!alive)return;
+      // 旧版好友服务不提供头衔接口。
+      if(String(cause).includes('FRIENDS_UNAVAILABLE')||String(cause).includes('FRIENDS_INPUT')){setTitleState(null);setTitleSupported(false);return;}
+      setTitleSupported(true);
+    });
+    return()=>{alive=false;};
+  },[account?.id,titleAttempt]);
+  const myTitles=visibleTitles(titleState);
+  const previewTitles=titleState?myTitles:(view?.me.titles??account?.titles??[]);
+  const titleActions=useTitleActions({
+    state:titleState,
+    disabled:!account||busy||titleSupported===false,
+    onState:value=>{if(useFriendsStore.getState().status?.account?.id===account?.id)setTitleState(value);},
+    onSaved:()=>{if(useFriendsStore.getState().status?.account?.id===account?.id)void controller.current?.refresh();},
+  });
+  async function perform(action:()=>Promise<FriendsStatus|void>,message='',identity=false,onSuccess?:()=>void,onError?:(message:string)=>void){
     if(busy)return;setBusy(true);setError('');
     const state=useFriendsStore.getState(),epoch=identity?state.invalidate():state.epoch;
     if(identity){controller.current?.reset();setViewState({accountId:account?.id??'',value:null});}
     try{const next=await action();if(!active.current)return;if(next)state.apply(next,epoch);if(message)toast(message);onSuccess?.();await controller.current?.refresh();}
-    catch(e){if(active.current){setError(errorMessage(e));void refreshStatus().catch(()=>{});}}
+    catch(e){if(active.current){const message=errorMessage(e);setError(message);onError?.(message);void refreshStatus().catch(()=>{});}}
     finally{if(active.current)setBusy(false);}
   }
   const config=status?.config;
@@ -106,11 +130,16 @@ export default function FriendsPage(){
     setAddTarget(null);setSearchResults(null);setAddQuery('');
     toast(result.status==='friends'?'你们已经是好友了。':`已向 @${user.username} 发送好友申请。`);
   },'');
+  function openAvatarPicker(){
+    if(!titleState&&titleSupported===true)setTitleAttempt(value=>value+1);
+    setAvatarOpen(true);
+  }
   const saveAvatar=(presetId:number)=>void perform(
     ()=>api.friendsAction('profile',null,{nickname:account?.nickname??'',avatar:presetId}),
     '头像已更新。',
     false,
     ()=>setAvatarOpen(false),
+    toast,
   );
   const submitReport=(input:{reason:ReportReason;detail:string})=>{
     if(!reportTarget)return;
@@ -127,8 +156,8 @@ export default function FriendsPage(){
   const filteredFriends=friends.filter(friend=>(!onlineOnly||friend.online)&&`${friend.nickname}\n${friend.username}`.toLocaleLowerCase().includes(friendQuery.trim().toLocaleLowerCase()));
   const librarySynced=formatSyncTime(status?.librarySyncedAt),historySynced=formatSyncTime(status?.historySyncedAt);
   return <div className={'mx-auto flex max-w-7xl flex-col gap-6 p-4 sm:p-6 lg:p-8'}>
-    <div className="flex flex-wrap items-center justify-between gap-3"><div><h1 className="text-2xl font-semibold">好友</h1><p className="mt-1 text-sm text-muted-foreground">与同好相聚，发现彼此的游戏时光。</p></div>
-      <div className="flex items-center gap-2">{account?<Button variant="outline" disabled={busy||status?.deletionPending} onClick={()=>void perform(api.logoutFriends,'已退出登录。',true)}>退出登录</Button>:null}</div></div>
+    <header className="page-header -mx-4 -mt-4 -mb-2 flex flex-wrap items-center justify-between gap-3 px-4 pt-4 pb-2 sm:-mx-6 sm:-mt-6 sm:px-6 sm:pt-6 lg:-mx-8 lg:-mt-8 lg:px-8 lg:pt-8"><div><h1 className="text-2xl font-semibold">好友</h1><p className="mt-1 text-sm text-muted-foreground">与同好相聚，发现彼此的游戏时光。</p></div>
+      <div className="flex items-center gap-2">{account?<Button variant="outline" disabled={busy||status?.deletionPending} onClick={()=>void perform(api.logoutFriends,'已退出登录。',true)}>退出登录</Button>:null}</div></header>
     {!account?<div className="text-xs text-muted-foreground"><LegalDocuments/></div>:null}
     {error?<p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{error}</p>:null}
     {status?.libraryError?<p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm leading-relaxed text-destructive">{account?<>游戏库尚未同步成功。{privacy.shareLibrary?'好友暂时可能看到上次同步的收藏。':'关闭或隐藏操作尚待同步，远端收藏可能仍可见。'}恢复连接后会重试。</>:<>游戏库同步或撤回尚未完成，远端收藏可能仍可见。请恢复网络并重新登录，确认同步结果。</>}</p>:null}
@@ -152,9 +181,9 @@ export default function FriendsPage(){
         <Button type="submit" disabled={busy||!config?.serverUrl||(requiresConsent&&(!isRegistrationConsentValid(registrationConsent)||!isPolicyService(config.serverUrl)))}>{busy?'处理中…':mode==='login'?'登录':mode==='register'?'注册并登录':'设置新密码并登录'}</Button>
       </form></CardContent></Card>:<>
       <div className={'grid items-start gap-6 lg:grid-cols-[220px_minmax(0,1fr)]'}>
-        <aside className="space-y-4 lg:sticky lg:top-6">
+        <aside className="space-y-4 lg:sticky lg:top-28">
           <div className="rounded-2xl border border-border bg-card p-5 [.glass_&]:rounded-xl">
-            <div className="flex items-center gap-3"><Avatar user={account}/><div className="min-w-0"><p className="truncate text-sm font-semibold">{account.nickname}</p><p className="mt-1 truncate text-xs text-muted-foreground">@{account.username}</p></div></div>
+            <div className="flex items-center gap-3"><Avatar user={account}/><div className="min-w-0"><p className="truncate text-sm font-semibold">{account.nickname}</p><div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1 gap-y-1"><TitleBadges titles={previewTitles}/><span className="truncate text-xs text-muted-foreground">@{account.username}</span></div></div></div>
             <p className="mt-4 flex items-center gap-2 text-xs text-muted-foreground"><span className={cn('size-2 rounded-full ring-2 ring-background',status.connected&&!config?.invisible?'bg-emerald-500':'bg-muted-foreground/40')}/>{config?.invisible?'隐身中':status.connected?'在线，与好友保持连接':'暂未连接'}</p>
             <div className="mt-4 border-t border-border pt-4"><p className="text-[11px] text-muted-foreground">我的好友码</p><div className="mt-1 flex items-center justify-between gap-1"><code className="select-all text-xs tracking-wide">{account.friendCode}</code><Button size="sm" variant="outline" onClick={()=>void perform(async()=>{await writeText(account.friendCode);},'好友码已复制。')}>复制</Button></div></div>
             <Link to="/friends/me" className={cn(buttonClassName({variant:'secondary',size:'sm'}),'mt-3 w-full justify-between px-3 text-xs')}>我的游戏主页 <span aria-hidden="true">↗</span></Link>
@@ -171,8 +200,8 @@ export default function FriendsPage(){
         <Card><CardHeader><CardTitle>我的资料</CardTitle></CardHeader><CardContent className="space-y-4">
           <div className="flex items-center gap-3">
             <Avatar user={account}/>
-            <div className="min-w-0 flex-1"><p className="truncate font-medium">{account.nickname} <span className="text-xs font-normal text-muted-foreground">@{account.username}</span></p><p className="truncate text-xs text-muted-foreground">{config?.invisible?'隐身中':status.connected?'已连接':'未连接'}</p></div>
-            <div className="flex shrink-0 flex-col items-end gap-1"><Button size="sm" variant="outline" disabled={busy} onClick={()=>setAvatarOpen(true)}>更换头像</Button><Link to="/friends/me" className={cn(buttonClassName({variant:'ghost',size:'sm'}),'h-8 px-2 text-xs')}>查看我的主页</Link></div>
+            <div className="min-w-0 flex-1"><div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1"><p className="min-w-0 truncate font-medium">{account.nickname}</p><TitleBadges titles={previewTitles}/></div><p className="mt-0.5 truncate text-xs text-muted-foreground">@{account.username}</p><p className="truncate text-xs text-muted-foreground">{config?.invisible?'隐身中':status.connected?'已连接':'未连接'}</p></div>
+            <div className="flex shrink-0 flex-col items-end gap-1"><Button size="sm" variant="outline" disabled={busy} onClick={openAvatarPicker}>更换头像</Button><Link to="/friends/me" className={cn(buttonClassName({variant:'ghost',size:'sm'}),'h-8 px-2 text-xs')}>查看我的主页</Link></div>
           </div>
           <div className="flex flex-wrap items-center gap-2"><span className="text-xs text-muted-foreground">好友码</span><code className="select-all rounded bg-muted px-2 py-1 text-sm">{account.friendCode}</code><Button size="sm" variant="ghost" onClick={()=>void perform(async()=>{await writeText(account.friendCode);},'好友码已复制。')}>复制</Button></div>
           <form className="space-y-3" onSubmit={e=>{e.preventDefault();void perform(()=>api.friendsAction('profile',null,{nickname,avatar}),'个人资料已保存。');}}>
@@ -195,6 +224,7 @@ export default function FriendsPage(){
           <details><summary className="cursor-pointer text-sm">隐藏指定作品 · 已选 {privacy.hiddenGameIds.length} 部</summary><div className="mt-3 space-y-2"><Input aria-label="搜索要隐藏的作品" placeholder="搜索作品" value={query} onChange={e=>setQuery(e.target.value)}/><div className="max-h-48 space-y-2 overflow-y-auto">{selected.map(game=><label key={game.id} className="flex items-center gap-2 text-xs"><input type="checkbox" className="accent-primary" checked={privacy.hiddenGameIds.includes(game.id)} disabled={busy} onChange={e=>togglePrivacy({hiddenGameIds:e.target.checked?[...privacy.hiddenGameIds,game.id]:privacy.hiddenGameIds.filter(id=>id!==game.id)})}/><span className="truncate">{game.title}</span></label>)}</div>{matchingGames.length>200?<p role="status" className="text-xs text-muted-foreground">仅显示前 200 部，请继续输入名称缩小范围。</p>:null}{!games.length?<p className="text-xs text-muted-foreground">游戏库中的作品会显示在这里。</p>:null}</div></details>
           <p className="text-xs leading-relaxed text-muted-foreground">隐藏的作品会从正在游玩、公开游戏库和最近游玩记录中排除。同步完成后，远端已有的相关记录也会撤回。每次重新登录默认关闭作品分享。网络中断后，好友看到的在线状态会在超时后失效。</p>
         </CardContent></Card>
+        <TitleRedemption key={account.id} disabled={titleActions.busy} claiming={titleActions.claiming} onClaim={titleActions.claim}/>
       </div>
           </>:null}
           {section==='discover'?<>
@@ -224,7 +254,7 @@ export default function FriendsPage(){
       {!view?<p role="status" className="rounded-lg border border-dashed border-border p-8 text-center text-sm text-muted-foreground">{error?'暂时无法获取好友列表，请检查连接后刷新。':'正在获取好友列表…'}</p>:!friends.length?<p className="rounded-lg border border-dashed border-border p-8 text-center text-sm text-muted-foreground">还没有好友，把你的好友码发给一起推 Galgame 的朋友吧。</p>:!filteredFriends.length?<p role="status" className="text-sm text-muted-foreground">没有符合条件的好友。</p>:<div className="grid gap-4 xl:grid-cols-2">{filteredFriends.map(friend=><div key={friend.id} className="group relative flex min-w-0 items-start gap-4 rounded-2xl border border-border bg-card p-5 transition-colors hover:border-primary/30">
         <Link to={`/friends/${encodeURIComponent(friend.id)}`} aria-label={`查看 ${friend.nickname} 的主页`} className="shrink-0 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><Avatar user={friend}/></Link>
         <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 items-baseline gap-1"><Link to={`/friends/${encodeURIComponent(friend.id)}`} className="truncate rounded font-medium hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{friend.nickname}</Link><span className="truncate text-xs text-muted-foreground">@{friend.username}</span></div>
+          <div className="flex min-w-0 flex-wrap items-baseline gap-x-1 gap-y-1"><Link to={`/friends/${encodeURIComponent(friend.id)}`} className="truncate rounded font-medium hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{friend.nickname}</Link><TitleBadges titles={friend.titles}/><span className="truncate text-xs text-muted-foreground">@{friend.username}</span></div>
           <p className="mt-1.5 flex items-center gap-1.5 text-xs text-muted-foreground"><span className={cn("size-2 rounded-full ring-2 ring-background",friend.online&&!view.stale?"bg-emerald-500":"bg-muted-foreground/35")}/>{view.stale?'状态待更新':friend.online?friend.game?'正在游玩':'在线':'离线'}</p>
           {!view.stale&&friend.online&&friend.game?<><p className="mt-2 break-words text-sm font-medium text-primary">{friend.game.title}</p><p className="mt-1 text-xs text-muted-foreground">本次已玩 {formatPlayTime(elapsedSeconds(friend.game,view,clock))}</p></>:null}
           <div className="mt-4 flex items-center justify-between gap-3">
@@ -245,7 +275,9 @@ export default function FriendsPage(){
     </>}
     <ConfirmDialog open={Boolean(confirm)} title={confirm?.action==='block'?'屏蔽此用户？':'删除好友？'} description={confirm?`${confirm.user.nickname} 将无法继续查看你的在线状态、游玩状态和公开游戏库。`:''} confirmText={confirm?.action==='block'?'屏蔽':'删除好友'} destructive onCancel={()=>setConfirm(null)} onConfirm={()=>{if(confirm){action(confirm.action,confirm.user.id);setConfirm(null);}}}/>
     <ConfirmDialog open={Boolean(addTarget)} title="发送好友申请？" description={addTarget?`确认向 @${addTarget.username}（${addTarget.nickname}）发送好友申请？`:''} confirmText="发送申请" busy={busy} onCancel={()=>setAddTarget(null)} onConfirm={()=>{if(addTarget)requestUser(addTarget);}}/>
-    <AvatarPickerDialog open={avatarOpen} current={avatar} saving={busy} onClose={()=>setAvatarOpen(false)} onConfirm={saveAvatar}/>
+    {account&&avatarOpen?<AvatarPickerDialog key={account.id} current={avatar} saving={busy} onClose={()=>setAvatarOpen(false)} onConfirm={saveAvatar}>
+      <TitleSettings state={titleState} disabled={titleActions.busy} onSave={titleActions.save}/>
+    </AvatarPickerDialog>:null}
     <ReportDialog open={Boolean(reportTarget)} busy={busy} defaultReason={reportTarget?.defaultReason??'cover'} target={reportTarget?{username:reportTarget.username,nickname:reportTarget.nickname}:null} onClose={()=>setReportTarget(null)} onSubmit={submitReport}/>
   </div>;
 }

@@ -1,0 +1,178 @@
+import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import { Button } from "@/components/ui/button";
+import { GeometryIcon } from "@/components/ui/geometry-icon";
+import { mediaError, mediaUrl, openMediaSource } from "./api";
+import { canRetryLocalDecode, nextTrackIndex, playbackTime } from "./model";
+import { useSoundtrack } from "./soundtrack-store";
+
+const progressStyles = "h-5 min-w-12 flex-1 cursor-pointer appearance-none rounded-full bg-transparent bg-center bg-no-repeat outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default [&::-webkit-slider-thumb]:size-3 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-primary [&::-moz-range-thumb]:size-3 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-0 [&::-moz-range-thumb]:bg-primary";
+
+export default function SoundtrackPlayer() {
+  const soundtrack = useSoundtrack();
+  const track = soundtrack.tracks[soundtrack.index];
+  const { request, pauseVersion, playPauseVersion, toggleVersion } = soundtrack;
+  const audioRef = useRef<HTMLAudioElement>(null);
+  const lastToggle = useRef(toggleVersion);
+  const volumeRef = useRef(0.8);
+  const previousVolume = useRef(0.8);
+  const loadingRef = useRef(false);
+  const [volume, setVolume] = useState(0.8);
+  const [position, setPosition] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [error, setError] = useState("");
+  const [compatibleRequest, setCompatibleRequest] = useState<number | null>(null);
+  const [preparing, setPreparing] = useState(false);
+  const compatible = compatibleRequest === request;
+
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio || !track) return;
+    let active = true;
+    setPosition(0);
+    setDuration(0);
+    setError("");
+    loadingRef.current = true;
+    setPreparing(compatible);
+    audio.volume = volumeRef.current;
+    void mediaUrl(track, compatible).then(async (url) => {
+      if (!active) return;
+      audio.src = url;
+      if (useSoundtrack.getState().pauseVersion === playPauseVersion) {
+        await audio.play();
+      }
+    }).catch((cause: unknown) => {
+      if (!active || (cause instanceof DOMException && ["AbortError", "NotAllowedError"].includes(cause.name))) return;
+      if (!compatible && cause instanceof DOMException && cause.name === "NotSupportedError") {
+        setCompatibleRequest(request);
+        return;
+      }
+      setError(mediaError(cause));
+    }).finally(() => {
+      if (active) {
+        loadingRef.current = false;
+        setPreparing(false);
+      }
+    });
+    return () => {
+      active = false;
+      loadingRef.current = false;
+      audio.pause();
+      audio.removeAttribute("src");
+      audio.load();
+    };
+  }, [track, request, playPauseVersion, compatible]);
+
+  useEffect(() => { audioRef.current?.pause(); }, [pauseVersion]);
+
+  useEffect(() => {
+    if (lastToggle.current === toggleVersion) return;
+    lastToggle.current = toggleVersion;
+    const audio = audioRef.current;
+    if (!audio || loadingRef.current) return;
+    if (!audio.getAttribute("src") || audio.error) {
+      const current = useSoundtrack.getState();
+      current.play(current.tracks, current.index);
+      return;
+    }
+    if (!audio.paused) {
+      audio.pause();
+    } else {
+      void audio.play().catch((cause) => {
+        if (!(cause instanceof DOMException && cause.name === "AbortError")) setError(mediaError(cause));
+      });
+    }
+  }, [toggleVersion]);
+
+  function setAudioVolume(value: number) {
+    setVolume(value);
+    volumeRef.current = value;
+    if (value > 0) previousVolume.current = value;
+    if (audioRef.current) audioRef.current.volume = value;
+  }
+
+  if (!track) return null;
+  const percentage = duration ? Math.min(100, (position / duration) * 100) : 0;
+  const playLabel = soundtrack.playing ? "暂停" : "播放";
+  const canStep = (direction: -1 | 1) => nextTrackIndex(soundtrack.index, soundtrack.tracks.length, direction, soundtrack.loop) !== null;
+
+  return (
+    <section aria-label="原声带播放器" className="shrink-0 space-y-1.5 border-t border-border bg-card px-3 pb-2 pt-2 sm:px-5">
+      <audio
+        ref={audioRef}
+        preload="metadata"
+        aria-hidden="true"
+        onPlay={() => { setError(""); soundtrack.setPlaying(true); soundtrack.stopVideo(); }}
+        onPause={() => soundtrack.setPlaying(false)}
+        onTimeUpdate={(event) => setPosition(event.currentTarget.currentTime)}
+        onDurationChange={(event) => setDuration(Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : 0)}
+        onEnded={() => { soundtrack.setPlaying(false); soundtrack.step(1); }}
+        onError={(event) => {
+          const audio = event.currentTarget;
+          if (!audio.getAttribute("src")) return;
+          soundtrack.setPlaying(false);
+          if (!compatible && canRetryLocalDecode(audio.error?.code)) setCompatibleRequest(request);
+          else setError("音频无法播放。");
+        }}
+      />
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <div className="mr-auto min-w-24 flex-1">
+          <Link to={"/player?game=" + track.gameId + "&kind=ost"} className="block truncate text-sm font-medium hover:underline" title={track.title}>{track.title}</Link>
+          <p className="truncate text-xs text-muted-foreground">{track.album || "游戏原声带"}</p>
+        </div>
+        <div className="flex items-center gap-1">
+          <Button size="sm" variant="ghost" disabled={!canStep(-1)} onClick={() => soundtrack.step(-1)}>
+            <GeometryIcon name="skip-prev" className="size-4" />上一首
+          </Button>
+          <Button size="icon" aria-label={playLabel} title={playLabel} disabled={preparing} onClick={soundtrack.togglePlayback}>
+            <GeometryIcon name={soundtrack.playing ? "pause" : "play"} />
+          </Button>
+          <Button size="sm" variant="ghost" disabled={!canStep(1)} onClick={() => soundtrack.step(1)}>
+            <GeometryIcon name="skip-next" className="size-4" />下一首
+          </Button>
+          <Button size="sm" variant={soundtrack.loop ? "secondary" : "ghost"} aria-pressed={soundtrack.loop} onClick={soundtrack.toggleLoop}>
+            <GeometryIcon name="repeat" className="size-4" />循环
+          </Button>
+        </div>
+        <div className="ml-auto flex items-center gap-1">
+          <Button size="icon" variant="ghost" aria-label={volume ? "静音" : "取消静音"} onClick={() => setAudioVolume(volume ? 0 : previousVolume.current)}>
+            <GeometryIcon name="volume" className={volume ? "size-4" : "size-4 opacity-45"} />
+          </Button>
+          <input type="range" min={0} max={1} step={0.01} value={volume} aria-label="音量" className="w-14 cursor-pointer accent-primary sm:w-20" onChange={(event) => setAudioVolume(Number(event.target.value))} />
+          <Button size="icon" variant="ghost" onClick={soundtrack.close} aria-label="关闭原声带播放器" title="关闭播放器"><GeometryIcon name="close" className="size-4" /></Button>
+        </div>
+      </div>
+      <div className="flex items-center gap-2 text-[11px] tabular-nums text-muted-foreground">
+        <span>{playbackTime(position)}</span>
+        <input
+          type="range"
+          min={0}
+          max={duration || 1}
+          step={0.1}
+          value={Math.min(position, duration)}
+          disabled={!duration}
+          aria-label="播放进度"
+          aria-valuetext={playbackTime(position) + " / " + playbackTime(duration)}
+          className={progressStyles}
+          style={{
+            backgroundImage: "linear-gradient(to right, hsl(var(--primary)) " + percentage + "%, hsl(var(--muted)) " + percentage + "%)",
+            backgroundSize: "100% 6px",
+          }}
+          onChange={(event) => {
+            if (!audioRef.current || !duration) return;
+            const next = Number(event.target.value);
+            audioRef.current.currentTime = next;
+            setPosition(next);
+          }}
+        />
+        <span>{playbackTime(duration)}</span>
+      </div>
+      {preparing ? <p role="status" className="text-xs text-muted-foreground">正在转换为播放器兼容格式…</p> : null}
+      {error ? <p role="status" className="text-xs text-destructive">{error}
+        {" "}{!compatible ? <button className="mr-2 text-primary underline" type="button" onClick={() => setCompatibleRequest(request)}>兼容播放</button> : null}
+        <button className="text-primary underline" type="button" onClick={() => void openMediaSource(track).catch((cause) => setError(mediaError(cause)))}>用系统播放器打开</button>
+      </p> : null}
+    </section>
+  );
+}
+

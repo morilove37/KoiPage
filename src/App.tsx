@@ -7,7 +7,7 @@ import { GithubProfileLink } from "@/components/ui/github-profile-link";
 import { GeometryIcon } from "@/components/ui/geometry-icon";
 import type { GeometryIconName } from "@/components/ui/geometry-icon";
 import { cn } from "@/lib/utils";
-import { loadBackdrop, syncBackdrop } from "@/lib/backdrop";
+import { initBackdrop } from "@/lib/backdrop";
 import { appearanceApplied } from "@/lib/startup-appearance";
 import { loadLocalizationPreference } from "@/lib/localization";
 import { BRAND } from "@/lib/brand";
@@ -17,7 +17,7 @@ import type { RefreshState } from "@/features/metadata/metadata-refresh-state";
 import { useAppStore } from "@/store/app";
 import { useGameProcessSync } from "@/features/launch/useGameProcess";
 import { allowsGameContextEvent } from '@/features/library/context-menu';
-import { home, library, gameDetail, tools, tags, settings, friends, friendProfile, pageForPath } from '@/routes/pages';
+import { home, library, gameDetail, player, tools, tags, settings, friends, friendProfile, pageForPath } from '@/routes/pages';
 
 /**
  * Application shell: sidebar navigation + routed page area.
@@ -29,6 +29,7 @@ import { home, library, gameDetail, tools, tags, settings, friends, friendProfil
  *   /home             首页
  *   /library          游戏库
  *   /library/:id      游戏详情
+ *   /player           播放器
  *   /tools            实用工具
  *   /tags             标签管理
  *   /settings         设置
@@ -37,6 +38,7 @@ import { home, library, gameDetail, tools, tags, settings, friends, friendProfil
 const { Page: HomePage } = home;
 const { Page: LibraryPage } = library;
 const { Page: GameDetailPage } = gameDetail;
+const { Page: PlayerPage } = player;
 const { Page: ToolsPage } = tools;
 const { Page: TagsPage } = tags;
 const { Page: SettingsPage } = settings;
@@ -68,6 +70,7 @@ const BangumiSyncRuntime = lazy(() =>
 const FriendsRuntime = lazy(() =>
   import("@/features/friends/FriendsRuntime").then((module) => ({ default: module.FriendsRuntime })),
 );
+const SoundtrackPlayer = lazy(() => import("@/features/media/SoundtrackPlayer"));
 const AiAssistant = lazy(() =>
   import("@/features/ai/AiAssistant").then((module) => ({ default: module.AiAssistant })),
 );
@@ -87,6 +90,7 @@ const NAV_ITEMS: NavItem[] = [
   { to: "/tools", label: "实用工具", icon: "tools" },
   { to: "/tags", label: "标签管理", icon: "tags" },
   { to: "/friends", label: "好友", icon: "friends", prefix: true },
+  { to: "/player", label: "播放器", icon: "music" },
   { to: "/settings", label: "设置", icon: "settings" },
 ];
 
@@ -97,7 +101,7 @@ function isNavActive(item: NavItem, pathname: string): boolean {
 
 function PageFallback() {
   return (
-    <div className="flex h-full items-center justify-center text-muted-foreground">
+    <div data-route-loading className="flex h-full items-center justify-center text-muted-foreground">
       加载中…
     </div>
   );
@@ -113,6 +117,10 @@ function PageReady({ pathname, onReady }: { pathname: string; onReady: () => voi
 export default function App({ onPageReady }: { onPageReady: () => void }) {
   useGameProcessSync();
   const { pathname } = useLocation();
+  const [pageMotion, setPageMotion] = useState({ pathname, from: pathname });
+  if (pageMotion.pathname !== pathname) {
+    setPageMotion({ pathname, from: pageMotion.pathname });
+  }
   const pathnameRef = useRef(pathname);
   pathnameRef.current = pathname;
   const [fullscreen, setFullscreen] = useState(false);
@@ -138,7 +146,11 @@ export default function App({ onPageReady }: { onPageReady: () => void }) {
     window.addEventListener("keydown", onKeydown);
     return () => window.removeEventListener("keydown", onKeydown);
   }, [fullscreen, toggleFullscreen]);
-  const activeNavIndex = Math.max(0, NAV_ITEMS.findIndex(item => isNavActive(item, pathname)));
+  const activeNavIndex = NAV_ITEMS.findIndex(item => isNavActive(item, pathname));
+  const previousNavIndex = NAV_ITEMS.findIndex(item => isNavActive(item, pageMotion.from));
+  const pageSlide = activeNavIndex < 0 || previousNavIndex < 0 || activeNavIndex === previousNavIndex
+    ? undefined
+    : activeNavIndex > previousNavIndex ? "up" : "down";
 
   useEffect(() => {
     let alive = true;
@@ -198,19 +210,11 @@ export default function App({ onPageReady }: { onPageReady: () => void }) {
     };
   }, []);
 
-  // The startup snapshot normally grants the saved glass wallpaper before the
-  // first page. Retry here if applying the snapshot failed.
+  // Retry the saved wallpaper if applying the startup snapshot failed.
   useEffect(() => {
     void loadLocalizationPreference().catch(cause => console.warn("[localization] settings:", cause));
     if (appearanceApplied()) return;
-    void (async () => {
-      try {
-        const stored = await loadBackdrop();
-        syncBackdrop(stored.path);
-      } catch (cause) {
-        console.warn("[backdrop] sync failed:", cause);
-      }
-    })();
+    void initBackdrop();
   }, []);
 
   return (
@@ -228,7 +232,7 @@ export default function App({ onPageReady }: { onPageReady: () => void }) {
           <span
             aria-hidden="true"
             className="sidebar-slider pointer-events-none absolute left-2 right-2 top-2 h-9"
-            style={{ transform: `translateY(${activeNavIndex * 40}px)` }}
+            style={{ transform: `translateY(${Math.max(0, activeNavIndex) * 40}px)` }}
           />
           {NAV_ITEMS.map((item) => (
             <NavLink
@@ -280,7 +284,12 @@ export default function App({ onPageReady }: { onPageReady: () => void }) {
           replays on navigation — without it React reuses the DOM node and the
           animation only ever runs once. It also resets the error boundary
           below, so a page that failed once is retried on the next visit. */}
-      <main key={pathname} className={cn("flex-1 overflow-y-auto", !/^\/library\/[^/]+$/.test(pathname) && "animate-page")}>
+      <div className="flex min-w-0 flex-1 flex-col">
+      <main
+        key={pathname}
+        data-page-slide={pageSlide}
+        className={cn("min-h-0 flex-1 overflow-y-auto", !/^\/library\/[^/]+$/.test(pathname) && "animate-page")}
+      >
         {/*
           A render error anywhere in a route is caught here and rendered in
           place. Without this, one broken component unmounts the whole tree and
@@ -294,6 +303,7 @@ export default function App({ onPageReady }: { onPageReady: () => void }) {
               <Route path="/library" element={<LibraryPage />} />
               <Route path="/folders" element={<LibraryPage folderPage />} />
               <Route path="/library/:id" element={<GameDetailPage />} />
+              <Route path="/player" element={<PlayerPage />} />
               <Route path="/tools" element={<ToolsPage />} />
               <Route path="/tags" element={<TagsPage />} />
               <Route path="/friends" element={<FriendsPage />} />
@@ -306,6 +316,10 @@ export default function App({ onPageReady }: { onPageReady: () => void }) {
           </Suspense>
         </ErrorBoundary>
       </main>
+        <ErrorBoundary label="原声带播放器">
+          <Suspense fallback={null}><SoundtrackPlayer /></Suspense>
+        </ErrorBoundary>
+      </div>
       {/* A chunk that fails to load rejects the lazy() promise; without a
           boundary here that would unmount the whole shell and leave a blank
           window — the same failure the routed boundary above guards against. */}

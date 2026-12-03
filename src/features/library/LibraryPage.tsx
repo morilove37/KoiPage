@@ -958,7 +958,7 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
   return (
     <div ref={rootRef} className="flex flex-col gap-3 px-4 py-3" data-library-state={loading ? "loading" : error ? "error" : "ready"}>
       {/* Header ---------------------------------------------------------- */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <header className="page-header -mx-4 -mt-3 -mb-2 flex flex-wrap items-center justify-between gap-3 px-4 pt-3 pb-2">
         <div className={folderPage ? 'min-w-[180px] flex-1' : undefined}>
           <h1 className={cn('flex min-w-0 items-start gap-2 font-semibold tracking-tight', folderPage ? 'text-xl' : 'text-lg')} title={pageTitle}>
             {folderPage ? <GeometryIcon name="folder" className="mt-1 size-5 text-primary" /> : null}
@@ -1018,7 +1018,7 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
             刷新
           </Button>
         </div>
-      </div>
+      </header>
 
       {folderPage ? <>
         <FolderPanel folders={folders} active={activeFolder} society={folderTab === 'society'} statusMode={folderTab === 'status'} busy={!foldersLoaded || folderBusy || loading || batchBusy}

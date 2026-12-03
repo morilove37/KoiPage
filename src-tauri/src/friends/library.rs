@@ -913,6 +913,7 @@ mod tests {
                 nickname: "Alice".into(),
                 avatar: 0,
                 friend_code: "CODE".into(),
+                titles: Vec::new(),
             }),
             tokens: Some(Tokens {
                 access_token: "test".into(),
