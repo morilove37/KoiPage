@@ -315,6 +315,10 @@ mod tests {
     use super::*;
     use std::fs;
 
+    /// Two fixtures created in the same nanosecond would share a temp directory;
+    /// the second copy would then fail with AlreadyExists. Serialize the suffix.
+    static FIXTURE_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
     #[tokio::test]
     async fn migration_and_background_resource_writes_are_mutually_exclusive() {
         let operation = operation_guard().unwrap();
@@ -348,8 +352,9 @@ mod tests {
         HashMap<PathBuf, String>,
     ) {
         let root = std::env::temp_dir().join(format!(
-            "koipage-resource-db-{}-{}",
+            "koipage-resource-db-{}-{}-{}",
             std::process::id(),
+            FIXTURE_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             time::OffsetDateTime::now_utc().unix_timestamp_nanos()
         ));
         let source = root.join("old");
