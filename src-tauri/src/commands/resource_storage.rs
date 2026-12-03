@@ -319,6 +319,19 @@ mod tests {
     /// the second copy would then fail with AlreadyExists. Serialize the suffix.
     static FIXTURE_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+    /// Windows can keep a just-closed SQLite handle alive for a moment, so a
+    /// single remove_dir_all right after `close()` intermittently fails with
+    /// ERROR_SHARING_VIOLATION. Retry briefly instead of failing the test.
+    fn remove_fixture(root: PathBuf) {
+        for attempt in 0..40 {
+            match fs::remove_dir_all(&root) {
+                Ok(()) => return,
+                Err(error) if attempt == 39 => panic!("cannot remove {}: {error}", root.display()),
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(100)),
+            }
+        }
+    }
+
     #[tokio::test]
     async fn migration_and_background_resource_writes_are_mutually_exclusive() {
         let operation = operation_guard().unwrap();
@@ -489,7 +502,7 @@ mod tests {
         );
         assert!(source.join("covers/a.png").is_file());
         db.close().await;
-        fs::remove_dir_all(root).unwrap();
+        remove_fixture(root);
     }
 
     #[tokio::test]
@@ -542,7 +555,7 @@ mod tests {
         );
         retained.close().await;
         copy.close().await;
-        fs::remove_dir_all(root).unwrap();
+        remove_fixture(root);
     }
 
     #[tokio::test]
@@ -568,6 +581,6 @@ mod tests {
         assert!(source.join("covers/a.png").is_file());
         assert!(target.join("covers/a.png").is_file());
         db.close().await;
-        fs::remove_dir_all(root).unwrap();
+        remove_fixture(root);
     }
 }
