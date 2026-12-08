@@ -2,9 +2,11 @@
 import type { TokenUsage } from './pricing';
 import { assignFolder, createFolder, removeFolderTree, renameFolder } from '../library/folders.ts';
 import type { LibraryFolder } from '../library/folders.ts';
+import type { Game } from '../../types/game.ts';
+import { diffGame, diffSummary, type FieldDiff } from './diff-model.ts';
 export interface ToolCall { id: string; type: 'function'; function: { name: string; arguments: string } }
 export interface Message { role: 'user' | 'assistant' | 'tool'; content?: string | null; tool_calls?: ToolCall[]; tool_call_id?: string; usage?: TokenUsage }
-export interface AgentEvent { kind: 'text' | 'tool' | 'thinking' | 'usage'; text: string; ok?: boolean; name?: string; detail?: string; usage?: TokenUsage }
+export interface AgentEvent { kind: 'text' | 'tool' | 'thinking' | 'usage' | 'delta'; text: string; ok?: boolean; name?: string; detail?: string; usage?: TokenUsage }
 class ToolInputError extends Error {}
 /** 给操作记录补充具体游戏名，便于用户核对；只读取工具结果里的标题或搜索词。 */
 function toolDetail(name: string, args: Record<string, unknown>, result: unknown): string | undefined {
@@ -34,6 +36,24 @@ function toolDetail(name: string, args: Record<string, unknown>, result: unknown
     const tag = typeof record.tag === 'string' ? record.tag : '';
     return tag ? tag.slice(0, 40) : undefined;
   }
+  if (name === 'get_play_history') {
+    const count = Array.isArray(record.sessions) ? record.sessions.length : 0;
+    return `${count} 条游玩记录`;
+  }
+  if (name === 'bulk_search_metadata') {
+    const count = Array.isArray(record.results) ? record.results.length : 0;
+    return `查询 ${count} 部游戏`;
+  }
+  if (name === 'manage_route_progress') {
+    const action = typeof record.action === 'string' ? record.action : '';
+    if (action === 'list') return `${Array.isArray(record.routes) ? record.routes.length : 0} 条路线`;
+    return typeof record.title === 'string' ? record.title.slice(0, 40) : undefined;
+  }
+  if (name === 'manage_save_backup') {
+    const count = Array.isArray(record.backups) ? record.backups.length : 0;
+    if (count) return `${count} 个备份`;
+    return typeof record.title === 'string' ? record.title.slice(0, 40) : undefined;
+  }
   const title = typeof record.title === 'string' ? record.title.trim() : '';
   return title ? title.slice(0, 40) : undefined;
 }
@@ -47,8 +67,15 @@ const fieldLabels: Record<string, string> = { title: '标题', original_title: '
 const metadataProviders = ['nextmoe', 'vndb', 'bangumi', '2dfan'];
 const metadataFields = ['title', 'original_title', 'developer', 'release_date', 'description', 'rating', 'vndb_id', 'bangumi_id', 'tags'];
 const folderActions = ['list', 'create', 'rename', 'delete', 'assign', 'unassign'];
+/**
+ * 工具定义就是发给模型的 JSON Schema 原文。
+ *
+ * 这里刻意只接受四个参数：TOOLS 会被原样序列化进请求体，任何额外的本地字段
+ * 都可能被严格校验的接口拒掉，所以确认逻辑放在执行器里，不挂在工具定义上。
+ */
 const tool = (name: string, description: string, properties: Record<string, unknown>, required: string[] = []) => ({
-  type: 'function', function: { name, description, parameters: { type: 'object', properties, required, additionalProperties: false } },
+  type: 'function' as const,
+  function: { name, description, parameters: { type: 'object', properties, required, additionalProperties: false } },
 });
 const idSchema = { type: 'integer', description: '必须使用本轮 list_games 返回的游戏 ID' };
 const idListSchema = { type: 'array', items: idSchema, minItems: 1, maxItems: 200, description: '必须全部来自本轮 list_games 返回的游戏 ID' };
@@ -100,11 +127,46 @@ export const TOOLS = [
     name: { type: 'string', minLength: 1, maxLength: 80 },
     color: { type: 'string', maxLength: 40 },
   }, ['name']),
+  tool('get_play_history', '读取最近一段时间的游玩记录，用来回答「我这周玩了什么」。不传 gameId 就是全库记录。', {
+    gameId: { type: 'integer', description: '只查某一部游戏，必须是本轮 list_games 返回的 ID' },
+    days: { type: 'integer', minimum: 1, maximum: 365, description: '统计最近多少天，默认 30' },
+  }),
+  tool('bulk_search_metadata', '一次为最多 10 部已查询游戏按标题搜索资料候选，只返回候选不写入。超过 10 部请分批调用。', {
+    gameIds: { type: 'array', items: idSchema, minItems: 1, maxItems: 10, description: '必须全部来自本轮 list_games 返回的游戏 ID，最多 10 个' },
+  }, ['gameIds']),
+  tool('manage_route_progress', '管理某部游戏的路线/结局进度。list 只读取；save 需要 name（路线名），可用 achieved 标记是否达成；delete 需要 routeId。save 与 delete 会先要求用户确认。', {
+    action: { type: 'string', enum: ['list', 'save', 'delete'] },
+    gameId: idSchema,
+    routeId: { type: 'integer', description: 'action=delete 时必填，来自 action=list 的结果' },
+    name: { type: 'string', minLength: 1, maxLength: 120, description: 'action=save 时的路线或结局名' },
+    achieved: { type: 'boolean', description: 'action=save 时是否已达成' },
+  }, ['action', 'gameId']),
+  tool('manage_save_backup', '查看和创建存档备份。list 列出已有备份；create 立即新建一个备份（会先要求用户确认）；diff 需要 backupId 与 otherBackupId，比较两个备份的文件差异。恢复与删除备份不在 AI 能力范围内。', {
+    action: { type: 'string', enum: ['list', 'create', 'diff'] },
+    gameId: idSchema,
+    backupId: { type: 'string', maxLength: 100, description: '来自 action=list 的备份 ID' },
+    otherBackupId: { type: 'string', maxLength: 100, description: 'action=diff 时作为对比基准的备份 ID' },
+  }, ['action', 'gameId']),
 ];
 
 type GameData = { id: number; title: string; [key: string]: unknown };
 /** What the user is asked to approve before a write is executed. */
-export interface ConfirmationPreview { title: string; detail?: string; items?: string[] }
+export interface ConfirmationPreview {
+  title: string;
+  detail?: string;
+  items?: string[];
+  /**
+   * 逐字段的修改前后对照。带上它确认卡片会换成表格形式，
+   * 用户能一眼看出哪一项被改、哪一项被清空。
+   */
+  diffs?: FieldDiff[];
+}
+/** 游玩记录里的一行，给 AI 回答「我这周玩了什么」用。 */
+export interface PlayHistoryEntry { gameId: number; title: string; startedAt: string; endedAt: string | null; durationSeconds: number }
+export interface RouteProgressRecord { id: number; gameId: number; route: string; ending: string; achievedAt: string | null; notes: string | null; position: number }
+export interface SaveBackupRecord { id: string; createdAt: string; reason: string; files: number; bytes: number; sourcePath: string }
+export interface SaveBackupDiffEntry { path: string; beforeBytes: number | null; afterBytes: number | null }
+export interface SaveBackupDiff { before: string; after: string; added: SaveBackupDiffEntry[]; removed: SaveBackupDiffEntry[]; changed: SaveBackupDiffEntry[]; unchanged: number }
 export interface ToolDependencies {
   list: (filter: { search?: string; status?: string; favoriteOnly?: boolean }) => Promise<GameData[]>;
   get: (id: number) => Promise<GameData>;
@@ -123,6 +185,18 @@ export interface ToolDependencies {
   folders: () => Promise<LibraryFolder[]>;
   saveFolders: (folders: LibraryFolder[]) => Promise<boolean>;
   createTag: (name: string, color?: string) => Promise<{ id: number; name: string }>;
+  /** 最近 days 天的游玩记录，gameId 为空表示全库。 */
+  playHistory: (gameId: number | undefined, days: number) => Promise<PlayHistoryEntry[]>;
+  routeProgress: {
+    list: (gameId: number) => Promise<RouteProgressRecord[]>;
+    save: (gameId: number, input: { route: string; achieved: boolean }) => Promise<RouteProgressRecord>;
+    remove: (routeId: number) => Promise<void>;
+  };
+  saveBackup: {
+    list: (gameId: number) => Promise<SaveBackupRecord[]>;
+    create: (gameId: number) => Promise<SaveBackupRecord>;
+    diff: (gameId: number, beforeId: string, afterId: string) => Promise<SaveBackupDiff>;
+  };
   changed: () => void;
 }
 function project(game: GameData) {
@@ -131,6 +205,25 @@ function project(game: GameData) {
     if (game[key] !== undefined) result[key] = game[key];
   }
   return result;
+}
+/**
+ * 批量修改的差异合并。
+ *
+ * 一次改 N 部游戏时逐部列行会让确认表爆炸，所以按字段合并：同一个字段
+ * 只留一行，「修改前」把各部游戏的不同旧值并列出来，用户仍然能看到
+ * 哪几部会被改动。只为真正会变的游戏产生行，已经符合目标的游戏不出现。
+ */
+function mergeDiffs(perGame: readonly FieldDiff[][]): FieldDiff[] {
+  const merged = new Map<string, FieldDiff>();
+  for (const diffs of perGame) {
+    for (const diff of diffs) {
+      const existing = merged.get(diff.field);
+      if (!existing) { merged.set(diff.field, { ...diff }); continue; }
+      const seen = existing.before.split(' / ');
+      if (!seen.includes(diff.before)) existing.before = `${existing.before} / ${diff.before}`;
+    }
+  }
+  return [...merged.values()];
 }
 function integer(value: unknown, name: string, min: number, max: number): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min || value > max) throw new ToolInputError(`${name} 参数无效`);
@@ -151,10 +244,28 @@ function nameList(value: unknown, name: string, max = 20): string[] {
   });
   return [...new Set(names)];
 }
+/**
+ * Control characters must never reach the database.
+ *
+ * Written as a code-point walk rather than a regex literal because the set is
+ * "everything below U+0020 except the ones we allow", which reads badly as a
+ * character class and trips `no-control-regex`. `allowWhitespace` decides
+ * whether tab, newline, and carriage return survive: multi-line fields keep
+ * them, single-line fields do not.
+ */
+function hasControlCharacter(value: string, allowWhitespace: boolean): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code >= 0x20) continue;
+    const whitespace = code === 0x09 || code === 0x0a || code === 0x0d;
+    if (!(allowWhitespace && whitespace)) return true;
+  }
+  return false;
+}
 function singleLine(value: unknown, name: string, max: number): string {
   if (typeof value !== 'string') throw new ToolInputError(`${name} 参数无效`);
   const text = value.trim();
-  if (!text || text.length > max || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\r\n\t]/.test(text)) throw new ToolInputError(`${name} 内容无效或超过 ${max} 字符`);
+  if (!text || text.length > max || hasControlCharacter(text, false)) throw new ToolInputError(`${name} 内容无效或超过 ${max} 字符`);
   return text;
 }
 /** Stable-enough folder id without touching the model-supplied data. */
@@ -297,9 +408,21 @@ export function createToolExecutor(deps: ToolDependencies, signal?: AbortSignal)
       if ('favorite' in patch) changes.push(patch.favorite ? '加入收藏' : '取消收藏');
       if (addNames.length) changes.push(`追加标签 ${addNames.join('、')}`);
       if (removeNames.length) changes.push(`移除标签 ${removeNames.join('、')}`);
+      // 一次 list 拿全库快照来算差异，比逐部 get 省得多；批量最多 200 部，逐部取会打爆 IPC。
+      const snapshot = new Map((await deps.list({})).map(game => [game.id, game]));
+      signal?.throwIfAborted();
+      const diffs = mergeDiffs(ids.map(id => {
+        const before = snapshot.get(id);
+        if (!before) return [];
+        const after: Partial<Game> = {};
+        if ('status' in patch) after.status = patch.status as Game['status'];
+        if ('favorite' in patch) after.favorite = patch.favorite as Game['favorite'];
+        return diffGame(before as unknown as Game, after);
+      }));
       if (!(await deps.confirm({
         title: `批量修改 ${ids.length} 部游戏？`, detail: changes.join('；'),
         items: ids.slice(0, 12).map(id => titles.get(id) ?? `#${id}`),
+        diffs,
       }))) return { cancelled: true };
       signal?.throwIfAborted();
       const updated = await deps.batchUpdate(ids, patch);
@@ -329,16 +452,150 @@ export function createToolExecutor(deps: ToolDependencies, signal?: AbortSignal)
         if (missing.length) throw new ToolInputError(`该条目没有这些字段：${missing.join('、')}`);
       }
       if (!fields.length) throw new ToolInputError('该条目没有可写入的字段');
-      const gameTitle = titles.get(id) ?? String((await deps.get(id)).title ?? '');
+      const target = await deps.get(id);
+      signal?.throwIfAborted();
+      const gameTitle = titles.get(id) ?? String(target.title ?? '');
+      // 把资料条目的字段名翻译成游戏字段名，再交给 diff-model 统一算差异。
+      const asPatch: Record<string, unknown> = {};
+      for (const field of fields) {
+        if (field === 'tags') continue;
+        const key = field === 'original_title' ? 'titleOriginal' : field === 'release_date' ? 'releaseDate'
+          : field === 'vndb_id' ? 'vndbId' : field === 'bangumi_id' ? 'bangumiId' : field;
+        asPatch[key] = detail[key] ?? null;
+      }
+      const diffs = diffGame(target as unknown as Game, asPatch as Partial<Game>);
       if (!(await deps.confirm({
         title: `把资料写入「${gameTitle}」？`,
         detail: `来源 ${provider} · 将写入 ${fields.length} 个字段`,
         items: fields.map(field => fieldLabels[field] ?? field),
+        diffs,
       }))) return { cancelled: true, id };
       signal?.throwIfAborted();
       const applied = await deps.applyMetadata(id, detail, fields, tagMode);
       deps.changed();
       return { applied: true, id, title: gameTitle, fields, result: applied };
+    }
+    if (name === 'get_play_history') {
+      const days = integer(args.days ?? 30, 'days', 1, 365);
+      let gameId: number | undefined;
+      if ('gameId' in args) {
+        gameId = integer(args.gameId, 'gameId', 1, Number.MAX_SAFE_INTEGER);
+        if (!known.has(gameId)) throw new ToolInputError('请先查询游戏，使用查询结果中的 ID');
+      }
+      const sessions = await deps.playHistory(gameId, days);
+      signal?.throwIfAborted();
+      // 数据库里的游玩记录没有备注列，所以这里给出的是「哪天玩的、玩了多久、玩的是哪部」，
+      // 不编造一个不存在的人工备注字段。
+      return {
+        days,
+        gameId: gameId ?? null,
+        totalSeconds: sessions.reduce((sum, item) => sum + Math.max(0, item.durationSeconds), 0),
+        sessions: sessions.slice(0, 100).map(item => ({
+          gameId: item.gameId, title: item.title, startedAt: item.startedAt,
+          endedAt: item.endedAt, durationSeconds: item.durationSeconds,
+          minutes: Math.round(item.durationSeconds / 60),
+        })),
+      };
+    }
+    if (name === 'bulk_search_metadata') {
+      if (!Array.isArray(args.gameIds) || args.gameIds.length > 10) {
+        // 上游资料站有速率限制，一次几十部会直接被封；让模型分批而不是替它硬扛。
+        throw new ToolInputError('一次最多查询 10 部游戏，请分批调用');
+      }
+      const ids = knownIds(args.gameIds, known, 'gameIds');
+      const results: Array<Record<string, unknown>> = [];
+      for (const gameId of ids) {
+        signal?.throwIfAborted();
+        const game = await deps.get(gameId);
+        const query = String(game.title ?? '').trim();
+        if (!query) { results.push({ gameId, title: '', candidates: [] }); continue; }
+        const raw = await deps.searchMetadata(query) as Record<string, unknown>;
+        const candidates = Array.isArray(raw.candidates) ? raw.candidates as Array<Record<string, unknown>> : [];
+        results.push({
+          gameId,
+          title: query,
+          candidates: candidates.slice(0, 5).map(item => ({
+            source: item.provider,
+            externalId: item.externalId,
+            title: item.title,
+            developer: item.developer ?? null,
+            releaseDate: item.releaseDate ?? null,
+            score: item.rating ?? null,
+            coverUrl: item.coverUrl ?? null,
+          })),
+        });
+      }
+      signal?.throwIfAborted();
+      return { results, truncated: false };
+    }
+    if (name === 'manage_route_progress') {
+      const action = args.action as string;
+      if (action !== 'list' && action !== 'save' && action !== 'delete') throw new ToolInputError('路线操作无效');
+      const gameId = integer(args.gameId, 'gameId', 1, Number.MAX_SAFE_INTEGER);
+      if (!known.has(gameId)) throw new ToolInputError('请先查询游戏，使用查询结果中的 ID');
+      if (action === 'list') {
+        const routes = await deps.routeProgress.list(gameId);
+        signal?.throwIfAborted();
+        return { action, gameId, routes };
+      }
+      if (action === 'save') {
+        const route = singleLine(args.name, 'name', 120);
+        const achieved = 'achieved' in args ? args.achieved === true : false;
+        const preview: ConfirmationPreview = {
+          title: `记录「${titles.get(gameId) ?? `#${gameId}`}」的路线「${route}」？`,
+          detail: achieved ? '标记为已达成。' : '标记为未达成。',
+          items: [route],
+        };
+        if (!(await deps.confirm(preview))) return { cancelled: true, action, gameId };
+        signal?.throwIfAborted();
+        const record = await deps.routeProgress.save(gameId, { route, achieved });
+        deps.changed();
+        return { action, gameId, route: record };
+      }
+      const routeId = integer(args.routeId, 'routeId', 1, Number.MAX_SAFE_INTEGER);
+      // 删除路线进度不可撤销，但它的影响范围只有一条路线记录，所以仍允许确认后执行；
+      // 真正的不可逆操作（备份恢复）根本不暴露给模型。
+      const existing = await deps.routeProgress.list(gameId);
+      signal?.throwIfAborted();
+      const target = existing.find(item => item.id === routeId);
+      if (!target) throw new ToolInputError('路线记录不存在，请先用 action=list 查看');
+      if (!(await deps.confirm({
+        title: `删除路线记录「${target.route}」？`,
+        detail: '只删除这条进度记录，不会影响游戏文件。',
+        items: [target.route],
+      }))) return { cancelled: true, action, gameId };
+      signal?.throwIfAborted();
+      await deps.routeProgress.remove(routeId);
+      deps.changed();
+      return { action, gameId, deleted: routeId };
+    }
+    if (name === 'manage_save_backup') {
+      const action = args.action as string;
+      if (action !== 'list' && action !== 'create' && action !== 'diff') throw new ToolInputError('备份操作无效');
+      const gameId = integer(args.gameId, 'gameId', 1, Number.MAX_SAFE_INTEGER);
+      if (!known.has(gameId)) throw new ToolInputError('请先查询游戏，使用查询结果中的 ID');
+      const title = titles.get(gameId) ?? `#${gameId}`;
+      if (action === 'list') {
+        const backups = await deps.saveBackup.list(gameId);
+        signal?.throwIfAborted();
+        return { action, gameId, backups };
+      }
+      if (action === 'create') {
+        if (!(await deps.confirm({
+          title: `为「${title}」新建存档备份？`,
+          detail: '会把当前存档目录复制一份到本地备份区，不会修改游戏存档。',
+        }))) return { cancelled: true, action, gameId };
+        signal?.throwIfAborted();
+        const backup = await deps.saveBackup.create(gameId);
+        deps.changed();
+        return { action, gameId, backup };
+      }
+      const backupId = singleLine(args.backupId, 'backupId', 100);
+      const otherBackupId = singleLine(args.otherBackupId, 'otherBackupId', 100);
+      if (backupId === otherBackupId) throw new ToolInputError('请选择两个不同的备份进行对比');
+      const diff = await deps.saveBackup.diff(gameId, otherBackupId, backupId);
+      signal?.throwIfAborted();
+      return { action, gameId, diff };
     }
     const id = integer(args.id, 'id', 1, Number.MAX_SAFE_INTEGER);
     if (!known.has(id)) throw new ToolInputError('请先查询游戏，使用查询结果中的 ID');
@@ -368,7 +625,7 @@ export function createToolExecutor(deps: ToolDependencies, signal?: AbortSignal)
         const value = args[field];
         if (value === null && field !== 'title') { patch[field] = null; continue; }
         const max = field === 'description' ? 30000 : 500;
-        if (typeof value !== 'string' || value.length > max || /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(value)) throw new ToolInputError(`${field} 内容无效或超过 ${max} 字符`);
+        if (typeof value !== 'string' || value.length > max || hasControlCharacter(value, true)) throw new ToolInputError(`${field} 内容无效或超过 ${max} 字符`);
         if (field !== 'description' && /[\r\n\t]/.test(value)) throw new ToolInputError(`${field} 不能包含换行或制表符`);
         if (field === 'title' && !value.trim()) throw new ToolInputError('游戏标题不能为空');
         if (field === 'releaseDate' && (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(Date.parse(`${value}T00:00:00Z`)) || new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) !== value)) {
@@ -396,6 +653,12 @@ export function createToolExecutor(deps: ToolDependencies, signal?: AbortSignal)
         if (args.addTags.length) patch.tagNames = [...new Set(args.addTags.map(t => (t as string).trim()))];
       }
       if (!Object.keys(patch).length) throw new ToolInputError('没有需要修改的内容');
+      // 写操作一律先给用户看差异：AI 说「改好了」和数据库里真的改了是两件事。
+      const diffs = diffGame(game as unknown as Game, patch as Partial<Game>);
+      const summary = diffSummary(diffs);
+      if (!(await deps.confirm({ title: `修改「${String(game.title ?? '')}」？`, detail: summary, diffs }))) {
+        return { cancelled: true, id };
+      }
       signal?.throwIfAborted();
       await deps.update(id, patch);
       if ('description' in patch) descriptionReads.delete(id);
@@ -414,7 +677,7 @@ export function createToolExecutor(deps: ToolDependencies, signal?: AbortSignal)
 
 export async function runAgent(options: {
   history: Message[]; signal: AbortSignal;
-  request: (messages: Message[]) => Promise<Message>;
+  request: (messages: Message[], onDelta: (text: string) => void) => Promise<Message>;
   execute: (call: ToolCall) => Promise<unknown>;
   onEvent: (event: AgentEvent) => void;
 }) {
@@ -423,7 +686,13 @@ export async function runAgent(options: {
   while (true) {
     signal.throwIfAborted();
     onEvent({ kind: 'thinking', text: '正在思考…' });
-    const message = await request(history);
+    // 增量文本先显示，整段回复到达后就不再重复播一遍。
+    let streamed = false;
+    const message = await request(history, (text) => {
+      if (!text) return;
+      streamed = true;
+      onEvent({ kind: 'delta', text });
+    });
     signal.throwIfAborted();
     if (message.usage) onEvent({ kind: 'usage', text: '', usage: message.usage });
     const calls = message.tool_calls ?? [];
@@ -431,7 +700,7 @@ export async function runAgent(options: {
     // complete protocol turn before committing it to conversational history.
     const turn: Message[] = [message];
     try {
-      if (message.content) onEvent({ kind: 'text', text: message.content });
+      if (message.content && !streamed) onEvent({ kind: 'text', text: message.content });
       for (const call of calls) {
         signal.throwIfAborted();
         onEvent({ kind: 'thinking', text: `正在执行 ${call.function.name}…` });

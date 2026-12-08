@@ -5,10 +5,15 @@
 //! checksums, and registers its pool under the stable [`DB_URL`] logical key.
 
 pub mod error;
+pub mod auto_backup;
+pub mod backlog;
 pub mod backup;
 pub mod installation;
 pub mod save_backups;
 pub mod launch_profiles;
+pub mod launch_presets;
+pub mod launch_preflight;
+pub mod hotkey;
 pub mod relocation;
 pub mod library_batch;
 pub mod covers;
@@ -19,11 +24,16 @@ pub mod games;
 pub mod game_media;
 pub mod game_media_search;
 pub mod library_health;
+pub mod insights;
+pub mod library_order;
+pub mod maintenance;
+pub mod media_progress;
 pub mod metadata;
 pub mod metadata_refresh;
 pub mod model;
 pub mod network;
 pub mod play_sessions;
+pub mod route_progress;
 pub mod scan_roots;
 pub mod settings;
 pub mod tags;
@@ -105,6 +115,16 @@ pub fn migrations() -> Vec<tauri_plugin_sql::Migration> {
         version: 8,
         description: "game media",
         sql: include_str!("../../migrations/0008_game_media.sql"),
+        kind: MigrationKind::Up,
+    }, tauri_plugin_sql::Migration {
+        version: 9,
+        description: "library extras: manual order, tag aliases, route progress, media resume",
+        sql: include_str!("../../migrations/0009_library_extras.sql"),
+        kind: MigrationKind::Up,
+    }, tauri_plugin_sql::Migration {
+        version: 10,
+        description: "backlog queue",
+        sql: include_str!("../../migrations/0010_backlog.sql"),
         kind: MigrationKind::Up,
     }]
 }

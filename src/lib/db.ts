@@ -513,7 +513,7 @@ export type {
 // `cause instanceof Error ? cause.message : String(cause)` idiom.
 
 /** Providers `metadata_search` / `metadata_detail` understand. */
-export type MetadataProvider = 'nextmoe' | 'vndb' | 'bangumi' | '2dfan';
+export type MetadataProvider = 'nextmoe' | 'vndb' | 'bangumi' | '2dfan' | 'dlsite' | 'getchu';
 
 export function backgroundAssetGrant(path: string): Promise<void> {
   return ready.then(() => invoke<void>('background_asset_grant', { path }));

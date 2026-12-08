@@ -82,6 +82,10 @@ export default function BatchImportDialog({ drafts, onFinished, onClose, onManua
       void run(queue.indices('pending'));
     }, 0);
     return () => { window.clearTimeout(timer); alive.current = false; queue.stop(); };
+    // Deliberately keyed on `queue` alone: `run` closes over that same queue plus
+    // stable setters, so re-running this effect on every render would restart
+    // the import the moment the first row lands.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [queue]);
 
   const imported = rows.filter(row => row.status === "imported").length;

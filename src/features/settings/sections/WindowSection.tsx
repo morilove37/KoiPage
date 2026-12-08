@@ -1,0 +1,77 @@
+/**
+ * 设置页第 5 段：窗口关闭行为。
+ *
+ * 只有一个下拉框，但它的「读库 → 归一化 → 写库」三步是完整闭环，
+ * 独立成文件后主文件不必再关心 CLOSE_BEHAVIOR_KEY 这类细节。
+ */
+
+import { useEffect, useState } from 'react';
+
+import { settingsGet, settingsSet } from '@/lib/db';
+import { Select } from '@/components/ui/select';
+import {
+  CLOSE_BEHAVIOR_KEY,
+  CLOSE_BEHAVIOR_OPTIONS,
+  normalizeCloseBehavior,
+  type CloseBehavior,
+} from '@/features/window/close-behavior';
+import { errorMessage } from '@/features/io/io';
+
+import { Section, Status } from './SettingsPrimitives';
+
+export function WindowSection() {
+  const [behavior, setBehavior] = useState<CloseBehavior>('ask');
+  const [loaded, setLoaded] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    void settingsGet(CLOSE_BEHAVIOR_KEY)
+      .then((value) => {
+        if (alive) setBehavior(normalizeCloseBehavior(value));
+      })
+      .catch((cause) => {
+        if (alive) setError(errorMessage(cause));
+      })
+      .finally(() => {
+        if (alive) setLoaded(true);
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  async function change(next: CloseBehavior) {
+    setSaving(true);
+    setError(null);
+    try {
+      await settingsSet(CLOSE_BEHAVIOR_KEY, next);
+      setBehavior(next);
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Section
+      id="settings-window"
+      title="窗口"
+    >
+      <div className="max-w-sm space-y-1.5">
+        <label htmlFor="close-behavior" className="text-xs font-medium text-muted-foreground">关闭按钮行为</label>
+        <Select<CloseBehavior>
+          id="close-behavior"
+          aria-label="关闭按钮行为"
+          value={behavior}
+          disabled={!loaded || saving}
+          options={[...CLOSE_BEHAVIOR_OPTIONS]}
+          onValueChange={(value) => void change(value)}
+        />
+      </div>
+      {error ? <Status tone="error">{error}</Status> : null}
+    </Section>
+  );
+}

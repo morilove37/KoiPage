@@ -70,6 +70,10 @@ enum ProcessState {
 }
 
 impl RunningGames {
+    fn is_idle(&self) -> bool {
+        self.0.lock().is_ok_and(|map| map.is_empty())
+    }
+
     /// Public social data is selected later; clone only runtime identifiers under this lock.
     pub fn presence_snapshot(&self) -> CmdResult<Vec<(i64,i64,String,i64)>> {
         Ok(self.0.lock().map_err(|_|CmdError("进程表已损坏".into()))?.iter()
@@ -284,13 +288,21 @@ pub async fn launch_game(app: AppHandle, game_id: i64) -> CmdResult<LaunchResult
         return Err(CmdError("该游戏已卸载并归档，请先重新安装并恢复安装状态后再启动。".into()));
     }
 
-    let target = sqlx::query_as::<_, LaunchTarget>(
+    let mut target = sqlx::query_as::<_, LaunchTarget>(
         "SELECT exe_path, launch_args, workdir FROM games WHERE id = ?",
     )
     .bind(game_id)
     .fetch_optional(&db)
     .await?
     .ok_or_else(|| not_found("game", game_id))?;
+
+    // A preset replaces the entry point only; locale/Magpie/Luna stay on the
+    // launch profile so the two features cannot disagree about the same flag.
+    if let Some(preset) = crate::commands::launch_presets::active_target(&db, game_id).await? {
+        target.exe_path = Some(preset.exe_path);
+        target.launch_args = (!preset.launch_args.is_empty()).then_some(preset.launch_args);
+        target.workdir = (!preset.workdir.is_empty()).then_some(preset.workdir);
+    }
 
     let exe = target
         .exe_path
@@ -444,8 +456,7 @@ pub async fn launch_game(app: AppHandle, game_id: i64) -> CmdResult<LaunchResult
         );
     }
 
-    // Keep the manager from covering a fullscreen game. Do not restore it when
-    // the game exits; the user can bring it back from the taskbar when needed.
+    // Keep the manager from covering a fullscreen game while it is running.
     if let Err(error) = crate::commands::window::minimize_main_window(&app) {
         crate::app_warn!("[launcher] minimize manager after launch: {error}");
     }
@@ -563,6 +574,18 @@ async fn finish_session(
     elapsed: i64,
     exit_code: Option<i32>,
 ) -> CmdResult<GameExitedPayload> {
+    if app.state::<RunningGames>().is_idle() {
+        let window_app = app.clone();
+        if let Err(error) = app.run_on_main_thread(move || {
+            // A new launch can register before the UI thread handles the restore.
+            if window_app.state::<RunningGames>().is_idle() {
+                crate::commands::window::show_main_window(&window_app);
+            }
+        }) {
+            crate::app_warn!("[launcher] restore manager after game exit: {error}");
+        }
+    }
+
     let db = pool(app).await?;
     let duration = sessions::settle(&db, session_id,
         Some(elapsed)).await?;

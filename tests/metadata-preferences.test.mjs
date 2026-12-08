@@ -3,9 +3,19 @@ import assert from 'node:assert/strict';
 import { normalizeDefaultSource, normalizeEnabledSources } from '../src/features/metadata/preferences.ts';
 
 test('enabled sources default only when missing and preserve a valid subset', () => {
-  assert.deepEqual(normalizeEnabledSources(null), ['nextmoe', 'vndb', 'bangumi', '2dfan']);
+  // A missing preference means "search everywhere", so every provider the app
+  // ships must be in this list; adding a source is a deliberate change here.
+  assert.deepEqual(normalizeEnabledSources(null), ['nextmoe', 'vndb', 'bangumi', '2dfan', 'dlsite', 'getchu']);
   assert.deepEqual(normalizeEnabledSources('["2dfan","vndb","vndb","unknown"]'), ['2dfan', 'vndb']);
   for (const value of ['', 'invalid', '[]', '{}', '["unknown"]']) assert.deepEqual(normalizeEnabledSources(value), []);
+});
+
+test('the storefront sources are opt-in by name but on by default', () => {
+  assert.deepEqual(normalizeEnabledSources('["dlsite"]'), ['dlsite']);
+  assert.deepEqual(normalizeEnabledSources('["getchu","dlsite","getchu"]'), ['getchu', 'dlsite']);
+  assert.equal(normalizeDefaultSource('dlsite'), 'dlsite');
+  assert.equal(normalizeDefaultSource(' GETCHU '), 'getchu');
+  assert.equal(normalizeDefaultSource('dlsite', ['vndb', 'getchu']), 'vndb');
 });
 
 test('a disabled default falls back to the first enabled source', () => {

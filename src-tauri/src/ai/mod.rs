@@ -1,5 +1,6 @@
 //! User-configured compatible API. Secrets never leave the Rust backend.
 mod credentials;
+mod stream;
 use crate::commands::{error::{CmdError, CmdResult}, games::pool, settings::settings_get_impl};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -127,12 +128,66 @@ fn verify_probe(message: &Value) -> CmdResult<()> {
     if args != json!({"ok":true}) { return Err(err("模型未正确生成工具参数")); }
     Ok(())
 }
-async fn send_request(config: &Config, key: Option<String>, body: Value, cancel: Arc<Notify>) -> CmdResult<Value> {
+/// Feed one SSE line to the parser. Anything that is not a `data:` payload is
+/// framing (comments, `event:`/`id:` fields, keep-alive blanks) and is ignored.
+fn consume_line(line: &[u8], state: &mut stream::StreamState, channel: &tauri::ipc::Channel<String>) -> CmdResult<()> {
+    let text = String::from_utf8_lossy(line);
+    let text = text.trim_end_matches(['\r', '\n']);
+    let Some(payload) = text.strip_prefix("data:") else { return Ok(()) };
+    let payload = payload.trim_start();
+    if payload.is_empty() || payload == "[DONE]" { return Ok(()); }
+    if let Some(delta) = stream::apply_chunk(state, payload)? { let _ = channel.send(delta); }
+    Ok(())
+}
+
+/// Read an SSE body, forwarding text deltas as they arrive.
+///
+/// Some compatible providers ignore `stream: true` and reply with a whole JSON
+/// object; that body is handed to the non-streaming parser instead of failing.
+async fn read_stream(mut response: reqwest::Response, channel: &tauri::ipc::Channel<String>) -> CmdResult<Value> {
+    let mut state = stream::StreamState::default();
+    let mut buffer: Vec<u8> = Vec::new();
+    // `None` until the first non-whitespace byte tells us which shape this is.
+    // `[` counts as JSON too: some proxies wrap the object in an array, and that
+    // body has no `data:` lines at all — treating it as SSE would consume it line
+    // by line, match nothing and return an empty reply as if the model had said
+    // nothing.
+    let mut plain_json: Option<bool> = None;
+    while let Some(chunk) = response.chunk().await.map_err(|_| err("读取 AI 回复失败"))? {
+        buffer.extend_from_slice(&chunk);
+        if plain_json.is_none() {
+            match buffer.iter().find(|byte| !byte.is_ascii_whitespace()) {
+                Some(first) => plain_json = Some(*first == b'{' || *first == b'['),
+                None => continue,
+            }
+        }
+        if plain_json == Some(true) { continue; }
+        while let Some(end) = buffer.iter().position(|byte| *byte == b'\n') {
+            let line: Vec<u8> = buffer.drain(..=end).collect();
+            consume_line(&line, &mut state, channel)?;
+        }
+    }
+    if plain_json == Some(true) {
+        let value = serde_json::from_slice(&buffer).map_err(|_| err("接口未返回有效 JSON，请检查 API 地址"))?;
+        // An array body is unwrapped to its single element; anything else is
+        // rejected by `parse_message` with the usual "没有返回兼容的 choices".
+        let value = match value {
+            Value::Array(mut items) if items.len() == 1 => items.remove(0),
+            other => other,
+        };
+        return parse_message(value);
+    }
+    if !buffer.is_empty() { consume_line(&buffer, &mut state, channel)?; }
+    stream::finish(state)
+}
+
+async fn send_request(config: &Config, key: Option<String>, body: Value, cancel: Arc<Notify>, channel: Option<tauri::ipc::Channel<String>>) -> CmdResult<Value> {
     let work = async {
         let client = crate::net::proxy::apply(
             reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(15))
-                .timeout(Duration::from_secs(120))
+                // 流式回复是长连接，整体超时由调用方的取消按钮兜底。
+                .timeout(if channel.is_some() { Duration::from_secs(600) } else { Duration::from_secs(120) })
                 .redirect(reqwest::redirect::Policy::none()),
         )
         .build()
@@ -149,6 +204,7 @@ async fn send_request(config: &Config, key: Option<String>, body: Value, cancel:
             }
             return Err(CmdError(format!("AI 接口返回 HTTP {}：{}", status.as_u16(), api_error_message(status.as_u16(), &bytes))));
         }
+        if let Some(channel) = channel { return read_stream(response, &channel).await; }
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|_| err("读取 AI 回复失败"))? { bytes.extend_from_slice(&chunk); }
         let value = serde_json::from_slice(&bytes).map_err(|_| err("接口未返回有效 JSON，请检查 API 地址"))?;
@@ -159,7 +215,7 @@ async fn send_request(config: &Config, key: Option<String>, body: Value, cancel:
 
 /// 完整对话历史原样发送给模型端点，应用侧不限制轮数或请求体积；
 /// 超出模型自身上下文时，由服务端返回错误（错误信息会展示给用户）。
-fn chat_body(config: &Config, messages: Vec<Value>, tools: Vec<Value>) -> CmdResult<Value> {
+fn chat_body(config: &Config, messages: Vec<Value>, tools: Vec<Value>, stream: bool) -> CmdResult<Value> {
     if messages.is_empty() { return Err(err("对话消息为空，请重新发送")); }
     let mut body_messages = Vec::with_capacity(messages.len() + 1);
     body_messages.push(json!({"role":"system","content":SYSTEM}));
@@ -167,14 +223,14 @@ fn chat_body(config: &Config, messages: Vec<Value>, tools: Vec<Value>) -> CmdRes
         if !matches!(message["role"].as_str(), Some("user" | "assistant" | "tool")) { return Err(err("对话消息格式无效")); }
         body_messages.push(message);
     }
-    Ok(json!({"model":config.model,"messages":body_messages,"tools":tools,"stream":false}))
+    Ok(json!({"model":config.model,"messages":body_messages,"tools":tools,"stream":stream}))
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Request { id: String, #[serde(default)] messages: Vec<Value>, #[serde(default)] tools: Vec<Value>,
     #[serde(default)] test: bool, config: Option<Config>, api_key: Option<String> }
 #[tauri::command]
-pub async fn ai_request(app: AppHandle, state: State<'_, AiState>, request: Request) -> CmdResult<Value> {
+pub async fn ai_request(app: AppHandle, state: State<'_, AiState>, request: Request, on_delta: tauri::ipc::Channel<String>) -> CmdResult<Value> {
     if request.id.is_empty() || request.id.len() > 100 { return Err(err("AI 请求 ID 无效")); }
     let cancel = Arc::new(Notify::new());
     { let mut active = state.0.lock().map_err(|_| err("AI 状态不可用"))?;
@@ -187,8 +243,10 @@ pub async fn ai_request(app: AppHandle, state: State<'_, AiState>, request: Requ
     let key = match request.api_key.filter(|k| !k.trim().is_empty()) {
         Some(key) if request.test => Some(key.trim().to_owned()), _ => credentials::load(&config.base_url)?,
     };
-    let body = if request.test { probe_body(&config) } else { chat_body(&config, request.messages, request.tools)? };
-    let reply = send_request(&config, key, body, cancel).await?;
+    // 测试连接要一次拿到完整回复做工具调用校验，因此永远不走流式。
+    let stream = !request.test;
+    let body = if request.test { probe_body(&config) } else { chat_body(&config, request.messages, request.tools, stream)? };
+    let reply = send_request(&config, key, body, cancel, stream.then_some(on_delta)).await?;
     if request.test { verify_probe(&reply)?; Ok(json!({"ok":true,"message":"连接成功，模型已通过工具调用测试"})) } else { Ok(reply) }
 }
 #[tauri::command]

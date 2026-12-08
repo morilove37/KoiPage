@@ -58,6 +58,11 @@ export interface Game {
   vndbId: string | null;
   bangumiId: string | null;
   twodfanId: string | null;
+  /**
+   * Hand-placed position in the library grid; `0` means "never dragged".
+   * Games with a position sort before the rest, in the order the user set.
+   */
+  sortOrder: number;
   createdAt: IsoDateTime;
   updatedAt: IsoDateTime;
 }

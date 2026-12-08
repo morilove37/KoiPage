@@ -515,6 +515,216 @@ pub async fn custom_path(db: &sqlx::SqlitePool, game_id: i64) -> CmdResult<Optio
         }))
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoverCacheStats {
+    pub directory: String,
+    pub originals: usize,
+    pub original_bytes: u64,
+    pub thumbnails: usize,
+    pub thumbnail_bytes: u64,
+    /// Files in managed storage no game or custom override points at.
+    pub orphans: usize,
+    pub orphan_bytes: u64,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoverCacheClean {
+    pub removed: usize,
+    pub freed_bytes: u64,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoverCacheRebuild {
+    pub built: usize,
+    pub skipped: usize,
+    pub failed: usize,
+}
+
+/// Canonical paths of every cover a game row or custom override points at.
+///
+/// Canonical form matters here: the stored value may be `E:\Games\..\cover.png`
+/// while the directory listing yields the normalized path, and comparing the two
+/// as strings would report every cover as an orphan.
+fn referenced_paths(directory: &Path, references: &[Reference]) -> std::collections::HashSet<PathBuf> {
+    references
+        .iter()
+        .filter_map(|reference| Path::new(reference.path()).canonicalize().ok())
+        .filter(|path| path.starts_with(directory.canonicalize().unwrap_or_else(|_| directory.to_path_buf())))
+        .collect()
+}
+
+/// Every regular file directly inside `directory` with its size.
+fn files_in(directory: &Path) -> Vec<(PathBuf, u64)> {
+    let Ok(read) = std::fs::read_dir(directory) else {
+        return Vec::new();
+    };
+    read.filter_map(Result::ok)
+        .filter_map(|item| {
+            let meta = item.metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            Some((item.path(), meta.len()))
+        })
+        .collect()
+}
+
+/// `cover_cache_stats` — what the cover cache costs and what is unreachable.
+#[tauri::command]
+pub async fn cover_cache_stats(app: tauri::AppHandle) -> CmdResult<CoverCacheStats> {
+    let db = super::games::pool(&app).await?;
+    let directory = directory(&app)?;
+    let references = collect_references(&db).await?;
+    let live = referenced_paths(&directory, &references);
+    let thumbs = thumbnail_directory(&directory);
+
+    let originals = files_in(&directory);
+    let thumbnails = files_in(&thumbs);
+    let mut orphan_bytes = 0u64;
+    let mut orphans = 0usize;
+    for (path, size) in &originals {
+        // Thumbnails live in a subdirectory, so anything here is an original.
+        let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
+        if !live.contains(&canonical) {
+            orphans += 1;
+            orphan_bytes += size;
+        }
+    }
+    Ok(CoverCacheStats {
+        directory: directory.to_string_lossy().into_owned(),
+        originals: originals.len(),
+        original_bytes: originals.iter().map(|(_, size)| size).sum(),
+        thumbnails: thumbnails.len(),
+        thumbnail_bytes: thumbnails.iter().map(|(_, size)| size).sum(),
+        orphans,
+        orphan_bytes,
+    })
+}
+
+/// `cover_cache_clean` — delete covers and thumbnails nothing points at.
+///
+/// Only files that are unreferenced right now are removed, and the reference set
+/// is re-read immediately before deleting rather than reused from the stats call:
+/// a game could have been given a cover in between.
+#[tauri::command]
+pub async fn cover_cache_clean(app: tauri::AppHandle) -> CmdResult<CoverCacheClean> {
+    let _resources = super::resource_storage::operation_guard()?;
+    let db = super::games::pool(&app).await?;
+    let directory = directory(&app)?;
+    let references = collect_references(&db).await?;
+    let live = referenced_paths(&directory, &references);
+    let thumbs = thumbnail_directory(&directory);
+
+    let mut removed = 0usize;
+    let mut freed = 0u64;
+    let originals = files_in(&directory);
+    for (path, size) in &originals {
+        let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
+        if live.contains(&canonical) {
+            continue;
+        }
+        // The thumbnail belongs to this original; drop it in the same pass so a
+        // later rebuild cannot resurrect a picture for a game that is gone.
+        if let Some(thumb) = thumbnail_path(&directory, path) {
+            if let Ok(meta) = std::fs::metadata(&thumb) {
+                if std::fs::remove_file(&thumb).is_ok() {
+                    freed += meta.len();
+                }
+            }
+        }
+        if std::fs::remove_file(path).is_ok() {
+            removed += 1;
+            freed += size;
+        }
+    }
+    // Thumbnails whose original is already gone are unreachable by definition.
+    for (path, size) in files_in(&thumbs) {
+        let Some(stem) = path.file_stem() else { continue };
+        let alive = ["png", "jpg", "webp", "gif", "bmp"]
+            .iter()
+            .any(|ext| {
+                let mut candidate = directory.join(stem);
+                candidate.set_extension(ext);
+                live.contains(&candidate.canonicalize().unwrap_or(candidate))
+            });
+        if !alive && std::fs::remove_file(&path).is_ok() {
+            removed += 1;
+            freed += size;
+        }
+    }
+    crate::logging::record(
+        "INFO",
+        "covers",
+        &format!("封面缓存清理 removed={removed} freed={freed}"),
+    );
+    Ok(CoverCacheClean {
+        removed,
+        freed_bytes: freed,
+    })
+}
+
+/// `cover_cache_rebuild` — regenerate every missing thumbnail.
+///
+/// `force` rebuilds existing ones too, which is what a user needs after a
+/// corrupted `thumbs` directory or a changed thumbnail size.
+#[tauri::command]
+pub async fn cover_cache_rebuild(
+    app: tauri::AppHandle,
+    force: Option<bool>,
+) -> CmdResult<CoverCacheRebuild> {
+    let _resources = super::resource_storage::operation_guard()?;
+    let db = super::games::pool(&app).await?;
+    let directory = directory(&app)?;
+    let references = collect_references(&db).await?;
+    let live = referenced_paths(&directory, &references);
+    let force = force.unwrap_or(false);
+
+    let mut built = 0usize;
+    let mut skipped = 0usize;
+    let mut failed = 0usize;
+    for (path, _) in files_in(&directory) {
+        let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
+        if !live.contains(&canonical) {
+            skipped += 1;
+            continue;
+        }
+        let Some(target) = thumbnail_path(&directory, &path) else {
+            skipped += 1;
+            continue;
+        };
+        if target.is_file() && !force {
+            skipped += 1;
+            continue;
+        }
+        match std::fs::read(&path) {
+            Ok(bytes) => match write_thumbnail(&target, &bytes) {
+                Ok(()) => built += 1,
+                Err(e) => {
+                    failed += 1;
+                    crate::app_warn!("[covers] thumbnail rebuild failed for {}: {e}", path.display());
+                }
+            },
+            Err(e) => {
+                failed += 1;
+                crate::app_warn!("[covers] could not read {}: {e}", path.display());
+            }
+        }
+    }
+    crate::logging::record(
+        "INFO",
+        "covers",
+        &format!("封面缩略图重建 built={built} skipped={skipped} failed={failed}"),
+    );
+    Ok(CoverCacheRebuild {
+        built,
+        skipped,
+        failed,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

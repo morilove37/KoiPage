@@ -112,6 +112,7 @@ pub fn run() {
         .manage(commands::metadata_refresh::RefreshJob::default())
         // Guards the startup 2DFan auto-bind sweep against a second run.
         .manage(commands::twodfan_topics::AutobindSweepJob::default())
+        .manage(commands::hotkey::HotkeyState::default())
         .plugin(commands::backup::restore_plugin())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -145,6 +146,10 @@ pub fn run() {
             // From now on a re-launch wakes this window instead of opening a
             // second manager.
             instance::listen_for_activation(app.handle().clone());
+            // Once a day, after the window is up: a copy of the database in the
+            // app data directory so a damaged file costs one day, not the library.
+            commands::auto_backup::spawn_startup(app.handle().clone());
+            commands::hotkey::spawn_startup(app.handle().clone());
             Ok(())
         })
         // The window must not vanish on its own: the frontend shows the close
@@ -208,9 +213,16 @@ pub fn run() {
             logging::logs_open_directory,
             // games
             commands::games::games_list,
+            commands::games::games_list_page,
             commands::library_batch::games_batch_update,
             commands::launch_profiles::launch_profile_get,
             commands::launch_profiles::launch_profile_save,
+            commands::launch_presets::launch_presets_get,
+            commands::launch_presets::launch_presets_save,
+            commands::launch_presets::launch_preset_activate,
+        commands::launch_preflight::launch_preflight,
+        commands::hotkey::hotkey_get,
+        commands::hotkey::hotkey_set,
             commands::relocation::game_paths_check,
             commands::relocation::game_open_install_directory,
             commands::relocation::game_paths_preview,
@@ -222,12 +234,51 @@ pub fn run() {
             commands::games::games_delete,
             commands::games::games_tags_get,
             commands::games::games_stats,
+            commands::library_order::library_order_set,
+            commands::library_order::library_order_reset,
+            commands::route_progress::route_progress_list,
+            commands::route_progress::route_progress_save,
+            commands::route_progress::route_progress_delete,
+            commands::route_progress::route_progress_order,
+            commands::route_progress::route_progress_summary,
+            commands::maintenance::diagnostics_export,
+            commands::maintenance::db_maintain,
+            commands::auto_backup::auto_backup_settings_get,
+            commands::auto_backup::auto_backup_settings_set,
+            commands::auto_backup::auto_backup_list,
+            commands::auto_backup::auto_backup_run,
+            commands::auto_backup::auto_backup_delete,
+            commands::covers::cover_cache_stats,
+            commands::covers::cover_cache_clean,
+            commands::covers::cover_cache_rebuild,
+            commands::save_backups::save_backup_diff,
+            commands::save_backups::save_backup_files,
+            commands::media_progress::media_progress_get,
+            commands::media_progress::media_progress_save,
+            commands::media_progress::media_progress_clear,
+            commands::media_progress::media_progress_list,
+            commands::insights::library_streak,
+            commands::insights::library_calendar,
+            commands::insights::library_recap,
+            commands::insights::library_groups,
+            commands::insights::library_overlap,
+            commands::insights::play_goal_set,
+            // backlog
+            commands::backlog::backlog_list,
+            commands::backlog::backlog_add,
+            commands::backlog::backlog_remove,
+            commands::backlog::backlog_move,
+            commands::backlog::backlog_clear,
             // tags
             commands::tags::tags_list,
             commands::tags::tag_create,
             commands::tags::tag_update,
             commands::tags::tag_delete,
             commands::tags::game_set_tags,
+            commands::library_order::tag_aliases_list,
+            commands::library_order::tag_alias_add,
+            commands::library_order::tag_alias_delete,
+            commands::library_order::tag_merge,
             // play sessions
             commands::play_sessions::play_session_start,
             commands::play_sessions::play_session_end,
@@ -250,6 +301,7 @@ pub fn run() {
             commands::game_media::game_media_relink,
             commands::game_media::game_media_resolve,
             commands::game_media::game_media_open,
+            commands::game_media::game_media_lyrics,
             commands::game_media::game_media_add_candidate,
             commands::game_media::game_media_add_pv_link,
             commands::game_media_search::game_media_search,
@@ -322,6 +374,8 @@ pub fn run() {
             birthdays::birthdays_import,
             // scanner (scan-import)
             scanner::scan_directory,
+            scanner::scan_ignored_executables,
+            scanner::scan_set_executable_ignored,
             // scanner (manual exe import)
             scanner::inspect_exe_file,
             // archive extraction (archive-import)

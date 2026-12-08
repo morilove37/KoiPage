@@ -2,7 +2,9 @@
 param(
     [ValidateSet('nsis', 'msi', 'all')]
     [string]$Bundles = 'nsis',
-    [switch]$SkipChecks
+    [switch]$SkipChecks,
+    [switch]$SkipArchive,
+    [string]$ArchiveRoot
 )
 
 $ErrorActionPreference = 'Stop'
@@ -65,6 +67,66 @@ try {
             Write-Output "Verified signed installer: $($installer.FullName)"
             Write-Output "Updater signature: $signature"
         }
+    }
+
+    if (!$SkipArchive) {
+        if ([string]::IsNullOrWhiteSpace($ArchiveRoot)) {
+            $ArchiveRoot = Join-Path (Split-Path $projectRoot -Parent) '本地构建'
+        }
+        $archiveDirectory = Join-Path $ArchiveRoot ("v{0}" -f $package.version)
+        New-Item -ItemType Directory -Force -Path $archiveDirectory | Out-Null
+
+        $archiveNames = @()
+        foreach ($installerPattern in $installerPatterns) {
+            $installers = Get-ChildItem -LiteralPath $artifactDirectory -Filter $installerPattern -Recurse -File |
+                Where-Object { $_.Name -like "*$($package.releaseVersion)*" -or $_.Name -like "*$($package.version)*" }
+            foreach ($installer in $installers) {
+                Copy-Item -LiteralPath $installer.FullName -Destination $archiveDirectory -Force
+                Copy-Item -LiteralPath "$($installer.FullName).sig" -Destination $archiveDirectory -Force
+                $archiveNames += $installer.Name
+                $archiveNames += "$($installer.Name).sig"
+            }
+        }
+
+        $releaseNotes = Join-Path $projectRoot "docs/releases/v$($package.version).md"
+        if (Test-Path -LiteralPath $releaseNotes -PathType Leaf) {
+            Copy-Item -LiteralPath $releaseNotes -Destination (Join-Path $archiveDirectory '更新说明.md') -Force
+            $archiveNames += '更新说明.md'
+        }
+        Copy-Item -LiteralPath (Join-Path $projectRoot 'LICENSE') -Destination $archiveDirectory -Force
+        $archiveNames += 'LICENSE'
+
+        $hashes = [ordered]@{}
+        foreach ($name in $archiveNames) {
+            $hashes[$name] = (Get-FileHash -LiteralPath (Join-Path $archiveDirectory $name) -Algorithm SHA256).Hash.ToLower()
+        }
+        $buildInfo = [ordered]@{
+            version        = $package.version
+            displayVersion = $package.releaseVersion
+            builtAtLocal   = (Get-Date).ToString('yyyy-MM-dd HH:mm zzz')
+            source         = 'local-worktree'
+            environment    = [ordered]@{ pnpm = (& pnpm.cmd -v); rustc = (& rustc -V); node = (& node -v) }
+            artifacts      = [ordered]@{ nsis = ($Bundles -ne 'msi'); msi = ($Bundles -ne 'nsis'); updaterManifestPublished = $false }
+            signatures     = [ordered]@{ updaterSignatureFilePresent = $true; authenticode = $false }
+            msi            = [ordered]@{
+                identifier     = $tauri.identifier
+                productVersion = $package.version
+                upgradeCode    = $tauri.bundle.windows.wix.upgradeCode
+            }
+            sha256         = $hashes
+            status         = 'local-build-only'
+            published      = $false
+        }
+        $buildInfoPath = Join-Path $archiveDirectory 'build-info.json'
+        $buildInfo | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $buildInfoPath -Encoding utf8
+
+        $sumsPath = Join-Path $archiveDirectory 'SHA256SUMS.txt'
+        $sumLines = foreach ($name in @($archiveNames + 'build-info.json')) {
+            $hash = if ($hashes.Contains($name)) { $hashes[$name] } else { (Get-FileHash -LiteralPath (Join-Path $archiveDirectory $name) -Algorithm SHA256).Hash.ToLower() }
+            "$hash  $name"
+        }
+        $sumLines | Set-Content -LiteralPath $sumsPath -Encoding utf8
+        Write-Output "Archived local build: $archiveDirectory"
     }
 }
 finally {

@@ -1,3 +1,11 @@
+/**
+ * i18n 接入范围（C7）：
+ * - 已接入：页面标题与统计副标题、顶部四个动作按钮、拖拽覆盖层、载入失败提示、
+ *   大封面区的引导语/开发商兜底/评分/简介兜底/上次游玩/启动按钮组、空态、
+ *   四张统计卡、等待清单、游戏库进度、自定义首页 Dialog 与卡片名、全部 aria-label。
+ * - 仍保留中文：`playedAt()` 的日期格式（`toLocaleString("zh-CN")`，属本地化数据而非界面文案）、
+ *   游戏标题/开发商/简介/标签名等用户数据、`launcher.error` 与 `error` 里透出的后端原始消息。
+ */
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { Link, useNavigate } from "react-router-dom";
@@ -14,11 +22,13 @@ import LaunchDialog from "@/features/launch/LaunchDialog";
 import { useGameLauncher } from "@/features/launch/useGameLauncher";
 import { useGameProcess } from "@/features/launch/useGameProcess";
 import { ensureLibraryData, refreshLibraryData, useLibraryDataStore } from "@/features/library/data-store";
+import { useStatusLabel } from "@/features/i18n/status-label";
+import { useTranslate } from "@/lib/i18n";
 import { useLocalizedTags } from "@/lib/localization";
 import { formatRating } from "@/lib/rating";
 import { useAppStore } from "@/store/app";
 import { normalizeFilters } from '@/features/library/preferences';
-import { GAME_STATUSES, GAME_STATUS_LABELS, formatPlayTime, isFavorite } from "@/types/game";
+import { GAME_STATUSES, formatPlayTime, isFavorite } from "@/types/game";
 import type { Game, GameStatus, Tag } from "@/types/game";
 import { PlayTimeChart } from "./PlayTimeChart";
 import { RecentPlayHistory } from "./RecentPlayHistory";
@@ -32,14 +42,34 @@ const STATUS_COLORS: Record<GameStatus, string> = {
   completed: "bg-emerald-500", on_hold: "bg-amber-500", dropped: "bg-slate-400",
 };
 
+/**
+ * 卡片名在 `card-preferences.ts` 里是硬编码中文的模块级常量（那个文件不在本次改动范围），
+ * 所以在页面这一层按 id 映射到字典 key。这样卡片偏好本身仍是纯数据，不掺文案。
+ */
+const HOME_CARD_KEYS: Record<HomeCardId, string> = {
+  hero: "home.cardHero",
+  filters: "home.cardFilters",
+  total: "home.cardTotal",
+  playing: "home.cardPlaying",
+  completed: "home.cardCompleted",
+  upNext: "home.cardUpNext",
+  recent: "home.cardRecent",
+  statistics: "home.cardStatistics",
+  friends: "home.cardFriends",
+  birthdays: "home.cardBirthdays",
+  waiting: "home.cardWaiting",
+  progress: "home.cardProgress",
+};
+
 function timestamp(value: string | null): number {
   if (!value) return 0;
   const parsed = Date.parse(value);
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-function playedAt(value: string | null): string {
-  if (!timestamp(value)) return "尚未游玩";
+/** 只把「尚未游玩」这句交给字典；具体日期仍用 `zh-CN` 数字格式，属本地化数据。 */
+function playedAt(value: string | null, neverPlayed: string): string {
+  if (!timestamp(value)) return neverPlayed;
   return new Date(value!).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
 }
 
@@ -58,6 +88,7 @@ function GameSelector({ games, currentIndex, onSelect, onMove }: {
   onSelect: (index: number) => void;
   onMove: (direction: 1 | -1) => void;
 }) {
+  const t = useTranslate();
   const rail = useRef<HTMLDivElement>(null);
   const drag = useRef<{ pointerId: number; x: number; scrollLeft: number; moved: boolean } | null>(null);
   const suppressClick = useRef(false);
@@ -120,8 +151,8 @@ function GameSelector({ games, currentIndex, onSelect, onMove }: {
   }, [currentIndex, games]);
 
   return (
-    <div ref={rail} role="tablist" aria-label="选择首页游戏" aria-orientation="horizontal" className="home-game-selector"
-      aria-description="滚轮可循环切换游戏，点击封面也可切换，拖动可横向浏览。"
+    <div ref={rail} role="tablist" aria-label={t("home.selectorAria")} aria-orientation="horizontal" className="home-game-selector"
+      aria-description={t("home.selectorDescription")}
       onDragStart={event => event.preventDefault()}
       onPointerDown={event => {
         suppressClick.current = false;
@@ -172,7 +203,7 @@ function GameSelector({ games, currentIndex, onSelect, onMove }: {
           className="home-game-choice" onClick={() => onSelect(index)}>
           <span className="home-game-thumbnail">
             <CoverImage gameId={game.id} path={game.coverPath} thumbnail alt="" loading={index < 10 ? "eager" : "lazy"}
-              className="h-full w-full object-cover" fallbackClassName="bg-slate-800 text-white/75" fallbackText="暂无封面" />
+              className="h-full w-full object-cover" fallbackClassName="bg-slate-800 text-white/75" fallbackText={t("home.noCover")} />
           </span>
           <span className="home-game-caption">{game.title}</span>
         </button>
@@ -188,7 +219,10 @@ function HeroGame({ game, tags, lastPlayedId, active, onLaunch }: {
   active: boolean;
   onLaunch?: () => void;
 }) {
-  const { t } = useLocalizedTags(tags.length > 0);
+  const t = useTranslate();
+  const statusLabel = useStatusLabel();
+  // 标签名走离线词典，和界面语言是两套机制，改名避免遮蔽界面 `t`。
+  const { t: tagLabel } = useLocalizedTags(tags.length > 0);
   const process = useGameProcess(game.id, active);
   const launching = process.status === "starting";
 
@@ -201,26 +235,26 @@ function HeroGame({ game, tags, lastPlayedId, active, onLaunch }: {
       <div className="home-game-copy text-white">
         <div className="flex items-center gap-2 text-xs font-medium tracking-wide text-white/75">
           <span className="h-px w-5 bg-white/50" aria-hidden="true" />
-          {game.id === lastPlayedId ? "继续上次的故事" : lastPlayedId === undefined ? "从这里开始" : "下一段故事"}
+          {game.id === lastPlayedId ? t("home.continueStory") : lastPlayedId === undefined ? t("home.startHere") : t("home.nextStory")}
         </div>
         <h2 className="home-game-title line-clamp-2 break-words font-semibold leading-tight tracking-tight" title={game.title}>{game.title}</h2>
-        <p className="line-clamp-1 text-xs text-white/65">{game.developer || "未知开发商"}{game.releaseDate ? ` · ${game.releaseDate}` : ""}</p>
+        <p className="line-clamp-1 text-xs text-white/65">{game.developer || t("home.unknownDeveloper")}{game.releaseDate ? ` · ${game.releaseDate}` : ""}</p>
         <div className="flex gap-1.5 overflow-hidden whitespace-nowrap text-xs [&>*]:shrink-0">
-          <Link to={`/folders?tab=status&status=${game.status}`} onClick={() => useAppStore.getState().setLibraryFilters(normalizeFilters({}))} className="rounded-full border border-white/20 bg-white/10 px-2.5 py-1 hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white">{GAME_STATUS_LABELS[game.status]}</Link>
-          {game.rating !== null ? <span className="rounded-full border border-white/20 bg-white/10 px-2.5 py-1">评分 {formatRating(game.rating)}</span> : null}
-          {tags.slice(0, 2).map(tag => <span key={tag.id} title={tag.name} className="max-w-24 truncate rounded-full border border-white/15 px-2.5 py-1 text-white/75">{t(tag.name)}</span>)}
+          <Link to={`/folders?tab=status&status=${game.status}`} onClick={() => useAppStore.getState().setLibraryFilters(normalizeFilters({}))} className="rounded-full border border-white/20 bg-white/10 px-2.5 py-1 hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white">{statusLabel(game.status)}</Link>
+          {game.rating !== null ? <span className="rounded-full border border-white/20 bg-white/10 px-2.5 py-1">{t("home.rating", { rating: formatRating(game.rating) })}</span> : null}
+          {tags.slice(0, 2).map(tag => <span key={tag.id} title={tag.name} className="max-w-24 truncate rounded-full border border-white/15 px-2.5 py-1 text-white/75">{tagLabel(tag.name)}</span>)}
         </div>
         <p className="line-clamp-2 whitespace-pre-line text-sm leading-relaxed text-white/75">
-          {game.description || "打开游戏详情，看看这段故事。"}
+          {game.description || t("home.detailsHint")}
         </p>
-        <p className="text-xs text-white/55">{timestamp(game.lastPlayedAt) ? `上次游玩 ${playedAt(game.lastPlayedAt)} · ` : ""}累计 {formatPlayTime(game.playTimeSeconds)}</p>
+        <p className="text-xs text-white/55">{timestamp(game.lastPlayedAt) ? `${t("home.lastPlayed", { time: playedAt(game.lastPlayedAt, t("home.neverPlayed")) })} · ` : ""}{t("home.totalPlayed", { time: formatPlayTime(game.playTimeSeconds) })}</p>
         <div className="home-game-actions">
           {active ? (
             <>
-              <button type="button" className="home-game-play disabled:cursor-wait disabled:opacity-60" disabled={launching} aria-busy={launching} onClick={onLaunch}><GeometryIcon name="play" />{launching ? "启动中…" : process.status === "running" ? "运行中" : game.playTimeSeconds > 0 ? "继续游玩" : "启动游戏"}</button>
-              <Link to={`/library/${game.id}`} className="home-game-details">查看详情 <span aria-hidden="true">↗</span></Link>
+              <button type="button" className="home-game-play disabled:cursor-wait disabled:opacity-60" disabled={launching} aria-busy={launching} onClick={onLaunch}><GeometryIcon name="play" />{launching ? t("home.launching") : process.status === "running" ? t("home.running") : game.playTimeSeconds > 0 ? t("home.continuePlay") : t("home.play")}</button>
+              <Link to={`/library/${game.id}`} className="home-game-details">{t("home.details")} <span aria-hidden="true">↗</span></Link>
             </>
-          ) : <span className="home-game-play"><GeometryIcon name="play" />{game.playTimeSeconds > 0 ? "继续游玩" : "启动游戏"}</span>}
+          ) : <span className="home-game-play"><GeometryIcon name="play" />{game.playTimeSeconds > 0 ? t("home.continuePlay") : t("home.play")}</span>}
         </div>
       </div>
     </>
@@ -228,6 +262,8 @@ function HeroGame({ game, tags, lastPlayedId, active, onLaunch }: {
 }
 
 export default function HomePage() {
+  const t = useTranslate();
+  const statusLabel = useStatusLabel();
   const navigate = useNavigate();
   const playTimeRevision = useAppStore(state => state.playTimeRevision);
   const presets = useAppStore(state => state.library.presets);
@@ -383,24 +419,24 @@ export default function HomePage() {
     <div className="flex flex-col gap-4 px-4 py-3" data-home-page>
       <header className="page-header -mx-4 -mt-3 -mb-2 flex flex-wrap items-center justify-between gap-3 px-4 pt-3 pb-2">
         <div>
-          <h1 className="text-lg font-semibold tracking-tight">首页</h1>
-          <p className="text-xs text-muted-foreground">{loading ? "正在读取游戏库…" : `共 ${games.length} 部游戏 · 收藏 ${games.filter(isFavorite).length} 部 · 累计 ${formatPlayTime(games.reduce((sum, game) => sum + game.playTimeSeconds, 0))}`}</p>
+          <h1 className="text-lg font-semibold tracking-tight">{t("home.title")}</h1>
+          <p className="text-xs text-muted-foreground">{loading ? t("home.loading") : t("home.subtitle", { games: games.length, favorites: games.filter(isFavorite).length, playTime: formatPlayTime(games.reduce((sum, game) => sum + game.playTimeSeconds, 0)) })}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="outline" title="也可把游戏文件夹或启动程序直接拖到首页" onClick={() => navigate('/library', { state: { scanPaths: [] } })}>
-            <GeometryIcon name="folder" />快速入库
+          <Button variant="outline" title={t("home.quickImportHint")} onClick={() => navigate('/library', { state: { scanPaths: [] } })}>
+            <GeometryIcon name="folder" />{t("home.quickImport")}
           </Button>
-          <Button variant="outline" aria-haspopup="dialog" onClick={() => setCustomizing(true)}><GeometryIcon name="settings" />自定义首页</Button>
+          <Button variant="outline" aria-haspopup="dialog" onClick={() => setCustomizing(true)}><GeometryIcon name="settings" />{t("home.customize")}</Button>
           <Button variant="outline" loading={loading || refreshing} onClick={() => {
             void refreshLibraryData();
             setFriendRefresh(key => key + 1);
-          }}>刷新</Button>
-          <Button disabled={loading || games.length === 0} onClick={randomGame}>随机选一款 <span aria-hidden="true">↗</span></Button>
+          }}>{t("common.refresh")}</Button>
+          <Button disabled={loading || games.length === 0} onClick={randomGame}>{t("home.random")} <span aria-hidden="true">↗</span></Button>
         </div>
       </header>
 
-      {visible("filters") && presets.length ? <section aria-label="常用筛选" className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-2">
-        <h2 className="mr-1 flex items-center gap-1.5 text-xs font-medium text-muted-foreground"><GeometryIcon name="search" className="size-4" />常用筛选</h2>
+      {visible("filters") && presets.length ? <section aria-label={t("home.filtersAria")} className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-2">
+        <h2 className="mr-1 flex items-center gap-1.5 text-xs font-medium text-muted-foreground"><GeometryIcon name="search" className="size-4" />{t("home.presets")}</h2>
         {presets.map(preset => <Button key={preset.name} variant="outline" size="sm" className="h-7 max-w-full text-xs" title={preset.name} onClick={() => {
           useAppStore.getState().setLibraryFilters(preset.filters);
           navigate('/library');
@@ -410,20 +446,20 @@ export default function HomePage() {
       {dragging ? <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center bg-background/75 p-8 backdrop-blur-sm">
         <div className="grid h-full w-full place-content-center justify-items-center gap-2 rounded-xl border-2 border-dashed border-primary bg-primary/5">
           <GeometryIcon name="folder" className="size-10 text-primary" />
-          <p className="text-lg font-semibold">松开以快速入库</p>
-          <p className="text-sm text-muted-foreground">支持游戏文件夹和启动程序</p>
+          <p className="text-lg font-semibold">{t("home.dropTitle")}</p>
+          <p className="text-sm text-muted-foreground">{t("home.dropDescription")}</p>
         </div>
       </div> : null}
 
-      {error ? <div role="alert" className="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-xs text-destructive">首页载入失败：{error}。请点击刷新重试。</div> : null}
+      {error ? <div role="alert" className="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-xs text-destructive">{t("home.loadFailed", { error })}</div> : null}
       {launcher.error ? <p role="alert" className="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-xs text-destructive">{launcher.error}</p> : null}
 
       {!visible("hero") ? null : loading && games.length === 0 ? (
-        <div role="status" aria-label="正在载入首页" className="home-hero shimmer rounded-xl border border-border" />
+        <div role="status" aria-label={t("home.loadingAria")} className="home-hero shimmer rounded-xl border border-border" />
       ) : current ? (
         <section
           className="home-hero relative overflow-hidden rounded-xl border border-border bg-slate-950 shadow-sm"
-          aria-label="首页游戏切换"
+          aria-label={t("home.heroAria")}
           tabIndex={0}
           onKeyDown={event => {
             if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
@@ -454,19 +490,19 @@ export default function HomePage() {
           </div>
         </section>
       ) : !error ? (
-        <EmptyState title="从第一部游戏开始" description="添加游戏后，这里会展示上次游玩的作品、大封面和游玩记录。" action={<Link to="/library" className="text-sm font-medium text-primary underline-offset-4 hover:underline">前往游戏库添加游戏 →</Link>} />
+        <EmptyState title={t("home.emptyTitle")} description={t("home.emptyPrompt")} action={<Link to="/library" className="text-sm font-medium text-primary underline-offset-4 hover:underline">{t("home.emptyAction")}</Link>} />
       ) : null}
 
       {games.length > 0 && (["total", "playing", "completed", "upNext"] as const).some(visible) ? (
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4" aria-label="游玩概览">
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4" aria-label={t("home.overview")}>
           {([
-            { id: "total", icon: "clock", label: "累计游玩", value: formatPlayTime(games.reduce((sum, game) => sum + game.playTimeSeconds, 0)), hint: "所有游戏的累计时长", status:null },
-            { id: "playing", icon: "play", label: "游玩中", value: `${games.filter(game => game.status === "playing").length} 部`, hint: "正在追的故事", status:'playing' },
-            { id: "completed", icon: "check", label: "已通关", value: `${completedCount} 部`, hint: `占游戏库的 ${completionRate}%`, status:'completed' },
-            { id: "upNext", icon: "bookmark", label: "待开始", value: `${waitingGames.length} 部`, hint: "想玩与尚未游玩的作品", status:'waiting' },
+            { id: "total", icon: "clock", label: t("home.statTotal"), value: formatPlayTime(games.reduce((sum, game) => sum + game.playTimeSeconds, 0)), hint: t("home.statTotalHint"), status:null },
+            { id: "playing", icon: "play", label: t("home.statPlaying"), value: t("home.countGames", { count: games.filter(game => game.status === "playing").length }), hint: t("home.statPlayingHint"), status:'playing' },
+            { id: "completed", icon: "check", label: t("home.statCompleted"), value: t("home.countGames", { count: completedCount }), hint: t("home.statCompletedHint", { percent: completionRate }), status:'completed' },
+            { id: "upNext", icon: "bookmark", label: t("home.statUpNext"), value: t("home.countGames", { count: waitingGames.length }), hint: t("home.statUpNextHint"), status:'waiting' },
           ] as const).filter(stat => visible(stat.id)).map(stat => (
             <div key={stat.label} className="relative flex min-w-0 items-center gap-3 rounded-lg border border-border bg-card px-3 py-3 text-card-foreground">
-              {stat.status ? <Link to={`/folders?tab=status&status=${stat.status}`} aria-label={`查看${stat.label}游戏`} onClick={() => useAppStore.getState().setLibraryFilters(normalizeFilters({}))} className="absolute inset-0 rounded-lg transition-colors hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" /> : null}
+              {stat.status ? <Link to={`/folders?tab=status&status=${stat.status}`} aria-label={t("home.viewStatGames", { label: stat.label })} onClick={() => useAppStore.getState().setLibraryFilters(normalizeFilters({}))} className="absolute inset-0 rounded-lg transition-colors hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" /> : null}
               <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary"><GeometryIcon name={stat.icon} className="size-5" /></span>
               <div className="min-w-0">
                 <p className="text-xs text-muted-foreground">{stat.label}</p>
@@ -490,8 +526,8 @@ export default function HomePage() {
             {visible("birthdays") ? <BirthdayCard games={games} /> : null}
             {visible("waiting") ? <section aria-labelledby="home-waiting-heading" className="overflow-hidden rounded-lg border border-border bg-card text-card-foreground">
               <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
-                <h2 id="home-waiting-heading" className="flex items-center gap-2 text-sm font-semibold"><GeometryIcon name="bookmark" className="text-primary" />等待开启的故事</h2>
-                <span className="text-xs text-muted-foreground">{waitingGames.length} 部</span>
+                <h2 id="home-waiting-heading" className="flex items-center gap-2 text-sm font-semibold"><GeometryIcon name="bookmark" className="text-primary" />{t("home.waitingTitle")}</h2>
+                <span className="text-xs text-muted-foreground">{t("home.countGames", { count: waitingGames.length })}</span>
               </div>
               {waitingGames.length > 0 ? (
                 <div className="divide-y divide-border">
@@ -500,30 +536,30 @@ export default function HomePage() {
                       <div className="h-12 w-9 shrink-0 overflow-hidden rounded bg-muted"><CoverImage gameId={game.id} path={game.coverPath} thumbnail alt={game.title} className="h-full w-full object-cover" fallbackText="" /></div>
                       <div className="min-w-0 flex-1">
                         <h3 className="truncate text-sm font-medium">{game.title}</h3>
-                        <p className="mt-1 text-xs text-muted-foreground">{isFavorite(game) ? "★ 已收藏 · " : ""}{GAME_STATUS_LABELS[game.status]}</p>
+                        <p className="mt-1 text-xs text-muted-foreground">{isFavorite(game) ? t("home.favoriteMark") : ""}{statusLabel(game.status)}</p>
                       </div>
                       <span aria-hidden="true" className="text-xs text-muted-foreground">↗</span>
                     </Link>
                   ))}
                 </div>
-              ) : <p className="px-4 py-5 text-xs text-muted-foreground">待玩清单已清空，继续享受正在游玩的故事吧。</p>}
+              ) : <p className="px-4 py-5 text-xs text-muted-foreground">{t("home.waitingEmpty")}</p>}
             </section> : null}
 
             {visible("progress") ? <section aria-labelledby="home-progress-heading" className="rounded-lg border border-border bg-card p-4 text-card-foreground">
               <div className="flex items-center justify-between gap-2">
-                <h2 id="home-progress-heading" className="flex items-center gap-2 text-sm font-semibold"><GeometryIcon name="check" className="text-primary" />游戏库进度</h2>
+                <h2 id="home-progress-heading" className="flex items-center gap-2 text-sm font-semibold"><GeometryIcon name="check" className="text-primary" />{t("home.progressTitle")}</h2>
                 <span className="text-lg font-semibold tabular-nums text-primary">{completionRate}%</span>
               </div>
-              <p className="mt-1 text-xs text-muted-foreground">已通关 {completedCount} / {games.length} 部</p>
+              <p className="mt-1 text-xs text-muted-foreground">{t("home.progressDetail", { completed: completedCount, total: games.length })}</p>
               <div aria-hidden="true" className="my-3 flex h-2 overflow-hidden rounded-full bg-muted">
                 {statusCounts.filter(item => item.count > 0).map(item => <span key={item.status} className={STATUS_COLORS[item.status]} style={{ width: `${item.count / games.length * 100}%` }} />)}
               </div>
               <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-xs">
                 {statusCounts.map(item => (
                   <div key={item.status} className="relative flex items-center gap-1.5">
-                    <Link to={`/folders?tab=status&status=${item.status}`} aria-label={`查看${GAME_STATUS_LABELS[item.status]}游戏`} onClick={() => useAppStore.getState().setLibraryFilters(normalizeFilters({}))} className="absolute inset-0 rounded transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
+                    <Link to={`/folders?tab=status&status=${item.status}`} aria-label={t("home.viewStatGames", { label: statusLabel(item.status) })} onClick={() => useAppStore.getState().setLibraryFilters(normalizeFilters({}))} className="absolute inset-0 rounded transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
                     <span aria-hidden="true" className={`size-1.5 rounded-full ${STATUS_COLORS[item.status]}`} />
-                    <dt className="text-muted-foreground">{GAME_STATUS_LABELS[item.status]}</dt>
+                    <dt className="text-muted-foreground">{statusLabel(item.status)}</dt>
                     <dd className="ml-auto font-medium tabular-nums">{item.count}</dd>
                   </div>
                 ))}
@@ -532,21 +568,21 @@ export default function HomePage() {
           </div> : null}
         </div>
       ) : null}
-      {hiddenCards.length === homeCards.length ? <EmptyState title="首页卡片已全部隐藏"
-        action={<Button variant="outline" onClick={() => setCustomizing(true)}>选择要显示的卡片</Button>} /> : null}
-      {customizing ? <Dialog open title="自定义首页" description="勾选要显示的卡片，改动会立即生效。" onClose={() => setCustomizing(false)}
+      {hiddenCards.length === homeCards.length ? <EmptyState title={t("home.allHidden")}
+        action={<Button variant="outline" onClick={() => setCustomizing(true)}>{t("home.chooseCards")}</Button>} /> : null}
+      {customizing ? <Dialog open title={t("home.dialogTitle")} description={t("home.dialogDescription")} onClose={() => setCustomizing(false)}
         footer={<>
-          <Button variant="outline" disabled={!hiddenCards.length} onClick={() => changeCards([])}>恢复默认</Button>
-          <Button onClick={() => setCustomizing(false)}>完成</Button>
+          <Button variant="outline" disabled={!hiddenCards.length} onClick={() => changeCards([])}>{t("home.restoreDefaults")}</Button>
+          <Button onClick={() => setCustomizing(false)}>{t("common.done")}</Button>
         </>}>
         <div className="grid gap-2 sm:grid-cols-2">
           {homeCards.map(card => <label key={card.id} className="flex cursor-pointer items-center gap-2 rounded-md border border-border px-3 py-2.5 text-sm hover:bg-muted/40">
             <input type="checkbox" className="size-4 shrink-0 accent-primary" checked={visible(card.id)}
               onChange={event => changeCards(event.target.checked ? hiddenCards.filter(id => id !== card.id) : [...hiddenCards, card.id])} />
-            <span>{card.label}</span>
+            <span>{t(HOME_CARD_KEYS[card.id])}</span>
           </label>)}
         </div>
-        {preferenceError ? <p role="alert" className="mt-3 text-xs text-destructive">无法保存本机偏好，这次打开期间仍会应用。</p> : null}
+        {preferenceError ? <p role="alert" className="mt-3 text-xs text-destructive">{t("home.prefError")}</p> : null}
       </Dialog> : null}
       {launcher.dialogGame ? <LaunchDialog open game={launcher.dialogGame} onClose={launcher.closeDialog} /> : null}
     </div>

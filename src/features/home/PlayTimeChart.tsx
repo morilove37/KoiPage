@@ -5,6 +5,7 @@ import { CoverImage } from "@/components/ui/cover-image";
 import { GeometryIcon } from "@/components/ui/geometry-icon";
 import { Tabs } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
+import { startVisibilityInterval } from "@/lib/visibility-interval";
 import type { Game } from "@/types/game";
 import { buildPlayTimeSummary, formatPlayDuration as duration, movePlayTimePeriod, playTimePeriodWindow, playTimeWindow } from "./play-time";
 import type { PlayTimePeriod } from "./play-time";
@@ -32,24 +33,26 @@ export function PlayTimeChart({ games, refreshKey }: { games: Game[]; refreshKey
   const [calendarOpen, setCalendarOpen] = useState(false);
   const [monthlyOpen, setMonthlyOpen] = useState(false);
   const calendarButton = useRef<HTMLButtonElement>(null);
-  const window = playTimeWindow(now);
+  const overviewWindow = playTimeWindow(now);
   const selectedAnchor = anchor ?? now;
   const selectedWindow = playTimePeriodWindow(selectedAnchor, period);
   const currentWindow = playTimePeriodWindow(now, period);
   const isCurrent = selectedWindow.start === currentWindow.start;
-  const overview = usePeriodSessions(window, refreshKey, attempt, setNow);
-  const review = usePeriodSessions(selectedWindow, refreshKey, attempt, setNow);
-  const { loading, error } = review;
+  // The overview runs through today, and every series clips at the current time.
+  const needsHistory = selectedWindow.start < overviewWindow.start;
+  const overview = usePeriodSessions(overviewWindow, refreshKey, attempt, setNow);
+  const history = usePeriodSessions(selectedWindow, refreshKey, attempt, setNow, needsHistory);
+  const { sessions, loading, error } = needsHistory ? history : overview;
 
   useEffect(() => {
-    const update = () => setNow(new Date());
-    const timer = globalThis.setInterval(update, 60_000);
-    document.addEventListener("visibilitychange", update);
-    return () => { globalThis.clearInterval(timer); document.removeEventListener("visibilitychange", update); };
+    // Nothing on screen changes while the window is hidden; the scheduler
+    // catches up with one tick when it returns.
+    return startVisibilityInterval(60_000, () => setNow(new Date()), { immediate: false });
   }, []);
 
   const summary = useMemo(() => buildPlayTimeSummary(overview.sessions, now), [overview.sessions, now]);
-  const current = useMemo(() => buildPlayTimeSummary(review.sessions, now, selectedAnchor)[period], [review.sessions, now, selectedAnchor, period]);
+  const selectedSummary = useMemo(() => isCurrent ? summary : buildPlayTimeSummary(sessions, now, selectedAnchor), [isCurrent, summary, sessions, now, selectedAnchor]);
+  const current = selectedSummary[period];
   const gamesById = useMemo(() => new Map(games.map(game => [game.id, game])), [games]);
   const maximum = chartMaximum(Math.max(0, ...current.buckets.map(bucket => bucket.seconds)));
   const selected = current.buckets.find(bucket => bucket.start === selectedStart)
@@ -81,7 +84,7 @@ export function PlayTimeChart({ games, refreshKey }: { games: Game[]; refreshKey
       </div>
     </header>
     <dl className="mt-4 grid grid-cols-3 gap-2" aria-label="日周月游玩总时长">
-      {PERIODS.map(item => <div key={item.value} className={cn("min-w-0 rounded-lg border px-2.5 py-2", period === item.value ? "border-primary/30 bg-primary/5" : "border-border bg-muted/20")}>
+      {PERIODS.map(item => <div key={item.value} className={cn("min-w-0 rounded-lg border px-2.5 py-2 motion-safe:transition-colors motion-safe:duration-160", period === item.value ? "border-primary/30 bg-primary/5" : "border-border bg-muted/20")}>
         <dt className="text-[11px] text-muted-foreground">{item.label}</dt>
         <dd data-period-total={item.value} data-total-seconds={!overview.loading && !overview.error ? summary[item.value].totalSeconds : undefined} className="mt-1 break-words text-sm font-semibold tabular-nums">{overview.loading || overview.error ? "—" : duration(summary[item.value].totalSeconds)}</dd>
       </div>)}
@@ -90,7 +93,9 @@ export function PlayTimeChart({ games, refreshKey }: { games: Game[]; refreshKey
     <div className="mt-4 flex flex-wrap items-center justify-between gap-2" aria-label="切换游玩统计日期">
       <div className="flex min-w-0 items-center gap-2">
         <Button variant="outline" size="icon" aria-label={`上一${UNITS[period]}`} onClick={() => move(-1)}>‹</Button>
-        <p data-play-time-range aria-live="polite" className="min-w-0 text-xs font-medium tabular-nums">{rangeLabel}{isCurrent ? <span className="ml-1.5 text-primary">· {periodLabel}</span> : null}</p>
+        <p data-play-time-range aria-live="polite" aria-atomic="true" className="min-w-0 text-xs font-medium tabular-nums">
+          <span>{rangeLabel}{isCurrent ? <span className="ml-1.5 text-primary">· {periodLabel}</span> : null}</span>
+        </p>
         <Button variant="outline" size="icon" aria-label={`下一${UNITS[period]}`} disabled={isCurrent} onClick={() => move(1)}>›</Button>
       </div>
       <Button size="sm" variant="ghost" disabled={isCurrent} onClick={() => { setAnchor(null); setSelectedStart(null); }}>回到{PERIODS.find(item => item.value === period)!.label}</Button>
@@ -116,10 +121,10 @@ export function PlayTimeChart({ games, refreshKey }: { games: Game[]; refreshKey
                   title={`${bucket.description} · ${duration(bucket.seconds)}`} onClick={() => setSelectedStart(bucket.start)}
                   className="group relative min-w-0 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-card">
                   <span className="flex h-36 items-end justify-center px-px">
-                    <span data-play-time-fill className={cn("block w-full max-w-10 rounded-t-sm transition-[height,background-color] duration-300 motion-reduce:transition-none", active ? "bg-primary" : "bg-primary/40 group-hover:bg-primary/75")}
+                    <span data-play-time-fill className={cn("block w-full max-w-10 rounded-t-sm motion-safe:transition-colors motion-safe:duration-160", active ? "bg-primary" : "bg-primary/40 group-hover:bg-primary/75")}
                       style={{ height: `${bucket.seconds / maximum * 100}%`, minHeight: bucket.seconds > 0 ? 3 : 0 }} />
                   </span>
-                  <span aria-hidden="true" className={cn("mt-1.5 block text-[9px] tabular-nums", active ? "font-semibold text-primary" : "text-muted-foreground", !showLabel && "invisible")}>{bucket.label}</span>
+                  <span aria-hidden="true" className={cn("mt-1.5 block rounded-sm text-[9px] tabular-nums motion-safe:transition-colors motion-safe:duration-160", active ? "bg-primary/10 font-semibold text-primary" : "text-muted-foreground", !showLabel && "invisible")}>{bucket.label}</span>
                 </button>;
               })}
             </div>

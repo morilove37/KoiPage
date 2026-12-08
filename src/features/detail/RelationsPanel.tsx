@@ -113,9 +113,11 @@ function RelationList({ vndbId, onOpenUrl, onOpenGame }: RelationListProps) {
   }, [vndbId]);
 
   useEffect(() => {
-    alive.current = true;
+    const aliveRef = alive;
+    const versionRef = version;
+    aliveRef.current = true;
     void load();
-    return () => { alive.current = false; version.current++; };
+    return () => { aliveRef.current = false; versionRef.current++; };
   }, [load]);
 
   const groups = useMemo(() => groupRelations(relations), [relations]);

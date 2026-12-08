@@ -1,6 +1,7 @@
 import { useState } from "react";
 
 import { coverSrc } from "@/lib/asset";
+import { useTranslate } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { useGameCover } from "@/features/covers/store";
 import { effectiveCoverPath, coverThumbnailPath } from "@/features/covers/model";
@@ -45,6 +46,7 @@ export interface CoverImageProps {
  * "no cover".
  */
 export function CoverImage({ path, gameId, censored, thumbnail, ...props }: CoverImageProps) {
+  const t = useTranslate();
   const { preferences, loaded, error } = useGameCover(gameId);
   const effective = loaded ? effectiveCoverPath(path, preferences) : null;
   // Crops are percentage-based so they work on the small copy too, but a
@@ -58,9 +60,11 @@ export function CoverImage({ path, gameId, censored, thumbnail, ...props }: Cove
   const fallbackSrc = thumbnailPath ? coverSrc(effective) : undefined;
   // Remount the image state for each source. Resetting `failed` in an effect
   // races with cached image errors, which can otherwise leave a broken image.
+  // 只有「未加载完」这种组件自身状态才在这里取文案；已加载后仍以调用方的
+  // fallbackText 为准，页面可以给出更贴合上下文的说明（例如「无封面」）。
   return <CoverImageSource key={src ?? ""} src={src} fallbackSrc={fallbackSrc} {...props}
     censored={censored ?? preferences.censored}
-    fallbackText={!loaded ? error ? "封面设置读取失败" : "载入封面…" : props.fallbackText} />;
+    fallbackText={!loaded ? error ? t("ui.coverSettingsFailed") : t("ui.coverLoading") : props.fallbackText} />;
 }
 
 function CoverImageSource({
@@ -69,13 +73,16 @@ function CoverImageSource({
   alt,
   className,
   fallbackClassName,
-  fallbackText = "无封面",
+  fallbackText,
   loading = "lazy",
   fitLandscape = false,
   onDimensions,
   censored = false,
   crop,
 }: Omit<CoverImageProps, "path"> & { src: string | undefined; fallbackSrc?: string }) {
+  // 调用方没给 fallbackText 时才回落到字典的「无封面」。
+  const t = useTranslate();
+  const placeholderText = fallbackText ?? t("ui.coverNone");
   const [failed, setFailed] = useState(false);
   const [landscape, setLandscape] = useState(false);
   // Set when the cached thumbnail is unusable (e.g. the cover predates it).
@@ -91,7 +98,7 @@ function CoverImageSource({
           fallbackClassName,
         )}
       >
-        {resolved.pending ? "载入封面…" : fallbackText}
+        {resolved.pending ? t("ui.coverLoading") : placeholderText}
       </div>
     );
   }

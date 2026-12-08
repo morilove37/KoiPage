@@ -307,7 +307,8 @@ async fn references(db: &SqlitePool) -> CmdResult<Vec<String>> {
         .filter(|s| !s.trim().is_empty() && set.insert(s.clone()))
         .collect())
 }
-async fn create_archive(db: &SqlitePool, dest: &Path, temp_root: &Path) -> CmdResult<Manifest> {
+/// Database-only archive, shared with the scheduled auto-backup.
+pub(crate) async fn create_archive(db: &SqlitePool, dest: &Path, temp_root: &Path) -> CmdResult<Manifest> {
     create_archive_with_saves(db, dest, temp_root, None).await
 }
 /// Only a missing file is optional. Permission errors and damaged images still

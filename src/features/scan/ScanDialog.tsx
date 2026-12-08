@@ -14,6 +14,8 @@ import {
   candidateToInput,
   formatSize,
   scanDirectory,
+  scanIgnoredExecutables,
+  scanSetExecutableIgnored,
   type ScanCandidate,
 } from "./types";
 import { useScanFolderTip } from "./ScanFolderTip";
@@ -111,9 +113,14 @@ export default function ScanDialog({
   const [candidates, setCandidates] = useState<ScanCandidate[]>([]);
   const [rows, setRows] = useState<Record<string, RowState>>({});
   const [scanning, setScanning] = useState(false);
+  const [ignoreBusy, setIgnoreBusy] = useState(false);
+  const [ignoredPaths, setIgnoredPaths] = useState<string[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const scanFolderTip = useScanFolderTip();
+  // Destructured so the callbacks below can depend on the stable `guard`
+  // instead of the hook's result object, whose identity changes every render.
+  const { open: scanTipOpen, guard: guardScanFolderTip, dialog: scanFolderTipDialog } = useScanFolderTip();
+  const busy = scanning || ignoreBusy;
   // Guards the async import loop against a dialog that closed mid-flight.
   const aliveRef = useRef(true);
   useEffect(() => {
@@ -145,11 +152,11 @@ export default function ScanDialog({
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !scanning && !scanFolderTip.open) onClose();
+      if (event.key === "Escape" && !busy && !scanTipOpen) onClose();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isOpen, scanning, scanFolderTip.open, onClose]);
+  }, [isOpen, busy, scanTipOpen, onClose]);
 
   /** Shared post-scan state update for both the dialog and a root shortcut. */
   const applyScan = useCallback((found: ScanCandidate[]) => {
@@ -289,10 +296,10 @@ export default function ScanDialog({
 
   /** The first folder pick shows a one-time "keep games in one folder" tip. */
   const pickDirectory = useCallback(() => {
-    scanFolderTip.guard(() => {
+    guardScanFolderTip(() => {
       void pickDirectoryDialog();
     });
-  }, [pickDirectoryDialog, scanFolderTip.guard]);
+  }, [pickDirectoryDialog, guardScanFolderTip]);
 
   // ---- selection helpers -------------------------------------------------
 
@@ -345,6 +352,59 @@ export default function ScanDialog({
     setRows((previous) => ({ ...previous, [key]: { ...previous[key], exePath } }));
   }, []);
 
+  const toggleIgnoredList = async () => {
+    if (ignoredPaths !== null) {
+      setIgnoredPaths(null);
+      return;
+    }
+    setError(null);
+    setIgnoreBusy(true);
+    try {
+      setIgnoredPaths(await scanIgnoredExecutables());
+    } catch (cause) {
+      setError(`无法读取已忽略程序：${String(cause)}`);
+    } finally {
+      setIgnoreBusy(false);
+    }
+  };
+
+  const updateIgnored = async (path: string, candidate?: ScanCandidate) => {
+    const ignored = candidate !== undefined;
+    setError(null);
+    setIgnoreBusy(true);
+    try {
+      await scanSetExecutableIgnored(path, ignored);
+      const pathKey = folderKey(path);
+      if (candidate) {
+        const key = rowKey(candidate);
+        const exePaths = candidate.exePaths.filter(exe => folderKey(exe) !== pathKey);
+        const nextExe = exePaths[0];
+        setCandidates(current => current.flatMap(item => {
+          if (rowKey(item) !== key) return [item];
+          return nextExe ? [{ ...item, exePaths, suggestedExe: nextExe }] : [];
+        }));
+        setRows(current => {
+          const next = { ...current };
+          if (nextExe) next[key] = { ...(current[key] ?? initialRow(candidate)), exePath: nextExe };
+          else delete next[key];
+          return next;
+        });
+      }
+      setIgnoredPaths(current => {
+        if (!current) return current;
+        const next = current.filter(exe => folderKey(exe) !== pathKey);
+        return ignored ? [...next, path] : next;
+      });
+      setNotice(ignored
+        ? `「${baseName(path)}」已标记为非游戏，目录扫描会自动略过。`
+        : `已取消忽略「${baseName(path)}」，再次扫描时会重新识别。`);
+    } catch (cause) {
+      setError(`无法更新忽略标记：${String(cause)}`);
+    } finally {
+      setIgnoreBusy(false);
+    }
+  };
+
   // ---- import ------------------------------------------------------------
 
   const runImport = useCallback((mode: "manual" | "automatic") => {
@@ -380,7 +440,6 @@ export default function ScanDialog({
 
   if (!isOpen) return null;
 
-  const busy = scanning;
   const allSelectableSelected =
     selectableKeys.length > 0 && selectableKeys.every((key) => rows[key]?.selected);
 
@@ -514,6 +573,15 @@ export default function ScanDialog({
             <Button
               variant="ghost"
               size="sm"
+              disabled={busy}
+              aria-expanded={ignoredPaths !== null}
+              onClick={() => void toggleIgnoredList()}
+            >
+              {ignoredPaths === null ? "已忽略程序" : "收起已忽略程序"}
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
               disabled={busy || selectableKeys.length === 0}
               onClick={() => setAll(true)}
             >
@@ -529,6 +597,26 @@ export default function ScanDialog({
             </Button>
           </div>
         </div>
+
+        {ignoredPaths !== null ? (
+          <div className="max-h-36 shrink-0 overflow-y-auto border-b border-border px-4 py-2">
+            {ignoredPaths.length === 0 ? (
+              <p className="text-xs text-muted-foreground">尚未标记非游戏程序。</p>
+            ) : (
+              <ul aria-label="已忽略程序" className="divide-y divide-border">
+                {ignoredPaths.map(path => (
+                  <li key={path} className="flex items-center justify-between gap-2 py-1">
+                    <span className="min-w-0 break-all text-xs" title={path}>{path}</span>
+                    <Button variant="ghost" size="sm" className="shrink-0" disabled={busy}
+                      aria-label={`取消忽略 ${path}`} onClick={() => void updateIgnored(path)}>
+                      取消忽略
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        ) : null}
 
         <div className="min-h-0 flex-1 overflow-y-auto">
           {scanning ? (
@@ -603,6 +691,13 @@ export default function ScanDialog({
                         ) : (
                           <span className="text-xs text-destructive">未找到启动文件</span>
                         )}
+                        {row.exePath ? (
+                          <Button variant="outline" size="sm" disabled={busy}
+                            title={`以后扫描时略过 ${baseName(row.exePath)}`}
+                            onClick={() => { if (row.exePath) void updateIgnored(row.exePath, candidate); }}>
+                            标记为非游戏
+                          </Button>
+                        ) : null}
                         <span
                           className="truncate text-xs text-muted-foreground"
                           title={candidate.coverPath ?? undefined}
@@ -650,7 +745,7 @@ export default function ScanDialog({
           </div>
         </div>
       </div>
-      {scanFolderTip.dialog}
+      {scanFolderTipDialog}
     </div>
   );
 }

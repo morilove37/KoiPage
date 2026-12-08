@@ -23,6 +23,7 @@ export function AccentSettings() {
 
   useEffect(() => {
     let alive = true;
+    const requestRef = request;
     void loadAccent().then(stored => {
       if (!alive) return;
       choiceRef.current = stored;
@@ -30,7 +31,7 @@ export function AccentSettings() {
       setHexDraft(stored.customHex);
       setLoaded(true);
     });
-    return () => { alive = false; request.current++; };
+    return () => { alive = false; requestRef.current++; };
   }, []);
 
   async function commit(next: AccentChoice) {

@@ -1,6 +1,6 @@
 [package]
 name = "galgame-manager"
-version = "0.7.9000"
+version = "0.8.1"
 license = "GPL-3.0-only"
 description = "KoiPage - a Galgame and visual novel library manager"
 authors = ["morilove37"]
@@ -55,6 +55,7 @@ scraper = { version = "0.24", default-features = false }
 # Decode avatar contents before accepting personal or imported image data.
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
 lofty = "0.25.5"
+encoding_rs = "0.8.35"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
@@ -80,6 +81,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_JobObjects",
     "Win32_System_ProcessStatus",
     "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }

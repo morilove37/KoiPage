@@ -7,6 +7,7 @@ import { Dialog } from "@/components/ui/dialog";
 import { GeometryIcon } from "@/components/ui/geometry-icon";
 import { playSessionsForPeriod } from "@/lib/db";
 import { cn } from "@/lib/utils";
+import { startVisibilityInterval } from "@/lib/visibility-interval";
 import type { Game, PlaySession } from "@/types/game";
 import { calendarDateKey, calendarMonth, monthWindow } from "./play-time-calendar";
 
@@ -34,10 +35,9 @@ export function PlayTimeCalendar({ games, refreshKey, onClose }: { games: Game[]
   const gamesById = useMemo(() => new Map(games.map(game => [game.id, game])), [games]);
 
   useEffect(() => {
-    const update = () => setNow(new Date());
-    const timer = globalThis.setInterval(update, 60_000);
-    document.addEventListener("visibilitychange", update);
-    return () => { globalThis.clearInterval(timer); document.removeEventListener("visibilitychange", update); };
+    // Nothing on screen changes while the window is hidden; the scheduler
+    // catches up with one tick when it returns.
+    return startVisibilityInterval(60_000, () => setNow(new Date()), { immediate: false });
   }, []);
 
   useEffect(() => {

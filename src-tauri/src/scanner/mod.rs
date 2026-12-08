@@ -9,8 +9,7 @@
 //! * [`recognize`] applies the exe / cover / title heuristics to a single
 //!   folder that is already known to contain an executable.
 //!
-//! The only `tauri`-aware piece is [`scan_directory_cmd`], which wraps the walk
-//! and asks the database which folders are already imported.
+//! The commands wrap the walk and load imported folders and executable exclusions.
 //!
 //! ### Heuristics
 //!
@@ -28,10 +27,13 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use sqlx::SqlitePool;
 use tauri::AppHandle;
 
 use crate::commands::error::{CmdError, CmdResult};
 use crate::commands::games::pool;
+use crate::commands::settings::settings_set_impl;
 use crate::commands::util::required_string;
 
 /// Depth cap applied on top of the caller's `maxDepth`.
@@ -147,6 +149,62 @@ pub struct ScanCandidate {
     pub already_imported: bool,
 }
 
+fn executable_key(path: &str) -> String {
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| PathBuf::from(path));
+    let text = absolute.to_string_lossy();
+    #[cfg(windows)]
+    {
+        let normalized = normalize_key(&text);
+        if let Some(unc) = normalized.strip_prefix(r"\\?\unc\") {
+            return format!(r"\\{unc}");
+        }
+        normalized.strip_prefix(r"\\?\").unwrap_or(&normalized).to_owned()
+    }
+    #[cfg(not(windows))]
+    {
+        text.into_owned()
+    }
+}
+
+async fn ignored_executables(db: &SqlitePool) -> CmdResult<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT value FROM settings WHERE key GLOB 'scan_ignored_exe:*' AND value IS NOT NULL ORDER BY value COLLATE NOCASE",
+    )
+    .fetch_all(db)
+    .await?)
+}
+
+async fn set_ignored_executable(db: &SqlitePool, path: &str, ignored: bool) -> CmdResult<()> {
+    let path = required_string(path, "path")?;
+    let path = std::path::absolute(path)
+        .map_err(|error| CmdError(format!("无法解析启动文件路径：{error}")))?;
+    let valid_extension = path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
+        ext.eq_ignore_ascii_case("exe") || SCRIPT_EXTENSIONS.iter().any(|script| ext.eq_ignore_ascii_case(script))
+    });
+    if !valid_extension {
+        return Err(CmdError("请选择 exe、.bat 或 .cmd 启动文件".into()));
+    }
+    let path = path.to_string_lossy();
+    let key = format!("scan_ignored_exe:{:x}", Sha256::digest(executable_key(&path)));
+    if ignored {
+        settings_set_impl(db, &key, Some(path.into_owned())).await?;
+    } else {
+        sqlx::query("DELETE FROM settings WHERE key = ?").bind(key).execute(db).await?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn scan_ignored_executables(app: AppHandle) -> CmdResult<Vec<String>> {
+    ignored_executables(&pool(&app).await?).await
+}
+
+#[tauri::command]
+pub async fn scan_set_executable_ignored(app: AppHandle, path: String, ignored: bool) -> CmdResult<()> {
+    let _resources = crate::commands::resource_storage::operation_guard()?;
+    set_ignored_executable(&pool(&app).await?, &path, ignored).await
+}
+
 /// `scan_directory` — walk `path` and return one candidate per game folder.
 ///
 /// `max_depth` is clamped to `1..=MAX_ABSOLUTE_DEPTH`; a depth of 1 means "only
@@ -158,24 +216,29 @@ pub async fn scan_directory(
     max_depth: u32,
 ) -> CmdResult<Vec<ScanCandidate>> {
     let path = required_string(&path, "path")?;
-    let already: HashSet<String> = match pool(&app).await {
+    let (already, ignored) = match pool(&app).await {
         Ok(pool) => {
             let rows: Vec<(String,)> = sqlx::query_as("SELECT install_path FROM games")
                 .fetch_all(&pool)
                 .await?;
-            rows.into_iter().map(|(p,)| normalize_key(&p)).collect()
+            let already = rows.into_iter().map(|(p,)| normalize_key(&p)).collect();
+            let ignored = ignored_executables(&pool).await?.iter()
+                .map(|path| executable_key(path)).collect();
+            (already, ignored)
         }
         // A scan must still work before the database has been connected; the
         // import step re-checks uniqueness at the SQL level anyway.
-        Err(_) => HashSet::new(),
+        Err(_) => (HashSet::new(), HashSet::new()),
     };
 
     if !Path::new(&path).is_dir() {
         return Err(CmdError("扫描目录不存在或无法读取".to_string()));
     }
-    tauri::async_runtime::spawn_blocking(move || scan_directory_impl(&path, max_depth, &already))
-        .await
-        .map_err(|error| CmdError(format!("扫描失败: {error}")))
+    tauri::async_runtime::spawn_blocking(move || {
+        scan_directory_impl(&path, max_depth, &already, &ignored)
+    })
+    .await
+    .map_err(|error| CmdError(format!("扫描失败: {error}")))
 }
 
 /// `inspect_exe_file` — build a candidate around one executable the user picked.
@@ -326,6 +389,7 @@ pub fn scan_directory_impl(
     path: &str,
     max_depth: u32,
     already_imported: &HashSet<String>,
+    ignored_exes: &HashSet<String>,
 ) -> Vec<ScanCandidate> {
     let root = PathBuf::from(path);
     if !root.is_dir() {
@@ -375,8 +439,14 @@ pub fn scan_directory_impl(
             }
         }
 
-        if let Some(candidate) = recognize(&dir, &files, already_imported) {
-            out.push(candidate);
+        if let Some(mut candidate) = recognize(&dir, &files, already_imported) {
+            if !ignored_exes.is_empty() {
+                candidate.exe_paths.retain(|exe| !ignored_exes.contains(&executable_key(exe)));
+                candidate.suggested_exe = candidate.exe_paths.first().cloned();
+            }
+            if candidate.suggested_exe.is_some() {
+                out.push(candidate);
+            }
         }
     }
 
@@ -853,6 +923,52 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[tokio::test]
+    async fn saved_exclusions_skip_only_the_selected_executable_until_restored() {
+        let db = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql(include_str!("../../migrations/0001_init.sql"))
+            .execute(&db).await.unwrap();
+        let dir = TempDir::new("ignore");
+        let tool = dir.write("game.exe", 10);
+        let game = dir.write("start.bat", 20);
+        let child = dir.0.join("other");
+        std::fs::create_dir(&child).unwrap();
+        let other_game = child.join("game.exe");
+        std::fs::write(&other_game, []).unwrap();
+        let root = dir.0.to_str().unwrap();
+        let tool = tool.to_str().unwrap();
+
+        set_ignored_executable(&db, tool, true).await.unwrap();
+        set_ignored_executable(&db, tool, true).await.unwrap();
+        let ignored = ignored_executables(&db).await.unwrap();
+        assert_eq!(ignored, [tool]);
+        let keys = ignored.iter().map(|path| executable_key(path)).collect();
+        let found = scan_directory_impl(root, 2, &HashSet::new(), &keys);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].exe_paths, [game.to_string_lossy()]);
+        assert_eq!(found[0].suggested_exe.as_deref(), game.to_str());
+        assert_eq!(found[0].size_bytes, 30);
+        assert_eq!(found[1].exe_paths, [other_game.to_string_lossy()]);
+        assert_eq!(
+            inspect_exe_file_impl(Path::new(tool), &HashSet::new()).unwrap().suggested_exe.as_deref(),
+            Some(tool)
+        );
+
+        set_ignored_executable(&db, game.to_str().unwrap(), true).await.unwrap();
+        let keys = ignored_executables(&db).await.unwrap().iter()
+            .map(|path| executable_key(path)).collect();
+        let found = scan_directory_impl(root, 2, &HashSet::new(), &keys);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].exe_paths, [other_game.to_string_lossy()]);
+
+        set_ignored_executable(&db, tool, false).await.unwrap();
+        let keys = ignored_executables(&db).await.unwrap().iter()
+            .map(|path| executable_key(path)).collect();
+        let found = scan_directory_impl(root, 2, &HashSet::new(), &keys);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].exe_paths, [tool]);
     }
 
     #[test]

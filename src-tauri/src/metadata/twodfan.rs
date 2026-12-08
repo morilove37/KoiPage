@@ -200,7 +200,7 @@ fn redirect_target(current: &reqwest::Url, location: &reqwest::header::HeaderVal
 
 /// File names often append a localisation tag or a separated v1.2 version.
 /// Retain the title's own punctuation and any unprefixed sequel number.
-fn fallback_keyword(query: &str) -> Option<&str> {
+pub(super) fn fallback_keyword(query: &str) -> Option<&str> {
     let trimmed = query.trim();
     let base = ["汉化版", "漢化版", "汉化", "漢化", "官中", "免安装"]
         .into_iter()

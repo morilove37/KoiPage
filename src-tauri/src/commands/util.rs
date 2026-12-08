@@ -1,6 +1,19 @@
 //! Small helpers shared across command modules.
 
+use sqlx::{Pool, Sqlite};
+
 use super::error::{CmdError, CmdResult};
+
+/// 开一个写事务，用 `BEGIN IMMEDIATE` 而不是 sqlx 默认的延迟 `BEGIN`。
+///
+/// 延迟事务要到第一条写语句才把读锁升级成写锁。两个延迟事务同时持读锁、又都想
+/// 升级时，SQLite 直接返回 `SQLITE_BUSY` 而**不等** `busy_timeout`——真实库上
+/// 连点三次「加入待玩」有两次报 `database is locked` 就是这么来的。`IMMEDIATE`
+/// 在事务开始时就拿写锁，后来的调用会老实等 `busy_timeout`
+/// （见 `data_storage::base_options`，那里设了 10 秒）。
+pub async fn begin_write(db: &Pool<Sqlite>) -> CmdResult<sqlx::Transaction<'static, Sqlite>> {
+    Ok(db.begin_with("BEGIN IMMEDIATE").await?)
+}
 
 /// Current time as an ISO8601 UTC string with a `Z` suffix, second precision.
 ///

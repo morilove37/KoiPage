@@ -59,7 +59,10 @@ export function RecentPlayHistory({ games, refreshKey }: { games: Game[]; refres
   const groups = useMemo(() => groupSessions(sessions, gamesById), [sessions, gamesById]);
 
   useEffect(() => {
-    const request = ++revision.current;
+    // Captured so the cleanup bumps the same revision token this run used;
+    // `exhaustive-deps` reads `.current` as a DOM node and warns otherwise.
+    const revisionRef = revision;
+    const request = ++revisionRef.current;
     morePending.current = false;
     setLoading(true);
     setLoadingMore(false);
@@ -72,7 +75,7 @@ export function RecentPlayHistory({ games, refreshKey }: { games: Game[]; refres
     }).catch(cause => {
       if (request === revision.current) setError(errorMessage(cause));
     }).finally(() => { if (request === revision.current) setLoading(false); });
-    return () => { revision.current++; };
+    return () => { revisionRef.current++; };
   }, [refreshKey, attempt]);
 
   const loadMore = async () => {

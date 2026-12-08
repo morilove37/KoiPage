@@ -2,19 +2,39 @@ export interface LibraryFolder { id: string; name: string; gameIds: number[]; pa
 export const FOLDERS_KEY = 'library.custom-folders.v1';
 
 interface SocietyGame { id: number; developer: string | null }
+
+const honeyComb = 'ALcot Honey Comb';
+
+export function societyIdentity(name: string | null): string {
+  const key = (name ?? '').normalize('NFKC').replace(/\s+/gu, '').toLowerCase();
+  return key === 'alcotハニカム' ? 'alcothoneycomb' : key;
+}
+
 export function matchesSociety(value: string, game: SocietyGame): boolean {
-  return (game.developer ?? '').trim() === value;
+  return societyIdentity(game.developer) === societyIdentity(value);
 }
 export function groupBySociety(games: readonly SocietyGame[]): Array<{ name: string; value: string; gameIds: number[] }> {
-  const groups = new Map<string, number[]>();
+  const groups = new Map<string, { value: string; firstId: number; gameIds: number[] }>();
   for (const game of games) {
-    const value = (game.developer ?? '').trim();
-    const ids = groups.get(value) ?? [];
-    ids.push(game.id);
-    groups.set(value, ids);
+    const key = societyIdentity(game.developer);
+    const value = key ? (game.developer ?? '').trim() : '';
+    const group = groups.get(key);
+    if (!group) {
+      groups.set(key, { value, firstId: game.id, gameIds: [game.id] });
+      continue;
+    }
+    group.gameIds.push(game.id);
+    // Keep an existing spelling for the logo cache and make it independent of list order.
+    if (value === honeyComb || (group.value !== honeyComb && game.id < group.firstId)) {
+      group.value = value;
+      group.firstId = game.id;
+    }
   }
-  return [...groups].sort(([a], [b]) => !a ? 1 : !b ? -1 : a.localeCompare(b, 'zh-Hans-CN'))
-    .map(([value, gameIds]) => ({ name: value || '未知社团', value, gameIds }));
+  return Array.from(groups, ([key, { value, gameIds }]) => ({
+    name: key === 'alcothoneycomb' ? honeyComb : value || '未知社团',
+    value,
+    gameIds,
+  })).sort((a, b) => !a.value ? 1 : !b.value ? -1 : a.name.localeCompare(b.name, 'zh-Hans-CN'));
 }
 
 export function parseFolders(raw: string | null): LibraryFolder[] {

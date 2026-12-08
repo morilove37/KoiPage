@@ -63,3 +63,35 @@ export function snapshotDate(value: string): string {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString('zh-CN', { hour12: false });
 }
+
+/** One file's presence on each side of a comparison. */
+export interface SnapshotDiffEntry {
+  path: string;
+  beforeBytes: number | null;
+  afterBytes: number | null;
+}
+
+export interface SnapshotDiff {
+  before: SaveSnapshot;
+  after: SaveSnapshot;
+  added: SnapshotDiffEntry[];
+  removed: SnapshotDiffEntry[];
+  changed: SnapshotDiffEntry[];
+  unchanged: number;
+}
+
+/**
+ * "无变化" / "新增 3 个，删除 1 个，修改 2 个".
+ *
+ * Reported as a sentence because the useful answer is almost always "did
+ * anything happen at all", and three separate counters make that a puzzle.
+ */
+export function diffSummary(diff: SnapshotDiff): string {
+  const parts = [
+    diff.added.length ? `新增 ${diff.added.length} 个` : '',
+    diff.removed.length ? `删除 ${diff.removed.length} 个` : '',
+    diff.changed.length ? `修改 ${diff.changed.length} 个` : '',
+  ].filter(Boolean);
+  if (parts.length === 0) return diff.unchanged > 0 ? '两份备份内容完全一致。' : '两份备份都是空的。';
+  return `${parts.join('，')}；${diff.unchanged} 个文件未变。`;
+}

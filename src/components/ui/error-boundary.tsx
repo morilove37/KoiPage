@@ -2,6 +2,7 @@ import { Component } from "react";
 import type { ErrorInfo, ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
+import { currentTranslate } from "@/lib/i18n";
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -49,14 +50,18 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     const { error } = this.state;
     if (!error) return this.props.children;
 
+    // class 组件不能用 hook，所以走非 hook 的 currentTranslate：它在渲染时读一次
+    // store，拿到的是当前语言。兜底界面只在崩溃时出现，不需要随语言切换实时重渲染
+    // （切换语言本身会让整棵树重渲染，边界自然也会重新取文案）。
+    const t = currentTranslate;
     return (
       <div className="flex h-full flex-col items-start gap-3 p-6">
         <div className="flex flex-col gap-1">
           <h1 className="text-base font-semibold">
-            {this.props.label ?? "这个页面"}出错了
+            {t("ui.errorTitle", { label: this.props.label ?? t("ui.errorPage") })}
           </h1>
           <p className="text-sm text-muted-foreground">
-            界面没有渲染出来，但其它页面仍然可用。可以先重试；如果一直失败，重新载入应用。
+            {t("ui.errorDescription")}
           </p>
         </div>
 
@@ -65,9 +70,9 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
         </pre>
 
         <div className="flex items-center gap-2">
-          <Button onClick={this.reset}>重试</Button>
+          <Button onClick={this.reset}>{t("common.retry")}</Button>
           <Button variant="outline" onClick={this.reload}>
-            重新载入
+            {t("ui.reload")}
           </Button>
         </div>
       </div>

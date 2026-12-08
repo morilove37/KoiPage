@@ -21,6 +21,8 @@ pub mod bangumi;
 pub mod matching;
 pub mod merge;
 pub mod description;
+pub mod dlsite;
+pub mod getchu;
 pub mod nextmoe;
 pub mod vndb;
 pub mod twodfan;
@@ -44,6 +46,8 @@ pub enum Provider {
     Bangumi,
     #[serde(rename = "2dfan")]
     TwoDfan,
+    Dlsite,
+    Getchu,
 }
 
 impl Provider {
@@ -54,6 +58,8 @@ impl Provider {
             Provider::Vndb => "vndb",
             Provider::Bangumi => "bangumi",
             Provider::TwoDfan => "2dfan",
+            Provider::Dlsite => "dlsite",
+            Provider::Getchu => "getchu",
         }
     }
 }
@@ -207,6 +213,8 @@ pub fn default_source(value: Option<&str>) -> Provider {
         Some("nextmoe") => Provider::Nextmoe,
         Some("bangumi") => Provider::Bangumi,
         Some("2dfan") => Provider::TwoDfan,
+        Some("dlsite") => Provider::Dlsite,
+        Some("getchu") => Provider::Getchu,
         _ => Provider::Vndb,
     }
 }

@@ -31,7 +31,9 @@ export function useBirthdays(libraryKey: string) {
     try { await birthdaysSyncCancel(); await refresh(); }
     catch (e) { if (mounted.current) setError(errorMessage(e)); }
   }, [refresh]);
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; sequence.current++; }; }, []);
+  // Captured once so the cleanup bumps the same sequence token the effect began
+  // with; `exhaustive-deps` otherwise assumes `.current` is a DOM node.
+  useEffect(() => { const mountedRef = mounted; const sequenceRef = sequence; mountedRef.current = true; return () => { mountedRef.current = false; sequenceRef.current++; }; }, []);
   useEffect(() => {
     let disposed = false;
     const update = () => { void refresh(); };

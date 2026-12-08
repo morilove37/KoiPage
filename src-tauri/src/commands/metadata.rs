@@ -40,7 +40,7 @@ pub(crate) async fn source_preference(pool: &sqlx::SqlitePool) -> CmdResult<Prov
 }
 
 const ENABLED_SOURCES_KEY: &str = "metadata_enabled_sources";
-const ALL_SOURCES: [Sources; 4] = [Sources::Nextmoe, Sources::Vndb, Sources::Bangumi, Sources::TwoDfan];
+const ALL_SOURCES: [Sources; 6] = [Sources::Nextmoe, Sources::Vndb, Sources::Bangumi, Sources::TwoDfan, Sources::Dlsite, Sources::Getchu];
 
 pub(crate) async fn enabled_sources(pool: &sqlx::SqlitePool) -> CmdResult<Vec<Sources>> {
     let Some(stored) = settings_get_impl(pool, ENABLED_SOURCES_KEY).await? else {
@@ -84,6 +84,8 @@ pub enum Sources {
     Vndb,
     Bangumi,
     TwoDfan,
+    Dlsite,
+    Getchu,
 }
 
 impl Sources {
@@ -93,6 +95,8 @@ impl Sources {
             Self::Vndb => Provider::Vndb,
             Self::Bangumi => Provider::Bangumi,
             Self::TwoDfan => Provider::TwoDfan,
+            Self::Dlsite => Provider::Dlsite,
+            Self::Getchu => Provider::Getchu,
         }
     }
     fn parse(value: &str) -> Option<Self> {
@@ -101,6 +105,8 @@ impl Sources {
             "vndb" => Some(Self::Vndb),
             "bangumi" => Some(Self::Bangumi),
             "2dfan" => Some(Self::TwoDfan),
+            "dlsite" => Some(Self::Dlsite),
+            "getchu" => Some(Self::Getchu),
             _ => None,
         }
     }
@@ -171,7 +177,17 @@ async fn search_all_with_progress<F: Fn(MetadataSourceProgress) + Sync>(
             Some(report(Provider::TwoDfan, twodfan::search(query, limit), &on_progress, timeout).await)
         } else { None }
     };
-    let (n, v, b, d) = tokio::join!(nextmoe_fut, vndb_fut, bangumi_fut, twodfan_fut);
+    let dlsite_fut = async {
+        if wanted.contains(&Sources::Dlsite) {
+            Some(report(Provider::Dlsite, metadata::dlsite::search(query, limit), &on_progress, timeout).await)
+        } else { None }
+    };
+    let getchu_fut = async {
+        if wanted.contains(&Sources::Getchu) {
+            Some(report(Provider::Getchu, metadata::getchu::search(query, limit), &on_progress, timeout).await)
+        } else { None }
+    };
+    let (n, v, b, d, l, g) = tokio::join!(nextmoe_fut, vndb_fut, bangumi_fut, twodfan_fut, dlsite_fut, getchu_fut);
 
     let mut candidates: Vec<MetadataCandidate> = Vec::new();
     let mut errors: Vec<ProviderError> = Vec::new();
@@ -181,6 +197,8 @@ async fn search_all_with_progress<F: Fn(MetadataSourceProgress) + Sync>(
         (Provider::Vndb, v),
         (Provider::Bangumi, b),
         (Provider::TwoDfan, d),
+        (Provider::Dlsite, l),
+        (Provider::Getchu, g),
     ] {
         match outcome {
             None => {}
@@ -326,6 +344,8 @@ pub(crate) async fn resolve_detail_with_choices(
         Sources::Vndb => vndb::detail(external_id).await?,
         Sources::Bangumi => bangumi::detail(external_id).await?,
         Sources::TwoDfan => twodfan::detail(external_id).await?,
+        Sources::Dlsite => metadata::dlsite::detail(external_id).await?,
+        Sources::Getchu => metadata::getchu::detail(external_id).await?,
     };
 
     // Failure is expected (NextMoe may not know the work) and must not break
@@ -339,6 +359,8 @@ pub(crate) async fn resolve_detail_with_choices(
             Sources::Bangumi => "bangumi",
             Sources::Nextmoe => unreachable!(),
             Sources::TwoDfan => unreachable!(),
+            Sources::Dlsite => unreachable!(),
+            Sources::Getchu => unreachable!(),
         };
         let reference = format!("{source_name}:{external_id}");
         if let Ok(Some(extra)) = nextmoe::detail_by_ref(&reference, nextmoe_key).await {
@@ -1041,6 +1063,8 @@ async fn fetch_detail(
         Provider::Vndb => Sources::Vndb,
         Provider::Bangumi => Sources::Bangumi,
         Provider::TwoDfan => Sources::TwoDfan,
+        Provider::Dlsite => Sources::Dlsite,
+        Provider::Getchu => Sources::Getchu,
     };
     resolve_detail(sources, external_id, nextmoe_key, enabled).await
 }

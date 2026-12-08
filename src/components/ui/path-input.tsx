@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Button } from "./button";
 import { Input } from "./input";
+import { useTranslate } from "@/lib/i18n";
 
 /** A path can be typed, pasted, or selected with the native file dialog. */
 export function PathInput({ label, value, onChange, kind, disabled = false }: {
@@ -13,6 +14,9 @@ export function PathInput({ label, value, onChange, kind, disabled = false }: {
 }) {
   const [picking, setPicking] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // 原生对话框的标题、筛选器名字和按钮文字都是组件自带的展示文案，
+  // 因此在这里取 t()；label 本身由调用方传入，保持不翻译。
+  const t = useTranslate();
   const pending = useRef(false);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -23,11 +27,13 @@ export function PathInput({ label, value, onChange, kind, disabled = false }: {
     setPicking(true); setError(null);
     try {
       const path = await open({
-        title: `选择${label}${directory ? "文件夹" : label.endsWith("文件") ? "" : "文件"}`,
+        // 中文里「选择可执行文件文件」会重复，所以按 label 是否已带「文件/文件夹」
+        // 后缀选不同的模板；英文两种模板都自然，不必做这层判断。
+        title: directory ? t("ui.chooseFolderTitle", { label }) : t("ui.chooseFileTitle", { label }),
         multiple: false,
         directory,
         defaultPath: value.trim() || undefined,
-        filters: !directory && kind === "file" ? [{ name: "可执行文件或启动脚本", extensions: ["exe", "bat", "cmd"] }] : undefined,
+        filters: !directory && kind === "file" ? [{ name: t("ui.fileFilter"), extensions: ["exe", "bat", "cmd"] }] : undefined,
       });
       if (mounted.current && typeof path === "string") onChange(path);
     } catch (cause) {
@@ -43,9 +49,9 @@ export function PathInput({ label, value, onChange, kind, disabled = false }: {
       <Input aria-label={label} value={value} disabled={disabled || picking}
         onChange={event => { setError(null); onChange(event.target.value); }} className="min-w-0 flex-1" />
       {kind !== "directory" ? <Button variant="outline" size="sm" disabled={disabled || picking}
-        aria-label={`选择${label}${label.endsWith("文件") ? "" : "文件"}`} onClick={() => void pick(false)}>选择文件</Button> : null}
+        aria-label={t("ui.chooseFileTitle", { label })} onClick={() => void pick(false)}>{t("ui.chooseFile")}</Button> : null}
       {kind !== "file" ? <Button variant="outline" size="sm" disabled={disabled || picking}
-        aria-label={`选择${label}文件夹`} onClick={() => void pick(true)}>选择文件夹</Button> : null}
+        aria-label={t("ui.chooseFolderTitle", { label })} onClick={() => void pick(true)}>{t("ui.chooseFolder")}</Button> : null}
     </div>
     {error ? <span role="alert" className="text-xs text-destructive">{error}</span> : null}
   </div>;

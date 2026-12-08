@@ -46,6 +46,14 @@ export function scanDirectory(path: string, maxDepth: number): Promise<ScanCandi
   );
 }
 
+export function scanIgnoredExecutables(): Promise<string[]> {
+  return ready.then(() => invoke<string[]>('scan_ignored_executables'));
+}
+
+export function scanSetExecutableIgnored(path: string, ignored: boolean): Promise<void> {
+  return ready.then(() => invoke<void>('scan_set_executable_ignored', { path, ignored }));
+}
+
 /** Format a byte count for the candidate list. */
 export function formatSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '—';

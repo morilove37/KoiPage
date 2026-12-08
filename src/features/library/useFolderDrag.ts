@@ -30,6 +30,10 @@ export function useFolderDrag({folders,available,busy,scopeKey,commit,onError}: 
     return()=>{window.removeEventListener('blur',cancel);releasePointer();};
   },[]);
   useEffect(()=>{releasePointer();setDragged(null);setHint(null);suppressClick.current=false;},[scopeKey]);
+  // Runs on every render on purpose: the pointer capture node can be detached by
+  // a folder re-render, and a dependency list would only check it after the
+  // specific values in the list changed. The guards inside make it a no-op.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(()=>{
     if(pointer.current&&!pointer.current.capture.isConnected){releasePointer();setDragged(null);setHint(null);suppressClick.current=false;}
   });

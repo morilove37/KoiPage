@@ -54,6 +54,8 @@ pub struct Game {
     pub bangumi_id: Option<String>,
     /// 2DFan subject id this game is bound to, for the guide panel.
     pub twodfan_id: Option<String>,
+    /// Hand-placed position in the library grid; 0 means "never dragged".
+    pub sort_order: i64,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -238,6 +240,23 @@ impl GamePatch {
 pub struct Setting {
     pub key: String,
     pub value: Option<String>,
+}
+
+/// One page of `games_list_page`.
+///
+/// `next_cursor` is opaque to the front end on purpose: the ordering key is a
+/// four-part tuple (manual-sort flag, `sort_order`, case-folded title, id), so
+/// the string is encoded/decoded only here. `None` means the caller has the
+/// last page.
+///
+/// `total` is the size of the whole filtered set (cursor excluded), so the
+/// library can show "已显示 200 / 3412" without a second round trip.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GamePage {
+    pub rows: Vec<Game>,
+    pub next_cursor: Option<String>,
+    pub total: i64,
 }
 
 #[cfg(test)]

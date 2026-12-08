@@ -68,7 +68,9 @@ pub fn is_main_window_visible(_app: &AppHandle) -> Option<bool> {
 pub fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
-        let _ = window.unminimize();
+        if window.is_minimized().unwrap_or(false) {
+            let _ = window.unminimize();
+        }
         #[cfg(windows)]
         force_native_show(&window);
         let _ = window.set_focus();
@@ -79,7 +81,7 @@ pub fn show_main_window(app: &AppHandle) {
 #[cfg(windows)]
 fn force_native_show(window: &tauri::WebviewWindow) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
+        IsIconic, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
     };
 
     let Some(hwnd) = top_level_window(window) else {
@@ -87,8 +89,7 @@ fn force_native_show(window: &tauri::WebviewWindow) {
     };
     // SAFETY: `hwnd` is this process' own top-level window.
     unsafe {
-        ShowWindow(hwnd, SW_SHOW);
-        ShowWindow(hwnd, SW_RESTORE);
+        ShowWindow(hwnd, if IsIconic(hwnd) != 0 { SW_RESTORE } else { SW_SHOW });
         SetForegroundWindow(hwnd);
     }
 }
@@ -103,7 +104,7 @@ pub fn app_show_window(app: AppHandle) -> CmdResult<()> {
     Ok(())
 }
 
-/// Minimize the manager after a game launch without stealing focus back later.
+/// Minimize the manager after a game launch.
 pub fn minimize_main_window(app: &AppHandle) -> CmdResult<()> {
     let window = app
         .get_webview_window("main")

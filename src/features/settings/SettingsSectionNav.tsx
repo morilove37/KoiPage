@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { cn } from '@/lib/utils';
+import { SectionNav } from '@/components/ui/section-nav';
 
 const SECTIONS = [
   { id: 'settings-scan', label: '扫描目录' },
   { id: 'settings-appearance', label: '外观' },
+  { id: 'settings-language', label: '语言' },
   { id: 'settings-window', label: '窗口' },
   { id: 'settings-localization', label: '资料汉化' },
   { id: 'settings-metadata', label: '资料匹配' },
@@ -14,6 +15,8 @@ const SECTIONS = [
   { id: 'settings-data', label: '数据管理' },
   { id: 'settings-paths', label: '游戏路径' },
   { id: 'settings-logs', label: '日志' },
+  { id: 'settings-maintenance', label: '维护' },
+  { id: 'settings-hotkey', label: '快捷键' },
   { id: 'settings-announcements', label: '公告' },
   { id: 'settings-account', label: '账号注销' },
   { id: 'settings-about', label: '关于' },
@@ -103,23 +106,6 @@ export function SettingsSectionNav() {
   }
 
   return (
-    <nav ref={navRef} aria-label="设置分区导航"
-      className="flex w-full flex-col gap-0.5"
-    >
-      {SECTIONS.map(item => (
-        <a key={item.id} href={`#${item.id}`}
-          aria-current={activeId === item.id ? 'location' : undefined}
-          onClick={event => { event.preventDefault(); goTo(item.id); }}
-          className={cn(
-            'relative flex h-9 min-w-0 items-center rounded-lg px-3 text-sm font-medium transition-colors',
-            'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
-            activeId === item.id
-              ? 'bg-primary text-primary-foreground'
-              : 'text-muted-foreground hover:bg-accent hover:text-foreground',
-          )}>
-          {item.label}
-        </a>
-      ))}
-    </nav>
+    <SectionNav navRef={navRef} label="设置分区导航" items={SECTIONS} activeId={activeId} onSelect={goTo} />
   );
 }

@@ -2,11 +2,40 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { GeometryIcon } from "@/components/ui/geometry-icon";
-import { mediaError, mediaUrl, openMediaSource } from "./api";
+import { cn } from "@/lib/utils";
+import {
+  mediaError,
+  mediaLyrics,
+  mediaProgressClear,
+  mediaProgressGet,
+  mediaProgressSave,
+  mediaUrl,
+  openMediaSource,
+} from "./api";
 import { canRetryLocalDecode, nextTrackIndex, playbackTime } from "./model";
+import { activeLine, parseLrc, type LyricLine } from "./lyrics";
 import { useSoundtrack } from "./soundtrack-store";
 
 const progressStyles = "h-5 min-w-12 flex-1 cursor-pointer appearance-none rounded-full bg-transparent bg-center bg-no-repeat outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default [&::-webkit-slider-thumb]:size-3 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-primary [&::-moz-range-thumb]:size-3 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-0 [&::-moz-range-thumb]:bg-primary";
+
+/** Below this a saved mark just means "opened it once", so we start over. */
+const RESUME_MIN_SECONDS = 5;
+/** A mark this close to the end would immediately fire `onEnded` again. */
+const RESUME_TAIL_SECONDS = 10;
+/** Writes are throttled: `timeupdate` fires ~4×/s and each write is an IPC. */
+const SAVE_INTERVAL_MS = 5000;
+
+/** Reads the saved mark, treating "barely started" as "not started". */
+async function savedPosition(mediaId: number): Promise<number> {
+  try {
+    const saved = await mediaProgressGet(mediaId);
+    if (!saved || saved.positionSeconds < RESUME_MIN_SECONDS) return 0;
+    return saved.positionSeconds;
+  } catch {
+    // A resume point is a convenience; losing it must never block playback.
+    return 0;
+  }
+}
 
 export default function SoundtrackPlayer() {
   const soundtrack = useSoundtrack();
@@ -23,7 +52,12 @@ export default function SoundtrackPlayer() {
   const [error, setError] = useState("");
   const [compatibleRequest, setCompatibleRequest] = useState<number | null>(null);
   const [preparing, setPreparing] = useState(false);
-  const compatible = compatibleRequest === request;
+  /** Position restored from the database, applied once metadata is known. */
+  const resumeAt = useRef(0);
+  const lastSave = useRef(0);
+  const [lyrics, setLyrics] = useState<LyricLine[]>([]);
+  const [showLyrics, setShowLyrics] = useState(false);
+  const compatible = track?.value.startsWith("cue://") || compatibleRequest === request;
 
   useEffect(() => {
     const audio = audioRef.current;
@@ -32,12 +66,17 @@ export default function SoundtrackPlayer() {
     setPosition(0);
     setDuration(0);
     setError("");
+    resumeAt.current = 0;
+    lastSave.current = 0;
     loadingRef.current = true;
     setPreparing(compatible);
     audio.volume = volumeRef.current;
     void mediaUrl(track, compatible).then(async (url) => {
       if (!active) return;
       audio.src = url;
+      // Ask for the saved mark before playing: seeking after `play()` starts
+      // would be audible, and on a 40-minute OST track that matters.
+      resumeAt.current = await savedPosition(track.id);
       if (useSoundtrack.getState().pauseVersion === playPauseVersion) {
         await audio.play();
       }
@@ -64,6 +103,54 @@ export default function SoundtrackPlayer() {
   }, [track, request, playPauseVersion, compatible]);
 
   useEffect(() => { audioRef.current?.pause(); }, [pauseVersion]);
+
+  /**
+   * Lyrics are fetched lazily, on first expand.
+   *
+   * Every track would otherwise cost an IPC + a file read just to discover
+   * that most OST folders have no `.lrc` beside them at all.
+   */
+  useEffect(() => {
+    if (!showLyrics || !track || track.source !== "file") {
+      setLyrics([]);
+      return;
+    }
+    let active = true;
+    void mediaLyrics(track).then((text) => {
+      if (active) setLyrics(text ? parseLrc(text) : []);
+    }).catch(() => {
+      if (active) setLyrics([]);
+    });
+    return () => { active = false; };
+  }, [showLyrics, track]);
+
+  /**
+   * Persist the playback mark.
+   *
+   * A timer beats hooking `timeupdate`: that event fires ~4×/s, and every
+   * write is an IPC round-trip into SQLite. Pausing also writes immediately,
+   * so closing the player mid-track still lands on the exact second.
+   */
+  useEffect(() => {
+    if (!track) return;
+    const mediaId = track.id;
+    const save = (force: boolean) => {
+      const audio = audioRef.current;
+      if (!audio || !audio.getAttribute("src") || audio.error) return;
+      const at = audio.currentTime;
+      if (!Number.isFinite(at) || at < RESUME_MIN_SECONDS) return;
+      const now = Date.now();
+      if (!force && now - lastSave.current < SAVE_INTERVAL_MS) return;
+      lastSave.current = now;
+      const total = Number.isFinite(audio.duration) ? audio.duration : null;
+      void mediaProgressSave(mediaId, at, total).catch(() => undefined);
+    };
+    const timer = window.setInterval(() => save(false), SAVE_INTERVAL_MS);
+    return () => {
+      window.clearInterval(timer);
+      save(true);
+    };
+  }, [track]);
 
   useEffect(() => {
     if (lastToggle.current === toggleVersion) return;
@@ -95,6 +182,8 @@ export default function SoundtrackPlayer() {
   const percentage = duration ? Math.min(100, (position / duration) * 100) : 0;
   const playLabel = soundtrack.playing ? "暂停" : "播放";
   const canStep = (direction: -1 | 1) => nextTrackIndex(soundtrack.index, soundtrack.tracks.length, direction, soundtrack.loop) !== null;
+  const currentLine = activeLine(lyrics, position);
+  const lyricsAvailable = track.source === "file";
 
   return (
     <section aria-label="原声带播放器" className="shrink-0 space-y-1.5 border-t border-border bg-card px-3 pb-2 pt-2 sm:px-5">
@@ -105,8 +194,24 @@ export default function SoundtrackPlayer() {
         onPlay={() => { setError(""); soundtrack.setPlaying(true); soundtrack.stopVideo(); }}
         onPause={() => soundtrack.setPlaying(false)}
         onTimeUpdate={(event) => setPosition(event.currentTarget.currentTime)}
+        onLoadedMetadata={(event) => {
+          const audio = event.currentTarget;
+          const target = resumeAt.current;
+          resumeAt.current = 0;
+          if (target <= 0) return;
+          // Drop the mark if it would land in the last few seconds: resuming
+          // there just replays the outro and immediately advances the track.
+          const end = Number.isFinite(audio.duration) ? audio.duration : 0;
+          if (end > 0 && target >= end - RESUME_TAIL_SECONDS) return;
+          audio.currentTime = target;
+          setPosition(target);
+        }}
         onDurationChange={(event) => setDuration(Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : 0)}
-        onEnded={() => { soundtrack.setPlaying(false); soundtrack.step(1); }}
+        onEnded={() => {
+          soundtrack.setPlaying(false);
+          if (track) void mediaProgressClear(track.id).catch(() => undefined);
+          soundtrack.step(1);
+        }}
         onError={(event) => {
           const audio = event.currentTarget;
           if (!audio.getAttribute("src")) return;
@@ -133,6 +238,17 @@ export default function SoundtrackPlayer() {
           <Button size="sm" variant={soundtrack.loop ? "secondary" : "ghost"} aria-pressed={soundtrack.loop} onClick={soundtrack.toggleLoop}>
             <GeometryIcon name="repeat" className="size-4" />循环
           </Button>
+          {lyricsAvailable ? (
+            <Button
+              size="sm"
+              variant={showLyrics ? "secondary" : "ghost"}
+              aria-pressed={showLyrics}
+              aria-expanded={showLyrics}
+              onClick={() => setShowLyrics((current) => !current)}
+            >
+              歌词
+            </Button>
+          ) : null}
         </div>
         <div className="ml-auto flex items-center gap-1">
           <Button size="icon" variant="ghost" aria-label={volume ? "静音" : "取消静音"} onClick={() => setAudioVolume(volume ? 0 : previousVolume.current)}>
@@ -167,6 +283,39 @@ export default function SoundtrackPlayer() {
         />
         <span>{playbackTime(duration)}</span>
       </div>
+      {showLyrics && lyricsAvailable ? (
+        lyrics.length > 0 ? (
+          // `max-h` + scroll keeps the bar from pushing the page around when
+          // a full sheet is loaded; `scroll-mt` leaves room for the highlight.
+          <ol className="max-h-32 overflow-y-auto rounded border border-border/60 bg-background/40 px-2 py-1 text-xs leading-5">
+            {lyrics.map((line, index) => (
+              <li
+                key={line.at + "-" + index}
+                className={cn(
+                  "truncate transition-colors",
+                  index === currentLine ? "font-medium text-primary" : "text-muted-foreground",
+                )}
+              >
+                <button
+                  type="button"
+                  className="w-full truncate text-left hover:underline"
+                  title="跳到这一句"
+                  onClick={() => {
+                    const audio = audioRef.current;
+                    if (!audio) return;
+                    audio.currentTime = line.at;
+                    setPosition(line.at);
+                  }}
+                >
+                  {line.text || "♪"}
+                </button>
+              </li>
+            ))}
+          </ol>
+        ) : (
+          <p className="text-xs text-muted-foreground">这首歌还没有歌词。把同名的 .lrc 文件放在音频旁边就会显示。</p>
+        )
+      ) : null}
       {preparing ? <p role="status" className="text-xs text-muted-foreground">正在转换为播放器兼容格式…</p> : null}
       {error ? <p role="status" className="text-xs text-destructive">{error}
         {" "}{!compatible ? <button className="mr-2 text-primary underline" type="button" onClick={() => setCompatibleRequest(request)}>兼容播放</button> : null}

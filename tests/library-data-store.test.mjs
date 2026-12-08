@@ -54,6 +54,10 @@ const STATS = { total: 1, favorite: 0, playTimeSeconds: 60, byStatus: {} };
 /**
  * A controllable database stub: every read is queued so a test can hold it open
  * and assert what the UI would be showing at that moment.
+ *
+ * `gamesStats` resolves immediately on purpose. It is the one read that has to
+ * answer before the row read can be sized (see `refreshLibraryData`), so holding
+ * it would just stall every test behind a query nobody is asserting on.
  */
 function stubDb(overrides = {}) {
   const calls = { gamesList: 0, tagsList: 0, gamesTagsGet: 0, gamesStats: 0, settingsGet: 0 };
@@ -66,7 +70,7 @@ function stubDb(overrides = {}) {
     gamesList: async () => { calls.gamesList += 1; await hold(); return [GAME]; },
     tagsList: async () => { calls.tagsList += 1; await hold(); return [TAG]; },
     gamesTagsGet: async () => { calls.gamesTagsGet += 1; await hold(); return [[1, 7]]; },
-    gamesStats: async () => { calls.gamesStats += 1; await hold(); return STATS; },
+    gamesStats: async () => { calls.gamesStats += 1; return STATS; },
     settingsGet: async () => { calls.settingsGet += 1; return null; },
     ...overrides,
   };
@@ -86,6 +90,9 @@ test('concurrent first loads share a single round of reads', async () => {
   reset();
   const first = ensureLibraryData();
   const second = ensureLibraryData();
+  // `games_stats` answers before the row read is issued (that is what decides
+  // whether to page), so the row read starts one microtask later.
+  await flush();
   assert.equal(db.calls.gamesList, 1, 'the second caller joins the in-flight request');
   assert.equal(useLibraryDataStore.getState().loading, true, 'a blank cache shows the loading state');
   db.release();
@@ -104,6 +111,7 @@ test('a second navigation does not re-read rows that are already cached', async 
   const db = stubDb();
   reset();
   const first = ensureLibraryData();
+  await flush();
   db.release();
   await first;
   await ensureLibraryData();
@@ -114,6 +122,7 @@ test('a refresh keeps the rows on screen and never flips the loading flag', asyn
   const db = stubDb();
   reset();
   const first = ensureLibraryData();
+  await flush();
   db.release();
   await first;
 
@@ -123,6 +132,7 @@ test('a refresh keeps the rows on screen and never flips the loading flag', asyn
   assert.equal(during.loading, false, 'a background refresh must not blank the page');
   assert.equal(during.refreshing, true);
 
+  await flush();
   db.release();
   await refresh;
   assert.equal(useLibraryDataStore.getState().refreshing, false);
@@ -133,6 +143,7 @@ test('a failed refresh keeps the cached rows and records the error', async () =>
   const db = stubDb();
   reset();
   const first = ensureLibraryData();
+  await flush();
   db.release();
   await first;
 
@@ -151,6 +162,7 @@ test('a write elsewhere invalidates the cache through the shared signal', async 
   const db = stubDb();
   reset();
   const first = ensureLibraryData();
+  await flush();
   db.release();
   await first;
   assert.equal(db.calls.gamesList, 1);
@@ -167,6 +179,7 @@ test('a write that lands during a read forces one more round instead of stale ro
   const db = stubDb();
   reset();
   const first = ensureLibraryData();
+  await flush();
   // The read is still open when a write completes: the rows it is about to
   // return may predate that write, so they must not be the final answer.
   notifyLibraryDataChanged();

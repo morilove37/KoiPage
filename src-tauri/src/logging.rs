@@ -45,14 +45,12 @@ impl LogStore {
         file.write_all(line.as_bytes())?;
         file.flush()
     }
-    fn export(&self, target: &Path) -> io::Result<()> {
-        let resolved = target.canonicalize().unwrap_or_else(|_| target.into());
-        if (0..self.max_files).any(|index| {
-            let path = self.path(index);
-            target == path || resolved == path.canonicalize().unwrap_or(path)
-        }) { return Err(io::Error::other("不能覆盖正在记录的日志文件")); }
-        let mut output = format!("KoiPage diagnostics\nVersion: {}\nSystem: {} {}\nExported (UTC): {}\nLog timestamps: UTC / RFC3339\n\n",
-            env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH, crate::commands::util::now_iso8601());
+    /// Every rotated file, oldest first, as plain text.
+    ///
+    /// The diagnostics bundle embeds this body under its own header, so the
+    /// version/system preamble stays out of here and only `export` adds it.
+    fn render(&self) -> io::Result<String> {
+        let mut output = String::new();
         for index in (0..self.max_files).rev() {
             let path = self.path(index);
             if !path.exists() { continue; }
@@ -65,8 +63,25 @@ impl LogStore {
             }
             output.push('\n');
         }
+        Ok(output)
+    }
+    fn export(&self, target: &Path) -> io::Result<()> {
+        let resolved = target.canonicalize().unwrap_or_else(|_| target.into());
+        if (0..self.max_files).any(|index| {
+            let path = self.path(index);
+            target == path || resolved == path.canonicalize().unwrap_or(path)
+        }) { return Err(io::Error::other("不能覆盖正在记录的日志文件")); }
+        let mut output = format!("KoiPage diagnostics\nVersion: {}\nSystem: {} {}\nExported (UTC): {}\nLog timestamps: UTC / RFC3339\n\n",
+            env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH, crate::commands::util::now_iso8601());
+        output.push_str(&self.render()?);
         std::fs::write(target, output)
     }
+}
+
+/// The whole log history as text, for the diagnostics bundle.
+pub fn export_text() -> crate::commands::error::CmdResult<String> {
+    store()?.lock().unwrap_or_else(|poison| poison.into_inner()).render()
+        .map_err(|error| crate::commands::error::CmdError(format!("日志读取失败：{error}")))
 }
 /// The redaction rules, compiled once.
 ///

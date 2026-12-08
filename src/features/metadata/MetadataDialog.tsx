@@ -17,19 +17,17 @@
  *
  * Nothing is written before the user confirms, and only the ticked fields are
  * sent — upstream data is frequently attached to the wrong work.
+ *
+ * 界面被拆成四段，本文件只负责状态与编排：
+ * `dialog/MetadataSearchForm`（查什么）、`dialog/MetadataCandidateList`（选了谁）、
+ * `dialog/MetadataPreview`（写入什么）、`dialog/MetadataApplyBar`（发生了什么）。
+ * 这样改「勾选规则」时不必再穿过搜索与候选两屏代码。
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { openUrl } from "@tauri-apps/plugin-opener";
 
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { CoverImage } from "@/components/ui/cover-image";
-import { EmptyState } from "@/components/ui/card";
 import { Dialog } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import { Select } from "@/components/ui/select";
-import { Skeleton } from "@/components/ui/skeleton";
 import {
   gameUpdate,
   gameGet,
@@ -50,24 +48,16 @@ import type {
   MetadataSearchResult,
   MetadataTagMode,
 } from "@/lib/db";
-import { cn } from "@/lib/utils";
 import { useLocalizedTags } from "@/lib/localization";
 
 import {
   ALL_PROVIDERS,
-  FIELD_LABELS,
-  FIELD_NOTES,
   FIELD_ORDER,
-  PROVIDER_LABELS,
   TITLE_LANGUAGE_KEY,
   defaultChecked,
   errorMessage,
-  fieldPreview,
-  formatScore,
-  formatSourceRating,
   hasFieldData,
   normalizeTitlePreference,
-  providerLabel,
   titleFor,
   type MetadataTitlePreference,
 } from "./fields";
@@ -75,12 +65,14 @@ import { ManualEntryForm } from "./ManualEntryForm";
 import { currentMetadataValues, protectExistingFields } from './protection';
 import { defaultDescriptionChoice, descriptionChoices, selectDescription } from './description-choice';
 import { ImportWaitDialog } from "./ImportWaitDialog";
-import { SourceSearchPanel } from './SourceSearchPanel';
-import { TwoDfanVerification } from './TwoDfanVerification';
 import { createSourceSearchSession } from './source-search-session';
 import type { SourceSearchSnapshot } from './source-search-session';
 import { createGameFromMetadata } from "./create-game";
 import { DEFAULT_SOURCE_KEY, ENABLED_SOURCES_KEY, normalizeDefaultSource, normalizeEnabledSources } from "./preferences";
+import { MetadataApplyBar, type ApplyOutcome } from './dialog/MetadataApplyBar';
+import { MetadataCandidateList } from './dialog/MetadataCandidateList';
+import { MetadataPreview } from './dialog/MetadataPreview';
+import { MetadataSearchForm } from './dialog/MetadataSearchForm';
 
 export interface MetadataDialogProps {
   open: boolean;
@@ -100,22 +92,6 @@ export interface MetadataDialogProps {
   onClose: () => void;
   /** Fired after any successful write, so the host can reload its copy. */
   onApplied?: () => void;
-}
-
-const TAG_MODE_OPTIONS: ReadonlyArray<{ value: MetadataTagMode; label: string }> = [
-  { value: "merge", label: "合并到现有标签（推荐）" },
-  { value: "replace", label: "替换现有标签" },
-];
-
-/** Result panel shown once a write has happened. */
-interface ApplyOutcome {
-  /** Fields the command actually wrote (may be 0 even when fields were ticked). */
-  fieldsApplied: number;
-  /** Fields the user had ticked, for the "upstream had no values" message. */
-  fieldsRequested: number;
-  tagsAdded: number;
-  coverPath: string | null;
-  coverError: string | null;
 }
 
 export default function MetadataDialog({
@@ -142,7 +118,6 @@ export default function MetadataDialog({
   const [result, setResult] = useState<MetadataSearchResult | null>(null);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [sourceSnapshot, setSourceSnapshot] = useState<SourceSearchSnapshot>({ query: '', sources: [], searching: false, result: null });
-  const twodfanSearch = sourceSnapshot.sources.find(source => source.provider === '2dfan');
 
   // --- detail step ---------------------------------------------------------
   const [selected, setSelected] = useState<MetadataCandidate | null>(null);
@@ -442,7 +417,7 @@ export default function MetadataDialog({
   }, [detail, detailForWrite, selectedFields, wantsCover, tagMode, gameId, installPath, onApplied, importDraft, onCreated]);
 
   /** Fallback when the cover cannot be cached: keep the remote URL instead. */
-  const useRemoteCover = useCallback(async () => {
+  const applyRemoteCover = useCallback(async () => {
     const remoteUrl = detail?.coverUrl;
     if (!remoteUrl || gameId === undefined) return;
     setApplyError(null);
@@ -578,438 +553,72 @@ export default function MetadataDialog({
               标签使用离线词典显示中文；简介和保存的资料保留原文。
             </p>
           ) : null}
-          {/* Search ------------------------------------------------------- */}
-          <form
-            className="flex flex-col gap-2"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void runSearch();
-            }}
-          >
-            <div className="flex items-end gap-2">
-              <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-                <span className="text-xs font-medium text-muted-foreground">作品名</span>
-                <Input
-                  value={query}
-                  onChange={(event) => setQuery(event.target.value)}
-                  placeholder="例如：CLANNAD / 命运石之门"
-                  disabled={searching || applying}
-                  autoFocus
-                />
-              </div>
-              <Button type="submit" loading={searching} disabled={searching || applying || !preferencesReady}>
-                搜索
-              </Button>
-            </div>
 
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-              <span className="text-xs font-medium text-muted-foreground">数据源</span>
-              {orderedProviders.map((provider) => (
-                <label
-                  key={provider}
-                  className="flex cursor-pointer items-center gap-1.5 text-xs"
-                >
-                  <input
-                    type="checkbox"
-                    className="size-3.5 shrink-0 accent-primary"
-                    checked={sources.includes(provider)}
-                    disabled={searching || applying}
-                    onChange={(event) => toggleSource(provider, event.target.checked)}
-                  />
-                  {PROVIDER_LABELS[provider]}{provider === defaultSource ? '（默认）' : ''}
-                </label>
-              ))}
-              <span className="text-xs text-muted-foreground">
-                搜索范围可在设置 → 资料匹配中调整。
-              </span>
-            </div>
-          </form>
+          <MetadataSearchForm
+            query={query}
+            onQueryChange={setQuery}
+            onSubmit={() => { void runSearch(); }}
+            searching={searching}
+            applying={applying}
+            manualSaving={manualSaving}
+            preferencesReady={preferencesReady}
+            orderedProviders={orderedProviders}
+            sources={sources}
+            enabledSources={enabledSources}
+            defaultSource={defaultSource}
+            onToggleSource={toggleSource}
+            sourceSnapshot={sourceSnapshot}
+            onRetrySource={(provider) => { void sourceSearch.retry(provider); }}
+          />
 
-          <SourceSearchPanel sources={sourceSnapshot.sources} query={sourceSnapshot.query} disabled={applying || manualSaving}
-            onRetry={provider => { if (enabledSources.includes(provider)) void sourceSearch.retry(provider); }} />
-          {twodfanSearch && enabledSources.includes('2dfan') ? (
-            <div hidden={!twodfanSearch.message?.includes('2DFan 登录 / 验证')}>
-              <TwoDfanVerification disabled={applying || manualSaving || twodfanSearch.phase === 'searching'}
-                onRetry={async () => { if (enabledSources.includes('2dfan')) await sourceSearch.retry('2dfan'); }} />
-            </div>
-          ) : null}
+          <MetadataApplyBar
+            searchError={searchError}
+            errors={errors}
+            applyError={applyError}
+            outcome={outcome}
+            detailCoverUrl={detail?.coverUrl ?? null}
+            onUseRemoteCover={() => { void applyRemoteCover(); }}
+          />
 
-          {/* Whole-command failure (empty query, bad source list, …) ------- */}
-          {searchError ? (
-            <div className="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-              搜索失败：{searchError}
-            </div>
-          ) : null}
+          <MetadataCandidateList
+            searching={searching}
+            searched={searched}
+            candidates={candidates}
+            errorCount={errors.length}
+            searchError={searchError}
+            selected={selected}
+            applying={applying}
+            onChoose={(candidate) => { void choose(candidate); }}
+            onManualMode={() => setMode("manual")}
+          />
 
-          {/* Per-provider failures — never hide these ---------------------- */}
-          {errors.length > 0 ? (
-            <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs">
-              <p className="font-medium">
-                有 {errors.length} 个数据源请求失败，候选列表可能不完整：
-              </p>
-              <ul className="mt-1 space-y-0.5">
-                {errors.map((item) => (
-                  <li key={`${item.provider}-${item.message}`} className="break-words">
-                    <span className="font-medium">{providerLabel(item.provider)}</span>
-                    <span className="text-muted-foreground">：{item.message}</span>
-                  </li>
-                ))}
-              </ul>
-              <p className="mt-1 text-muted-foreground">
-                可以继续选择已有候选；遇到限流、访问验证或服务异常时，请使用其他数据源或稍后重试。
-              </p>
-            </div>
-          ) : null}
-
-          {applyError ? (
-            <div className="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-              应用失败：{applyError}
-            </div>
-          ) : null}
-
-          {/* Outcome ------------------------------------------------------ */}
-          {outcome ? (
-            <div className="rounded-md border border-border bg-accent px-3 py-2 text-xs">
-              <p className="font-medium">
-                已写入 {outcome.fieldsApplied} 个字段
-                {outcome.tagsAdded > 0 ? `，新增 ${outcome.tagsAdded} 个标签关联` : ""}。
-              </p>
-              {outcome.fieldsApplied === 0 && outcome.fieldsRequested > 0 ? (
-                <p className="mt-1 text-amber-600 dark:text-amber-500">
-                  所选字段在这个数据源里都没有值，实际上没有写入任何内容。
-                </p>
-              ) : null}
-              {outcome.coverPath ? (
-                <p className="mt-1 break-all text-muted-foreground">
-                  封面已缓存：{outcome.coverPath}
-                </p>
-              ) : null}
-              {outcome.coverError ? (
-                <p className="mt-1 break-words text-destructive">
-                  封面未缓存：{outcome.coverError}
-                  {detail?.coverUrl ? (
-                    <button
-                      type="button"
-                      className="ml-1 underline underline-offset-2"
-                      onClick={() => void useRemoteCover()}
-                    >
-                      改用远程封面地址
-                    </button>
-                  ) : null}
-                </p>
-              ) : null}
-            </div>
-          ) : null}
-
-          {/* Candidates ---------------------------------------------------- */}
-          {searching && candidates.length === 0 ? (
-            <div className="flex flex-col gap-2" aria-busy>
-              {[0, 1, 2].map((index) => (
-                <div
-                  key={index}
-                  className="flex items-center gap-3 rounded-md border border-border px-3 py-2"
-                >
-                  <Skeleton variant="shimmer" className="h-16 w-12 shrink-0 rounded" />
-                  <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-                    <Skeleton className="h-3.5 w-2/5" />
-                    <Skeleton className="h-3 w-1/4" />
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : null}
-
-          {!searching && searched && candidates.length === 0 && !searchError ? (
-            <EmptyState
-              title={errors.length > 0 ? "暂时未能取得搜索结果" : "没有找到匹配的作品"}
-              description={
-                errors.length > 0
-                  ? "至少一个数据源查询失败（见上方错误），候选可能因此为空。可以稍后重试，或直接手动填写。"
-                  : "所选数据源都没有返回候选。可以换个关键词，或直接手动填写这些字段。"
-              }
-              action={
-                <Button variant="outline" onClick={() => setMode("manual")}>
-                  手动填写字段
-                </Button>
-              }
-            />
-          ) : null}
-
-          {candidates.length > 0 ? (
-            <div className="flex flex-col gap-1.5">
-              <p className="text-xs text-muted-foreground">
-                {searching ? `已找到 ${candidates.length} 个候选，其余数据源仍在搜索，可以先选择：` : `共 ${candidates.length} 个候选，点击一个查看详情：`}
-              </p>
-              <div className="flex max-h-64 flex-col gap-1.5 overflow-y-auto pr-1">
-                {candidates.map((candidate) => {
-                  const active =
-                    selected?.provider === candidate.provider &&
-                    selected.externalId === candidate.externalId;
-                  return (
-                    <button
-                      key={`${candidate.provider}-${candidate.externalId}`}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => void choose(candidate)}
-                      disabled={applying}
-                      className={cn(
-                        "flex w-full items-center gap-3 rounded-md border px-3 py-2 text-left tap",
-                        "hover:border-primary/50 hover:bg-accent",
-                        active ? "border-primary bg-accent" : "border-border",
-                      )}
-                    >
-                      <div className="h-16 w-12 shrink-0 overflow-hidden rounded bg-muted">
-                        <CoverImage
-                          path={candidate.coverUrl}
-                          alt={candidate.title}
-                          className="h-full w-full object-cover"
-                        />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <Badge variant="secondary">{candidate.sourceLabel}</Badge>
-                          {candidate.rating !== null ? (
-                            <Badge variant="outline">{formatScore(candidate.rating)}</Badge>
-                          ) : null}
-                          {candidate.releaseDate ? (
-                            <span className="text-xs text-muted-foreground">
-                              {candidate.releaseDate}
-                            </span>
-                          ) : null}
-                        </div>
-                        <p className="mt-1 truncate text-sm font-medium">{candidate.title}</p>
-                        {candidate.aliases && candidate.aliases.length > 0 ? <p className="truncate text-xs text-muted-foreground" title={candidate.aliases.join(' / ')}>别名：{candidate.aliases.join(' / ')}</p> : null}
-                        {candidate.originalTitle &&
-                        candidate.originalTitle !== candidate.title ? (
-                          <p className="truncate text-xs text-muted-foreground">
-                            {candidate.originalTitle}
-                          </p>
-                        ) : null}
-                        <p className="truncate text-[11px] text-muted-foreground">
-                          {candidate.provider}:{candidate.externalId}
-                        </p>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ) : null}
-
-          {/* Detail + field selection -------------------------------------- */}
-          {detailLoading ? (
-            <div className="flex gap-4 rounded-md border border-border p-3" aria-busy>
-              <Skeleton variant="shimmer" className="h-40 w-28 shrink-0 rounded" />
-              <div className="flex min-w-0 flex-1 flex-col gap-2">
-                <Skeleton className="h-4 w-1/2" />
-                <Skeleton className="h-3 w-1/3" />
-                <Skeleton className="h-3 w-2/3" />
-                <Skeleton className="h-20 w-full" />
-              </div>
-            </div>
-          ) : null}
-
-          {detailError ? (
-            <div role="alert" className="flex flex-col items-start gap-2 rounded-xl border border-destructive/50 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-              <p>读取详情失败：{detailError}</p>
-              {selected?.provider === '2dfan' ? <TwoDfanVerification disabled={busy}
-                onRetry={async () => { if (selected) await choose(selected); }} /> : null}
-              {selected?.provider === '2dfan' && /^\d+$/.test(selected.externalId) ? (
-                <Button size="sm" variant="outline" onClick={() => void openUrl(`https://2dfan.com/subjects/${selected.externalId}`)
-                  .catch(cause => setDetailError(`打开浏览器失败：${errorMessage(cause)}`))}>在浏览器查看原条目 ↗</Button>
-              ) : null}
-            </div>
-          ) : null}
-
-          {!detailLoading && detail ? (
-            <div className="flex flex-col gap-4">
-              <div className="flex gap-4 rounded-md border border-border p-3">
-                <div className="h-40 w-28 shrink-0 overflow-hidden rounded bg-muted">
-                  <CoverImage
-                    path={detail.coverUrl}
-                    alt={titleFor(detail, titlePreference) || detail.title}
-                    className="h-full w-full object-cover"
-                  />
-                </div>
-                <div className="min-w-0 flex-1 space-y-1.5 text-xs">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Badge variant="secondary">{providerLabel(detail.provider)}</Badge>
-                    {detail.externalId ? (
-                      <span className="text-muted-foreground">{detail.externalId}</span>
-                    ) : null}
-                    {detailForWrite?.descriptionLang ? (
-                      <span className="text-muted-foreground">
-                        简介语言：{detailForWrite.descriptionLang}
-                      </span>
-                    ) : null}
-                    {detailForWrite?.descriptionSource ? <span className="text-muted-foreground">简介来源：{providerLabel(detailForWrite.descriptionSource)}</span> : null}
-                  </div>
-
-                  <p className="text-sm font-semibold">匹配作品：{titleFor(detail, titlePreference) || "（无标题）"}</p>
-                  {detail.titleOriginal ? (
-                    <p className="text-muted-foreground">原名：{detail.titleOriginal}</p>
-                  ) : null}
-                  <p className="text-muted-foreground">
-                    开发商：{detail.developer ?? "—"} · 发售日：{detail.releaseDate ?? "—"}
-                  </p>
-
-                  {/* Multi-source ratings, as returned ---------------------- */}
-                  {detail.ratings.length > 0 ? (
-                    <p className="text-muted-foreground">
-                      多源评分：
-                      {detail.ratings.map(formatSourceRating).join(" · ")}
-                      {detail.rating !== null ? `　→ 写入 ${formatScore(detail.rating)}` : ""}
-                    </p>
-                  ) : (
-                    <p className="text-muted-foreground">
-                      评分：{detail.rating === null ? "—" : formatScore(detail.rating)}
-                    </p>
-                  )}
-
-                  {detail.tags.length > 0 ? (
-                    <div className="flex flex-wrap gap-1 pt-0.5">
-                      {detail.tags.map((tag) => (
-                        <Badge key={tag} variant="outline">
-                          <span title={tag}>{t(tag)}</span>
-                        </Badge>
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="text-muted-foreground">标签：—</p>
-                  )}
-                </div>
-              </div>
-
-              {/* Attribution is a licence requirement, not decoration. */}
-              <p className="rounded-md border border-border px-3 py-1.5 text-[11px] text-muted-foreground">
-                数据来源署名：
-                <span className="font-medium text-foreground">
-                  {detailForWrite?.attribution ?? providerLabel(detail.provider)}
-                </span>
-                （依据数据源条款要求标注）
-              </p>
-
-              {/* Field selection ----------------------------------------- */}
-              {descriptionOptions.length > 1 ? <section className="space-y-2 rounded-md border border-border bg-muted/30 p-3" aria-label="简介来源选择">
-                <div className="flex flex-wrap items-center gap-3">
-                  <span className="text-xs font-medium">简介来源</span>
-                  <Select value={descriptionChoiceValue} onValueChange={setDescriptionChoice} disabled={applying}
-                    className="min-w-52 max-w-full" size="sm" aria-label="选择简介来源"
-                    options={descriptionOptions.map((option, index) => ({ value: String(index), label: `${providerLabel(option.source)}${option.language ? ` · ${option.language}` : ''}` }))} />
-                </div>
-                <p className="text-xs text-muted-foreground">已取得 {descriptionOptions.length} 份简介，优先选中文；中文版本中优先使用默认源（{providerLabel(defaultSource)}）。没有中文时再使用默认源或其他可用版本。可自由切换，只有勾选「简介」才会写入所选内容。</p>
-              </section> : null}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-medium">选择要写入的字段</span>
-                <span className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
-                    onClick={() => selectAllFields(true)}
-                  >
-                    全选有数据的字段
-                  </button>
-                  <button
-                    type="button"
-                    className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
-                    onClick={() => selectAllFields(false)}
-                  >
-                    全不选
-                  </button>
-                </span>
-              </div>
-
-              <div className="flex flex-col gap-1.5">
-                {existingValues ? <p className="rounded-md bg-muted p-2 text-xs text-muted-foreground">默认只补充空字段，保留已有资料和封面。勾选已有值的字段即表示允许覆盖；「全选」也会允许覆盖全部可用字段。</p> : null}
-                {FIELD_ORDER.map((field) => {
-                  const data = hasFieldData(detailForWrite ?? detail, field);
-                  const isChecked = checked?.[field] ?? false;
-                  const note = FIELD_NOTES[field];
-                  return (
-                    <label
-                      key={field}
-                      className={cn(
-                        "flex items-start gap-2 rounded-md border border-border px-2.5 py-2 text-xs",
-                        data ? "cursor-pointer hover:bg-accent/50" : "opacity-60",
-                      )}
-                    >
-                      <input
-                        type="checkbox"
-                        className="mt-0.5 size-3.5 shrink-0 accent-primary"
-                        checked={isChecked}
-                        disabled={!data || applying}
-                        onChange={(event) => toggleField(field, event.target.checked)}
-                      />
-                      <span className="min-w-0 flex-1">
-                        <span className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-medium">{FIELD_LABELS[field]}</span>
-                          {field === 'description' && data && detailForWrite?.descriptionSource ? <Badge variant="outline">{providerLabel(detailForWrite.descriptionSource)}</Badge> : null}
-                          {existingValues?.[field] !== null && existingValues?.[field] !== undefined && String(existingValues[field]).trim() !== '' ? <Badge variant="outline">{isChecked ? '将覆盖已有值' : '保留已有值'}</Badge> : null}
-                          {data ? null : <Badge variant="status">上游无数据</Badge>}
-                        </span>
-                        {existingValues?.[field] !== null && existingValues?.[field] !== undefined && String(existingValues[field]).trim() !== '' ? <span className="mt-1 block max-h-16 overflow-y-auto whitespace-pre-wrap break-words text-muted-foreground">当前：{String(existingValues[field])}</span> : null}
-                        <span className="mt-0.5 block max-h-24 overflow-y-auto whitespace-pre-wrap break-words text-muted-foreground">
-                          {data ? fieldPreview(displayDetail ?? detail, field) : "该数据源没有返回这个字段"}
-                        </span>
-                        {note && data ? (
-                          <span className="mt-0.5 block text-[11px] text-muted-foreground">
-                            {note}
-                          </span>
-                        ) : null}
-                      </span>
-                    </label>
-                  );
-                })}
-
-                {/* Cover is not a `metadata_apply` field: it is cached first. */}
-                <label
-                  className={cn(
-                    "flex items-start gap-2 rounded-md border border-border px-2.5 py-2 text-xs",
-                    detail.coverUrl ? "cursor-pointer hover:bg-accent/50" : "opacity-60",
-                  )}
-                >
-                  <input
-                    type="checkbox"
-                    className="mt-0.5 size-3.5 shrink-0 accent-primary"
-                    checked={coverChecked}
-                    disabled={!detail.coverUrl || applying}
-                    onChange={(event) => setCoverChecked(event.target.checked)}
-                  />
-                  <span className="min-w-0 flex-1">
-                    <span className="flex flex-wrap items-center gap-1.5">
-                      <span className="font-medium">封面（保存到管理器）</span>
-                      {existingCover ? <Badge variant="outline">{coverChecked ? '将替换已有封面' : '保留已有封面'}</Badge> : null}
-                      {detail.coverUrl ? null : <Badge variant="status">上游无数据</Badge>}
-                    </span>
-                    <span className="mt-0.5 block break-all text-muted-foreground">
-                      {detail.coverUrl ?? "该数据源没有返回封面"}
-                    </span>
-                    <span className="mt-0.5 block text-[11px] text-muted-foreground">
-                      删除游戏本体后仍会保留，支持离线查看。
-                    </span>
-                  </span>
-                </label>
-              </div>
-
-              {checked?.tags && detail.tags.length > 0 ? (
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-xs font-medium">标签写入方式</span>
-                  <Select<MetadataTagMode>
-                    value={tagMode}
-                    onValueChange={setTagMode}
-                    options={TAG_MODE_OPTIONS}
-                    disabled={applying}
-                    className="w-64"
-                    aria-label="标签写入方式"
-                  />
-                </div>
-              ) : null}
-
-              <p className="text-[11px] text-muted-foreground">
-                只写入勾选的字段：不会清空未勾选的列，也不会碰状态、路径、备注等其它字段。
-              </p>
-            </div>
-          ) : null}
+          <MetadataPreview
+            detailLoading={detailLoading}
+            detailError={detailError}
+            selected={selected}
+            detail={detail}
+            detailForWrite={detailForWrite}
+            displayDetail={displayDetail}
+            titlePreference={titlePreference}
+            descriptionOptions={descriptionOptions}
+            descriptionChoiceValue={descriptionChoiceValue}
+            onDescriptionChoice={setDescriptionChoice}
+            defaultSource={defaultSource}
+            applying={applying}
+            busy={busy}
+            checked={checked}
+            existingValues={existingValues}
+            existingCover={existingCover}
+            coverChecked={coverChecked}
+            onCoverChecked={setCoverChecked}
+            onToggleField={toggleField}
+            onSelectAllFields={selectAllFields}
+            tagMode={tagMode}
+            onTagMode={setTagMode}
+            translateTag={t}
+            onRetryDetail={() => { if (selected) void choose(selected); }}
+            onDetailError={setDetailError}
+          />
         </div>
       )}
     </Dialog>

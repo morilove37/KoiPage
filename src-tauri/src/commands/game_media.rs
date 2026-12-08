@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::{SqliteConnection, SqlitePool};
 use std::{
     cmp::Ordering,
+    collections::HashSet,
     fs,
     path::{Path, PathBuf},
 };
@@ -19,6 +20,10 @@ use tauri_plugin_opener::OpenerExt;
 
 #[path = "game_media_compat.rs"]
 mod compatibility;
+#[path = "game_media_cue.rs"]
+mod cue;
+#[path = "game_media_lyrics.rs"]
+mod lyrics;
 
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -47,7 +52,7 @@ impl Kind {
             ],
             Self::Ost => &[
                 "mp3", "flac", "wav", "m4a", "aac", "ogg", "oga", "opus", "wma", "ape", "aif",
-                "aiff", "aifc", "alac", "mka", "mp2", "ac3", "eac3", "wv", "tta", "amr",
+                "aiff", "aifc", "alac", "mka", "mp2", "ac3", "eac3", "wv", "tta", "amr", "cue",
             ],
         }
     }
@@ -81,7 +86,7 @@ pub async fn game_media_pick(
             if matches!(kind, Kind::Pv) {
                 "视频"
             } else {
-                "音频"
+                "音频和 CUE 曲目表"
             },
             kind.extensions(),
         );
@@ -166,6 +171,16 @@ async fn list(db: &SqlitePool, game_id: i64) -> CmdResult<Vec<Media>> {
             a.album
                 .cmp(&b.album)
                 .then_with(|| a.disc.unwrap_or(1).cmp(&b.disc.unwrap_or(1)))
+                .then_with(|| {
+                    let a = cue::Reference::parse(&a.value);
+                    let b = cue::Reference::parse(&b.value);
+                    match (a, b) {
+                        (Some(a), Some(b)) => natural_order(a.path, b.path),
+                        (Some(_), None) => Ordering::Greater,
+                        (None, Some(_)) => Ordering::Less,
+                        (None, None) => Ordering::Equal,
+                    }
+                })
                 .then_with(|| {
                     a.track
                         .unwrap_or(i64::MAX)
@@ -322,8 +337,11 @@ fn discovery_kind(relative: &Path) -> Option<Kind> {
     if excluded_media_name(&file) || directories.iter().any(|name| excluded_media_name(name)) {
         return None;
     }
-    (directories.is_empty() || music_name(&file) || directories.iter().any(|name| music_name(name)))
-        .then_some(Kind::Ost)
+    (extension == "cue"
+        || directories.is_empty()
+        || music_name(&file)
+        || directories.iter().any(|name| music_name(name)))
+    .then_some(Kind::Ost)
 }
 
 #[derive(Default)]
@@ -490,6 +508,75 @@ fn new_local_media(
     }
 }
 
+fn collect_ost(
+    files: Vec<PathBuf>,
+    install: Option<&Path>,
+    album: Option<String>,
+    default_album: Option<String>,
+    explicit: bool,
+    scan: &mut DirectoryScan,
+) -> CmdResult<Vec<NewMedia>> {
+    let mut items = Vec::new();
+    let mut represented = HashSet::new();
+    let mut first_cue_error = None;
+    for file in files.iter().filter(|file| cue::is_cue(file)) {
+        let sheet = match cue::read(file) {
+            Ok(sheet) => sheet,
+            Err(cause) if explicit => return Err(cause),
+            Err(cause) => {
+                scan.skipped = true;
+                first_cue_error.get_or_insert(cause);
+                continue;
+            }
+        };
+        if items.len() + sheet.tracks.len() > MAX_FILES {
+            scan.limited = true;
+            continue;
+        }
+        let path = stored_path(file, install);
+        let album = album
+            .clone()
+            .or(sheet.title)
+            .unwrap_or_else(|| filename(file));
+        for track in sheet.tracks {
+            represented.insert(track.audio);
+            items.push(NewMedia {
+                source: "file",
+                title: track
+                    .title
+                    .unwrap_or_else(|| format!("音轨 {:02}", track.number)),
+                album: Some(album.clone()),
+                value: cue::Reference::value(&path, track.number),
+                web_url: None,
+                disc: None,
+                track: Some(track.number),
+            });
+        }
+    }
+    for file in files
+        .iter()
+        .filter(|file| !cue::is_cue(file) && !represented.contains(*file))
+    {
+        if items.len() == MAX_FILES {
+            scan.limited = true;
+            break;
+        }
+        items.push(new_local_media(
+            file,
+            install,
+            Kind::Ost,
+            album.clone(),
+            default_album.clone(),
+        ));
+    }
+    if items.is_empty()
+        && let Some(cause) = first_cue_error
+    {
+        return Err(cause);
+    }
+    Ok(items)
+}
+
 fn import_files(
     paths: Vec<String>,
     directory: Option<String>,
@@ -523,7 +610,7 @@ fn import_files(
     }
 
     let install = install.canonicalize().ok();
-    let mut items = Vec::new();
+    let mut checked = Vec::new();
     for path in files {
         let file = checked_file(&path, kind)?;
         if directory_root
@@ -532,14 +619,29 @@ fn import_files(
         {
             continue;
         }
-        items.push(new_local_media(
-            &file,
-            install.as_deref(),
-            kind,
-            album.clone(),
-            directory_album.clone(),
-        ));
+        checked.push(file);
     }
+    let items = match kind {
+        Kind::Pv => checked
+            .iter()
+            .map(|file| new_local_media(file, install.as_deref(), kind, album.clone(), None))
+            .collect(),
+        Kind::Ost => {
+            let mut scan = DirectoryScan::default();
+            let items = collect_ost(
+                checked,
+                install.as_deref(),
+                album,
+                directory_album,
+                directory_root.is_none(),
+                &mut scan,
+            )?;
+            if scan.limited {
+                return Err(error("曲目数量超过 1000 首，请分批导入。"));
+            }
+            items
+        }
+    };
     if items.is_empty() {
         return Err(error("所选目录中没有可导入的原声带文件。"));
     }
@@ -602,7 +704,7 @@ pub async fn game_media_scan_local(app: AppHandle, game_id: i64) -> CmdResult<Lo
         let mut scan = collect_directory(&root, None, &mut files)?;
         files.sort_by(|a, b| natural_order(&a.to_string_lossy(), &b.to_string_lossy()));
         let mut pv = Vec::new();
-        let mut ost = Vec::new();
+        let mut audio = Vec::new();
         for path in files {
             let Some(kind) = path.strip_prefix(&root).ok().and_then(discovery_kind) else {
                 continue;
@@ -616,15 +718,18 @@ pub async fn game_media_scan_local(app: AppHandle, game_id: i64) -> CmdResult<Lo
             }
             match kind {
                 Kind::Pv => pv.push(new_local_media(&file, Some(&root), kind, None, None)),
-                Kind::Ost => ost.push(new_local_media(
-                    &file,
-                    Some(&root),
-                    kind,
-                    None,
-                    Some("游戏目录".into()),
-                )),
+                Kind::Ost => audio.push(file),
             }
         }
+        let ost = collect_ost(
+            audio,
+            Some(&root),
+            None,
+            Some("游戏目录".into()),
+            false,
+            &mut scan,
+        )
+        .unwrap_or_default();
         Ok((pv, ost, scan))
     })
     .await
@@ -669,8 +774,23 @@ pub async fn game_media_relink(
         return Err(error("只有本地文件可以重新定位。"));
     }
     let install = install_path(&db, game_id).await?.canonicalize().ok();
-    let file = checked_file(Path::new(&path), Kind::from_db(&item.kind))?;
-    let value = stored_path(&file, install.as_deref());
+    let kind = Kind::from_db(&item.kind);
+    let cue_track = cue::Reference::parse(&item.value).map(|reference| reference.track);
+    let value = tauri::async_runtime::spawn_blocking(move || {
+        let file = checked_file(Path::new(&path), kind)?;
+        let value = stored_path(&file, install.as_deref());
+        match cue_track {
+            Some(number) if cue::is_cue(&file) => {
+                cue::read(&file)?.track(number)?;
+                Ok(cue::Reference::value(&value, number))
+            }
+            Some(_) => Err(error("请选择包含这首音轨的 CUE 文件。")),
+            None if cue::is_cue(&file) => Err(error("请在「添加曲目」中导入 CUE 文件。")),
+            None => Ok(value),
+        }
+    })
+    .await
+    .map_err(|_| error("无法读取替换文件。"))??;
     let result = sqlx::query(
         "UPDATE OR IGNORE game_media SET value = ? WHERE id = ? AND game_id = ? AND source = 'file'",
     )
@@ -681,15 +801,23 @@ pub async fn game_media_relink(
     Ok(())
 }
 
-async fn find_file(db: &SqlitePool, game_id: i64, media_id: i64) -> CmdResult<(PathBuf, Kind)> {
+async fn find_file(
+    db: &SqlitePool,
+    game_id: i64,
+    media_id: i64,
+) -> CmdResult<(PathBuf, Kind, Option<u32>)> {
     let item = get(db, game_id, media_id).await?;
     if item.source != "file" {
         return Err(error("这条影音记录没有本地文件。"));
     }
     let install = install_path(db, game_id).await?;
     let kind = Kind::from_db(&item.kind);
-    let file = checked_file(&local_path(&item.value, &install)?, kind)?;
-    if !Path::new(&item.value).is_absolute() {
+    let reference = cue::Reference::parse(&item.value);
+    let path = reference
+        .as_ref()
+        .map_or(item.value.as_str(), |reference| reference.path);
+    let file = checked_file(&local_path(path, &install)?, kind)?;
+    if !Path::new(path).is_absolute() {
         let root = install
             .canonicalize()
             .map_err(|_| error("安装目录不可用，请重新定位影音文件。"))?;
@@ -697,8 +825,26 @@ async fn find_file(db: &SqlitePool, game_id: i64, media_id: i64) -> CmdResult<(P
             return Err(error("影音文件已移出游戏安装目录，请重新定位。"));
         }
     }
+    let track = reference.map(|reference| reference.track);
+    if track.is_some() != cue::is_cue(&file) {
+        return Err(error("请重新导入 CUE 文件以读取其中的音轨。"));
+    }
+    Ok((file, kind, track))
+}
+
+fn playback_source(file: PathBuf, number: Option<u32>) -> CmdResult<(PathBuf, Option<cue::Clip>)> {
+    match number {
+        Some(number) => {
+            let track = cue::read(&file)?.track(number)?;
+            Ok((desktop_path(track.audio), Some(track.clip)))
+        }
+        None => Ok((desktop_path(file), None)),
+    }
+}
+
+fn desktop_path(file: PathBuf) -> PathBuf {
     // Tauri's Windows URL parser expects drive paths without the extended-length prefix.
-    let file = if cfg!(windows) {
+    if cfg!(windows) {
         use std::path::Prefix;
         match file.components().next() {
             Some(std::path::Component::Prefix(prefix)) => match prefix.kind() {
@@ -716,8 +862,7 @@ async fn find_file(db: &SqlitePool, game_id: i64, media_id: i64) -> CmdResult<(P
         }
     } else {
         file
-    };
-    Ok((file, kind))
+    }
 }
 
 #[tauri::command]
@@ -728,16 +873,19 @@ pub async fn game_media_resolve(
     compatible: Option<bool>,
 ) -> CmdResult<String> {
     let db = pool(&app).await?;
-    let (mut file, kind) = find_file(&db, game_id, media_id).await?;
+    let (file, kind, track) = find_file(&db, game_id, media_id).await?;
     let request = compatibility::new_request(kind);
-    if compatible.unwrap_or(false) {
+    let file = if compatible.unwrap_or(false) || track.is_some() {
         let cache = app.path().app_cache_dir()?.join("media-compat");
-        file = tauri::async_runtime::spawn_blocking(move || {
-            compatibility::compatible_copy(&file, kind, &cache, request)
+        tauri::async_runtime::spawn_blocking(move || {
+            let (file, clip) = playback_source(file, track)?;
+            compatibility::compatible_copy(&file, kind, &cache, request, clip)
         })
         .await
-        .map_err(|_| error("兼容播放转换失败。"))??;
-    }
+        .map_err(|_| error("兼容播放转换失败。"))??
+    } else {
+        desktop_path(file)
+    };
     app.asset_protocol_scope()
         .allow_file(&file)
         .map_err(|_| error("无法授权读取这个影音文件。"))?;
@@ -747,10 +895,34 @@ pub async fn game_media_resolve(
 #[tauri::command]
 pub async fn game_media_open(app: AppHandle, game_id: i64, media_id: i64) -> CmdResult<()> {
     let db = pool(&app).await?;
-    let (file, _) = find_file(&db, game_id, media_id).await?;
+    let (file, _, track) = find_file(&db, game_id, media_id).await?;
+    let (file, _) = tauri::async_runtime::spawn_blocking(move || playback_source(file, track))
+        .await
+        .map_err(|_| error("无法读取影音文件。"))??;
     app.opener()
         .open_path(file.to_string_lossy().into_owned(), None::<&str>)
         .map_err(|_| error("系统播放器无法打开这个文件。"))
+}
+
+/// Raw text of the `.lrc` beside a local track, or `None` when there is none.
+///
+/// The frontend parses it: LRC timing is a display concern, and keeping the
+/// parser in TypeScript means it can be unit-tested without an audio device.
+#[tauri::command]
+pub async fn game_media_lyrics(
+    app: AppHandle,
+    game_id: i64,
+    media_id: i64,
+) -> CmdResult<Option<String>> {
+    let db = pool(&app).await?;
+    let (file, kind, track) = find_file(&db, game_id, media_id).await?;
+    if !matches!(kind, Kind::Ost) {
+        return Ok(None);
+    }
+    let text = tauri::async_runtime::spawn_blocking(move || lyrics::load(&file, track))
+        .await
+        .map_err(|_| error("读取歌词失败。"))??;
+    Ok(text)
 }
 
 pub(super) fn public_https(input: &str) -> CmdResult<Url> {
@@ -871,6 +1043,79 @@ pub async fn game_media_add_candidate(
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn cue_folder_import_uses_sheet_titles_without_adding_the_audio_image_twice() {
+        let root = std::env::temp_dir().join(format!(
+            "koipage-cue-import-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let cue = root.join("Album.cue");
+        let audio = root.join("Album.flac");
+        fs::write(&audio, []).unwrap();
+        fs::write(&cue, concat!(
+            "\u{feff}TITLE \"原声带\"\nFILE \"Album.flac\" WAVE\n",
+            "  TRACK 01 AUDIO\n    TITLE \"开场\"\n    INDEX 01 00:00:00\n",
+            "  TRACK 02 AUDIO\n    TITLE \"回忆\"\n    INDEX 00 00:12:00\n    INDEX 01 00:12:25\n",
+        )).unwrap();
+        let result = import_files(
+            vec![],
+            Some(root.to_string_lossy().into_owned()),
+            &root,
+            Kind::Ost,
+            None,
+        );
+        let first = playback_source(cue.canonicalize().unwrap(), Some(1));
+        let second = playback_source(cue.canonicalize().unwrap(), Some(2));
+        fs::remove_file(cue).unwrap();
+        fs::remove_file(audio).unwrap();
+        fs::remove_dir(root).unwrap();
+
+        let rows = result.unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].album.as_deref(), Some("原声带"));
+        assert_eq!(rows[0].title, "开场");
+        assert_eq!(rows[1].title, "回忆");
+        assert_eq!(rows[1].track, Some(2));
+        assert_ne!(rows[0].value, rows[1].value);
+        assert_eq!(
+            first.unwrap().1,
+            Some(cue::Clip {
+                start: 0,
+                end: Some(925)
+            })
+        );
+        assert_eq!(
+            second.unwrap().1,
+            Some(cue::Clip {
+                start: 925,
+                end: None
+            })
+        );
+
+        let db = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql("CREATE TABLE games (id INTEGER PRIMARY KEY); INSERT INTO games VALUES (1);")
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::raw_sql(include_str!("../../migrations/0008_game_media.sql"))
+            .execute(&db)
+            .await
+            .unwrap();
+        assert_eq!(insert(&db, 1, Kind::Ost, rows).await.unwrap(), 2);
+        let titles: Vec<_> = list(&db, 1)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| row.title)
+            .collect();
+        assert_eq!(titles, ["开场", "回忆"]);
+    }
+
     #[test]
     fn manual_pv_links_distinguish_video_files_from_watch_pages() {
         let video =
@@ -903,6 +1148,11 @@ mod tests {
             discovery_kind(Path::new("bgm01.ogg")).map(Kind::as_str),
             Some("ost")
         );
+        assert_eq!(
+            discovery_kind(Path::new("Extras/Album.CUE")).map(Kind::as_str),
+            Some("ost")
+        );
+        assert!(discovery_kind(Path::new("data/voice/Album.cue")).is_none());
         assert!(discovery_kind(Path::new("data/voice/bgm01.ogg")).is_none());
         assert!(discovery_kind(Path::new("data/Music/SFX/theme.wav")).is_none());
         assert!(discovery_kind(Path::new("data/Music/voice001.wav")).is_none());

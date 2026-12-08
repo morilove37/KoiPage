@@ -31,6 +31,15 @@ export function elapsedSeconds(game:CurrentGame,view:Pick<ViewSnapshot,'serverNo
   const elapsed=view.serverNow-game.startedAt+Math.max(0,at-view.receivedAt)/1000;
   return Number.isFinite(elapsed)?Math.max(0,Math.floor(elapsed)):0;
 }
+export function offlineStatusLabel(lastSeenAt:Friend['lastSeenAt'],view:Pick<ViewSnapshot,'serverNow'|'receivedAt'>,at=Date.now()):string{
+  if(typeof lastSeenAt!=='number'||lastSeenAt<=0||lastSeenAt>view.serverNow)return '离线';
+  const elapsed=view.serverNow-lastSeenAt+Math.max(0,at-view.receivedAt)/1000;
+  if(!Number.isFinite(elapsed))return '离线';
+  if(elapsed<60)return '离线 · 刚刚在线';
+  if(elapsed<3600)return `离线 · ${Math.floor(elapsed/60)} 分钟前在线`;
+  if(elapsed<86400)return `离线 · ${Math.floor(elapsed/3600)} 小时前在线`;
+  return `离线 · ${Math.floor(elapsed/86400)} 天前在线`;
+}
 export function sortFriends(friends:readonly Friend[]):Friend[]{
   const rank=(f:Friend)=>f.online?(f.game?2:1):0;
   return [...friends].sort((a,b)=>rank(b)-rank(a)||a.nickname.localeCompare(b.nickname,'zh-CN')||a.id.localeCompare(b.id));

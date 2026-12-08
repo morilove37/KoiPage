@@ -12,6 +12,7 @@ import type { KeyboardEvent, ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 import { GLASS_CLASS } from "@/lib/theme";
+import { useTranslate } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 /**
@@ -130,6 +131,8 @@ export function MultiSelect({
 }: MultiSelectProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  // 触发器摘要和面板空态是组件自身的文案，所以在这里取 t()；行标签仍由调用方传入。
+  const t = useTranslate();
   const [activeIndex, setActiveIndex] = useState(0);
   const [flipUp, setFlipUp] = useState(false);
   const [maxHeight, setMaxHeight] = useState<number | undefined>(undefined);
@@ -158,7 +161,9 @@ export function MultiSelect({
   const labelId = `${id}-label`;
   const optionId = (index: number) => `${listId}-option-${index}`;
 
-  const selected = new Set(values);
+  // Memoised, not rebuilt per render: `openMenu` below depends on it, and a fresh
+  // Set every render would make that useCallback change on every render too.
+  const selected = useMemo(() => new Set(values), [values]);
   /**
    * Rows the panel actually renders.
    *
@@ -193,9 +198,9 @@ export function MultiSelect({
       const label = only ? labelText(only.label) : "";
       // A value with no matching option (a developer that vanished from the
       // library) still counts, so the trigger never claims "no selection".
-      return label || `已选 1 项`;
+      return label || t("ui.selectedOne");
     }
-    return `已选 ${values.length} 项`;
+    return t("ui.selectedCount", { count: values.length });
   })();
 
   const measureSpace = useCallback(() => {
@@ -482,8 +487,8 @@ export function MultiSelect({
                         setActiveIndex(firstOptionIndex);
                       }}
                       onKeyDown={onSearchKeyDown}
-                      placeholder={`搜索${label}`}
-                      aria-label={`搜索${label}`}
+                      placeholder={t("ui.searchLabel", { label })}
+                      aria-label={t("ui.searchLabel", { label })}
                       aria-controls={listId}
                       aria-activedescendant={optionId(activeIndex)}
                       className="mb-1 h-8 w-full rounded-md border border-border bg-background px-2 text-sm text-foreground outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 [.glass_&]:bg-[hsl(var(--glass-soft))]"
@@ -504,7 +509,7 @@ export function MultiSelect({
                     )}
                     {visibleOptions.length === 0 ? (
                       <p className="px-2.5 py-1.5 text-xs text-muted-foreground">
-                        {query.trim() ? "没有匹配的选项" : "暂无可选项"}
+                        {query.trim() ? t("ui.noMatch") : t("ui.noOptions")}
                       </p>
                     ) : null}
                   </div>

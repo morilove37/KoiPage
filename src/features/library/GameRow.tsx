@@ -12,6 +12,7 @@ import { GAME_STATUS_LABELS, formatPlayTime, isFavorite } from "@/types/game";
 import type { Game, Tag } from "@/types/game";
 import { isContextMenuKey } from './context-menu';
 import { isHighlightedChip, orderTagChips } from './tag-chips';
+import { Highlighted } from '@/features/search/Highlighted';
 
 export interface GameRowProps {
   game: Game;
@@ -30,6 +31,8 @@ export interface GameRowProps {
   onTagClick?: (tagId: number) => void;
   /** Tags a search matched: theme-coloured and moved ahead of the other chips. */
   highlightTagIds?: readonly number[];
+  /** 当前搜索词。非空时标题里命中的字符会被标出来。 */
+  searchNeedle?: string;
 }
 
 /** Formats an ISO8601 timestamp for the "last played" column. */
@@ -58,6 +61,7 @@ export function GameRow({
   onOpenContextMenu,
   onTagClick,
   highlightTagIds,
+  searchNeedle = "",
 }: GameRowProps) {
   const favorite = isFavorite(game);
   const { archived } = useGameInstallation(game.id);
@@ -122,7 +126,7 @@ export function GameRow({
           className="line-clamp-1 font-medium hover:text-primary hover:underline"
           title={game.title}
         >
-          {game.title}
+          <Highlighted text={game.title} needle={searchNeedle} />
         </Link>
         {archived ? <Badge variant="secondary" className="mt-1">已卸载 / 已归档</Badge> : null}
         {tags.length > 0 ? (

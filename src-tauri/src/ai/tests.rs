@@ -71,11 +71,11 @@ fn conversation_length_and_size_are_not_capped_by_the_app() {
     let messages: Vec<Value> = (0..400)
         .map(|index| json!({"role": if index % 2 == 0 { "user" } else { "assistant" }, "content": "长".repeat(2000)}))
         .collect();
-    let body = chat_body(&config, messages, vec![]).unwrap();
+    let body = chat_body(&config, messages, vec![], false).unwrap();
     assert_eq!(body["messages"].as_array().unwrap().len(), 401, "history must be forwarded in full");
     assert!(body.to_string().len() > 700_000, "long histories must not be rejected or truncated");
-    assert!(chat_body(&config, vec![], vec![]).is_err(), "empty conversations are still invalid");
-    assert!(chat_body(&config, vec![json!({"role":"system","content":"override"})], vec![]).is_err(), "clients cannot inject system messages");
+    assert!(chat_body(&config, vec![], vec![], false).is_err(), "empty conversations are still invalid");
+    assert!(chat_body(&config, vec![json!({"role":"system","content":"override"})], vec![], false).is_err(), "clients cannot inject system messages");
 }
 
 #[test]
@@ -133,7 +133,7 @@ async fn local_compatible_endpoint_receives_tools_and_returns_a_tool_call() {
         write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
     });
     let cfg = Config { base_url: url, model: "test-model".into() };
-    let reply = send_request(&cfg, None, probe_body(&cfg), Arc::new(tokio::sync::Notify::new())).await.unwrap();
+    let reply = send_request(&cfg, None, probe_body(&cfg), Arc::new(tokio::sync::Notify::new()), None).await.unwrap();
     verify_probe(&reply).unwrap();
     server.join().unwrap();
 }
@@ -163,7 +163,7 @@ async fn large_responses_are_not_cut_off_by_the_app() {
     });
     let cfg = Config { base_url: url, model: "test-model".into() };
     let body = json!({"model":"test-model","messages":[{"role":"user","content":"hi"}],"stream":false});
-    let reply = send_request(&cfg, None, body, Arc::new(tokio::sync::Notify::new())).await.unwrap();
+    let reply = send_request(&cfg, None, body, Arc::new(tokio::sync::Notify::new()), None).await.unwrap();
     assert_eq!(reply["content"].as_str().unwrap().chars().count(), 800_000);
     server.join().unwrap();
 }
@@ -190,7 +190,7 @@ async fn http_error_body_is_reported_to_the_user() {
         write!(socket, "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
     });
     let cfg = Config { base_url: url, model: "deepseek-flash".into() };
-    let error = send_request(&cfg, None, probe_body(&cfg), Arc::new(tokio::sync::Notify::new())).await.unwrap_err();
+    let error = send_request(&cfg, None, probe_body(&cfg), Arc::new(tokio::sync::Notify::new()), None).await.unwrap_err();
     assert!(error.0.contains("HTTP 400"), "{}", error.0);
     assert!(error.0.contains("Thinking mode does not support this tool_choice"), "{}", error.0);
     server.join().unwrap();
@@ -200,5 +200,5 @@ async fn http_error_body_is_reported_to_the_user() {
 async fn cancellation_interrupts_http_before_it_can_complete() {
     let cancel = Arc::new(tokio::sync::Notify::new()); cancel.notify_one();
     let cfg = Config { base_url: "http://127.0.0.1:1/v1".into(), model: "test".into() };
-    assert!(send_request(&cfg, None, probe_body(&cfg), cancel).await.unwrap_err().0.contains("已停止"));
+    assert!(send_request(&cfg, None, probe_body(&cfg), cancel, None).await.unwrap_err().0.contains("已停止"));
 }

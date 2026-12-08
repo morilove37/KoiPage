@@ -15,7 +15,7 @@ export interface FriendsConfig {serverUrl:string;publicKey:string;enabled:boolea
 export interface FriendsStatus {config:FriendsConfig;account:Account|null;connected:boolean;lastError:string|null;generation:number;librarySyncedAt?:number|null;libraryError?:string|null;historySyncedAt?:string|null;historyError?:string|null;libraryPending?:boolean;historyPending?:boolean;deletionPending?:boolean}
 export interface HideableGame{id:number;title:string;originalTitle:string|null}
 export interface CurrentGame {title:string;vndbId:string|null;bangumiId:string|null;startedAt:number}
-export interface Friend extends Account {online:boolean;game:CurrentGame|null}
+export interface Friend extends Account {online:boolean;game:CurrentGame|null;lastSeenAt?:number}
 export interface FriendRequest {id:string;user:Account}
 export interface FullSnapshot {unchanged:false;revision:string;serverNow:number;me:Account;friends:Friend[];incoming:FriendRequest[];outgoing:FriendRequest[];blocked:Account[]}
 export type Snapshot=FullSnapshot|{unchanged:true;revision:string;serverNow:number};

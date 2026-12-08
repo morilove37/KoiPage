@@ -37,4 +37,20 @@ export default defineConfig(() => ({
       ignored: ["**/src-tauri/**"],
     },
   },
+
+  build: {
+    // hls.js is 600 kB and only loads when a Steam trailer is opened, so the
+    // default 500 kB warning would fire on a chunk nobody loads on startup.
+    chunkSizeWarningLimit: 700,
+    rollupOptions: {
+      output: {
+        // Splitting the framework out keeps the app chunk small enough that a
+        // code change does not invalidate the cached React bytes, which matters
+        // because the WebView reloads the whole bundle on every dev rebuild.
+        manualChunks: {
+          react: ["react", "react-dom", "react-router-dom"],
+        },
+      },
+    },
+  },
 }));

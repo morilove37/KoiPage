@@ -71,6 +71,8 @@ pub async fn fetch_description(primary: &MetadataDetail, provider: Provider, nex
             Provider::TwoDfan => super::twodfan::search(query, 10).await?,
             Provider::Vndb => super::vndb::search(query, 10).await?,
             Provider::Nextmoe => super::nextmoe::search(query, 10, nextmoe_key).await?,
+            Provider::Dlsite => super::dlsite::search(query, 10).await?,
+            Provider::Getchu => super::getchu::search(query, 10).await?,
         };
         let Some(candidate) = description_candidate(primary, &candidates, provider) else { return Ok(None); };
         candidate.external_id.clone()
@@ -80,6 +82,8 @@ pub async fn fetch_description(primary: &MetadataDetail, provider: Provider, nex
         Provider::TwoDfan => super::twodfan::detail(&id).await?,
         Provider::Vndb => super::vndb::detail(&id).await?,
         Provider::Nextmoe => super::nextmoe::detail(&id, nextmoe_key).await?,
+        Provider::Dlsite => super::dlsite::detail(&id).await?,
+        Provider::Getchu => super::getchu::detail(&id).await?,
     };
     Ok(same_description_work(primary, &secondary).then_some(secondary))
 }

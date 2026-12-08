@@ -62,7 +62,19 @@ export default function ImportExeDialog({
   const [notice, setNotice] = useState<string | null>(null);
   /** 1 once a row was written, which also locks the import button. */
   const [importedCount, setImportedCount] = useState(0);
-  const autofetch = useAutofetch();
+  // Destructured rather than kept as one object: `reset` and `run` are stable
+  // callbacks, so effects and `useCallback` below can list them directly instead
+  // of the whole result object, whose identity changes on every progress tick.
+  const {
+    enabled: autofetchEnabled,
+    setEnabled: setAutofetchEnabled,
+    running: autofetchRunning,
+    progress: autofetchProgress,
+    summary: autofetchSummary,
+    error: autofetchError,
+    run: runAutofetch,
+    reset: resetAutofetch,
+  } = useAutofetch();
 
   // Guards the async inspect/import against a dialog closed mid-flight.
   const aliveRef = useRef(true);
@@ -85,10 +97,10 @@ export default function ImportExeDialog({
     setError(null);
     setNotice(null);
     setImportedCount(0);
-    autofetch.reset();
-  }, [isOpen, autofetch.reset]);
+    resetAutofetch();
+  }, [isOpen, resetAutofetch]);
 
-  const busy = inspecting || importing || autofetch.running;
+  const busy = inspecting || importing || autofetchRunning;
 
   // Esc closes, but never while a Tauri call is in flight.
   useEffect(() => {
@@ -159,7 +171,7 @@ export default function ImportExeDialog({
     setImporting(true);
     setError(null);
     setNotice(null);
-    autofetch.reset();
+    resetAutofetch();
     try {
       const game = await gameCreate(
         candidateToInput(candidate, { title: finalTitle, exePath }),
@@ -169,11 +181,11 @@ export default function ImportExeDialog({
       setNotice(`已导入「${game.title}」。`);
       onImported?.([game]);
 
-      if (autofetch.enabled) {
+      if (autofetchEnabled) {
         // Stay open: the batch takes a while and the summary has to be
         // readable. `importing` stays true meanwhile, which also blocks the
         // import button so the row cannot be created twice.
-        const fetched = await autofetch.run([game.id]);
+        const fetched = await runAutofetch([game.id]);
         if (!aliveRef.current) return;
         // Title, cover and tags may have changed — refetch the library.
         if (fetched !== null) onImported?.([game]);
@@ -192,9 +204,9 @@ export default function ImportExeDialog({
     exePath,
     onImported,
     onClose,
-    autofetch.enabled,
-    autofetch.run,
-    autofetch.reset,
+    autofetchEnabled,
+    runAutofetch,
+    resetAutofetch,
   ]);
 
   if (!isOpen) return null;
@@ -261,10 +273,10 @@ export default function ImportExeDialog({
         ) : null}
 
         <AutofetchPanel
-          running={autofetch.running}
-          progress={autofetch.progress}
-          summary={autofetch.summary}
-          error={autofetch.error}
+          running={autofetchRunning}
+          progress={autofetchProgress}
+          summary={autofetchSummary}
+          error={autofetchError}
           importedCount={importedCount}
         />
 
@@ -340,8 +352,8 @@ export default function ImportExeDialog({
         {/* footer */}
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t border-border px-4 py-3">
           <AutofetchToggle
-            checked={autofetch.enabled}
-            onChange={autofetch.setEnabled}
+            checked={autofetchEnabled}
+            onChange={setAutofetchEnabled}
             disabled={busy || importedCount > 0}
             count={importedCount > 0 ? 0 : 1}
           />

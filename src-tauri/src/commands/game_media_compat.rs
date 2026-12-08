@@ -1,6 +1,6 @@
 //! Compatibility copies for local files that the WebView cannot decode directly.
 
-use super::{Kind, error};
+use super::{Kind, cue::Clip, error};
 use crate::commands::error::CmdResult;
 use sha2::{Digest, Sha256};
 use std::{
@@ -49,7 +49,7 @@ fn ffmpeg_on_path() -> Option<PathBuf> {
         .find(|file| file.is_file())
 }
 
-fn cache_key(source: &Path, metadata: &fs::Metadata) -> String {
+fn cache_key(source: &Path, metadata: &fs::Metadata, clip: Option<Clip>) -> String {
     let mut hash = Sha256::new();
     hash.update(b"media-v1");
     hash.update(source.as_os_str().as_encoded_bytes());
@@ -58,6 +58,11 @@ fn cache_key(source: &Path, metadata: &fs::Metadata) -> String {
         && let Ok(age) = time.duration_since(UNIX_EPOCH)
     {
         hash.update(age.as_nanos().to_le_bytes());
+    }
+    if let Some(clip) = clip {
+        hash.update(b"cue-clip-v1");
+        hash.update(clip.start.to_le_bytes());
+        hash.update(clip.end.unwrap_or_default().to_le_bytes());
     }
     format!("{hash:x}", hash = hash.finalize())
 }
@@ -108,20 +113,24 @@ fn transcode(
     output: &Path,
     kind: Kind,
     request: u64,
+    clip: Option<Clip>,
 ) -> CmdResult<()> {
     let mut command = Command::new(ffmpeg);
+    command.args(["-nostdin", "-hide_banner", "-v", "error", "-y"]);
+    let seconds = |frames: u32| format!("{:.6}", f64::from(frames) / 75.0);
+    if let Some(clip) = clip {
+        command.args(["-abort_on", "empty_output", "-ss", &seconds(clip.start)]);
+    }
     command
-        .args([
-            "-nostdin",
-            "-hide_banner",
-            "-v",
-            "error",
-            "-y",
-            "-protocol_whitelist",
-            "file,pipe",
-            "-i",
-        ])
+        .args(["-protocol_whitelist", "file,pipe", "-i"])
         .arg(source);
+    if let Some(clip) = clip {
+        // Some audio decoders retain a timestamp offset after seeking.
+        command.args(["-af", "asetpts=PTS-STARTPTS"]);
+        if let Some(end) = clip.end {
+            command.args(["-t", &seconds(end - clip.start)]);
+        }
+    }
     match kind {
         Kind::Pv => command.args([
             "-map",
@@ -199,6 +208,7 @@ pub(super) fn compatible_copy(
     kind: Kind,
     cache: &Path,
     request: u64,
+    clip: Option<Clip>,
 ) -> CmdResult<PathBuf> {
     if !is_current(kind, request) {
         return Err(error("已切换到其他影音。"));
@@ -209,7 +219,7 @@ pub(super) fn compatible_copy(
     } else {
         "m4a"
     };
-    let key = cache_key(source, &metadata);
+    let key = cache_key(source, &metadata, clip);
     let output = cache.join(format!("{key}.{extension}"));
     if cached_copy(&output, kind)? {
         return Ok(output);
@@ -227,7 +237,7 @@ pub(super) fn compatible_copy(
         .ok_or_else(|| error("这个格式需要本机 FFmpeg 才能内播，也可用系统播放器打开。"))?;
     fs::create_dir_all(cache).map_err(|_| error("无法创建兼容播放缓存。"))?;
     let partial = cache.join(format!("{key}.{}.part.{extension}", std::process::id()));
-    let result = transcode(&ffmpeg, source, &partial, kind, request)
+    let result = transcode(&ffmpeg, source, &partial, kind, request, clip)
         .and_then(|()| fs::rename(&partial, &output).map_err(|_| error("无法保存兼容播放缓存。")));
     if result.is_err() {
         let _ = fs::remove_file(&partial);
@@ -260,7 +270,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires FFmpeg on PATH and generates synthetic test media"]
-    fn game_media_compatibility_converts_avi_and_wma_without_changing_the_sources() {
+    fn game_media_compatibility_converts_video_audio_and_cue_segments() {
         let ffmpeg = ffmpeg_on_path().expect("FFmpeg");
         let timestamp = std::time::SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -298,7 +308,7 @@ mod tests {
                     .success()
             );
             let original = fs::read(&source).unwrap();
-            let copy = compatible_copy(&source, kind, &root.0, new_request(kind)).unwrap();
+            let copy = compatible_copy(&source, kind, &root.0, new_request(kind), None).unwrap();
             assert_eq!(copy.extension().unwrap(), suffix);
             assert!(
                 Command::new(&ffmpeg)
@@ -311,9 +321,48 @@ mod tests {
             );
             assert_eq!(fs::read(&source).unwrap(), original);
             assert_eq!(
-                compatible_copy(&source, kind, &root.0, new_request(kind)).unwrap(),
+                compatible_copy(&source, kind, &root.0, new_request(kind), None).unwrap(),
                 copy
             );
+            if matches!(kind, Kind::Ost) {
+                let first = compatible_copy(
+                    &source,
+                    kind,
+                    &root.0,
+                    new_request(kind),
+                    Some(Clip {
+                        start: 0,
+                        end: Some(15),
+                    }),
+                )
+                .unwrap();
+                let last = compatible_copy(
+                    &source,
+                    kind,
+                    &root.0,
+                    new_request(kind),
+                    Some(Clip {
+                        start: 30,
+                        end: None,
+                    }),
+                )
+                .unwrap();
+                assert_ne!(first, copy);
+                assert_ne!(first, last);
+                let seconds = |path: &Path| {
+                    let output = Command::new(&ffmpeg)
+                        .args(["-nostdin", "-v", "error", "-i"])
+                        .arg(path)
+                        .args(["-ac", "1", "-ar", "8000", "-f", "s16le", "-"])
+                        .output()
+                        .unwrap();
+                    assert!(output.status.success());
+                    output.stdout.len() as f64 / 16_000.0
+                };
+                assert!((0.19..0.24).contains(&seconds(&first)));
+                assert!((0.08..0.16).contains(&seconds(&last)));
+                assert_eq!(fs::read(&source).unwrap(), original);
+            }
         }
     }
 }

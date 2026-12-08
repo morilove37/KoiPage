@@ -60,6 +60,34 @@ test('society folders follow developer metadata, trim names and retain unknown g
   assert.deepEqual(groupBySociety([]),[]);
 });
 
+test('society folders merge known aliases while keeping related brands separate', () => {
+  const games = [
+    {id: 1, developer: 'ALcot ハニカム'},
+    {id: 2, developer: 'ALcot Honey Comb'},
+    {id: 3, developer: 'ALcot'},
+  ];
+  const groups = groupBySociety(games);
+  assert.equal(groups.length, 2);
+  assert.deepEqual(groups.find(group => group.name === 'ALcot Honey Comb')?.gameIds, [1, 2]);
+  assert.deepEqual(games.filter(game => matchesSociety('ALcotハニカム', game)).map(game => game.id), [1, 2]);
+});
+
+test('society formatting variants share a folder without folding meaningful punctuation', () => {
+  const games = [
+    {id: 1, developer: 'SAGA PLANETS'},
+    {id: 2, developer: 'ｓａｇａ　ｐｌａｎｅｔｓ'},
+    {id: 3, developer: 'SagaPlanets'},
+    {id: 4, developer: 'Aino+Links'},
+    {id: 5, developer: 'Aino Links'},
+  ];
+  const groups = groupBySociety(games);
+  assert.equal(groups.length, 3);
+  const group = groups.find(group => group.gameIds.includes(1));
+  assert.deepEqual(group?.gameIds, [1, 2, 3]);
+  assert.deepEqual(games.filter(game => matchesSociety('SAGA PLANETS', game)).map(game => game.id), [1, 2, 3]);
+  assert.equal(matchesSociety('Aino+Links', games[4]), false);
+});
+
 test('folders survive serialization and normalize invalid memberships', () => {
   assert.deepEqual(parseFolders('{'), []);
   assert.deepEqual(parseFolders('null'), []);

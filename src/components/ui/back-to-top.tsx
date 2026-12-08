@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Button } from "./button";
 import { GeometryIcon } from "./geometry-icon";
+import { useTranslate } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import {
   BACK_TO_TOP_THRESHOLD,
@@ -27,9 +28,12 @@ export interface BackToTopProps {
  */
 export function BackToTop({
   threshold = BACK_TO_TOP_THRESHOLD,
-  label = "回到顶部",
+  label,
   className,
 }: BackToTopProps) {
+  // 纯展示层：调用方没给 label 时才回落到字典默认文案。
+  const t = useTranslate();
+  const text = label ?? t("ui.backToTop");
   const anchorRef = useRef<HTMLSpanElement>(null);
   const scrollerRef = useRef<HTMLElement | null>(null);
   const [visible, setVisible] = useState(false);
@@ -62,8 +66,8 @@ export function BackToTop({
           size="sm"
           variant="outline"
           onClick={toTop}
-          aria-label={label}
-          title={label}
+          aria-label={text}
+          title={text}
           data-back-to-top
           className={cn(
             "fixed bottom-6 right-6 z-40 gap-1.5 rounded-full px-3 shadow-lg backdrop-blur",
@@ -71,7 +75,7 @@ export function BackToTop({
           )}
         >
           <GeometryIcon name="arrow-up" className="size-3.5" />
-          {label}
+          {text}
         </Button>
       ) : null}
     </>

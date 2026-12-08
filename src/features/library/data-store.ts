@@ -2,12 +2,85 @@ import { create } from 'zustand';
 
 import { gamesList, gamesStats, gamesTagsGet, settingsGet, tagsList } from '@/lib/db';
 import { onLibraryDataChanged } from '@/lib/library-signal';
+import { invoke } from '@/lib/logging';
 import { snapshotValue } from '@/lib/settings-snapshot';
 import type { SettingsSnapshot } from '@/lib/settings-snapshot';
 import type { Game, GameStats, Tag } from '@/types/game';
 
 import { FOLDERS_KEY, parseFolders } from './folders';
 import type { LibraryFolder } from './folders';
+
+/**
+ * 库大到什么程度才启用分页。
+ *
+ * 500 部以下的库，`games_list` 一次返回的行在 IPC 上大约几百 KB 到 1 MB，
+ * 首屏和筛选切换都还在「点一下就有」的范围里；为了这个规模去引入游标、
+ * 追加、失效重载这一整套状态，只会让标签页、首页、AI 搜索三条现有路径
+ * 多一份出错的可能，换不来可感知的收益。
+ *
+ * 超过 500 部之后，行数和 `description` 预览一起把每次刷新推到几 MB，
+ * 那时全量拉取才是真正的瓶颈，也才值得切到分页。
+ */
+export const LIBRARY_PAGING_THRESHOLD = 500;
+
+/** 分页模式下每页行数，与 Rust 侧默认值保持一致。 */
+export const LIBRARY_PAGE_SIZE = 200;
+
+/** `games_list_page` 的返回结构（与 Rust 的 `GamePage` 一一对应）。 */
+interface GamePage {
+  rows: Game[];
+  nextCursor: string | null;
+  total: number;
+}
+
+/**
+ * 读一页游戏。
+ *
+ * 这里没有像 `db.ts` 那样先 `await ready`：分页只会在首屏全量读取成功之后
+ * 才被打开，而首屏走的是 `gamesList()`，它已经等过数据库就绪了。所以这条
+ * 路径上连接必定是开的，再加一道门只是多一次 promise 链。
+ *
+ * 放在 store 里而不是 `@/lib/db`，是因为 `db.ts` 不归本轮改造管；接线时把
+ * 这段原样搬进 `db.ts` 的 Games 分区、再让本文件从那里导入即可。
+ */
+function gamesListPage(input: { cursor: string | null; limit?: number }): Promise<GamePage> {
+  return invoke<GamePage>('games_list_page', {
+    cursor: input.cursor,
+    limit: input.limit ?? LIBRARY_PAGE_SIZE,
+    search: null,
+    status: null,
+    favoriteOnly: null,
+  });
+}
+
+/** 一次刷新最多补读多少页，防止异常游标把刷新拖成无限循环。 */
+const MAX_PAGES_PER_REFRESH = 50;
+
+/**
+ * 按「刷新前已经加载了多少行」重新读满。
+ *
+ * 刷新会把 `games` 整个换掉，只读第一页就等于把用户翻到的第 5 页丢掉——
+ * 明明只是改了部游戏的状态，回来却发现列表缩回 200 行、滚动位置回顶。
+ * 所以按目标行数逐页补读，直到够数或没有下一页。
+ */
+async function readPages(targetRows: number): Promise<GamePage> {
+  const first = await gamesListPage({ cursor: null });
+  const rows = [...first.rows];
+  let nextCursor = first.nextCursor;
+  let pages = 1;
+  while (nextCursor !== null && rows.length < targetRows && pages < MAX_PAGES_PER_REFRESH) {
+    const page = await gamesListPage({ cursor: nextCursor });
+    // 游标实现出错时可能原地打转；宁可少读也不要死循环。
+    if (page.rows.length === 0) {
+      nextCursor = page.nextCursor;
+      break;
+    }
+    rows.push(...page.rows);
+    nextCursor = page.nextCursor;
+    pages += 1;
+  }
+  return { rows, nextCursor, total: first.total };
+}
 
 /**
  * Shared cache for the rows every library-flavoured page renders.
@@ -45,6 +118,20 @@ interface LibraryDataState {
   revision: number;
   /** Set only when a load failed and there was no cached data to fall back on. */
   error: string | null;
+  /**
+   * 是否已切到游标分页。
+   *
+   * 一旦库超过 `LIBRARY_PAGING_THRESHOLD`，`games` 里只保留已经翻到的页，
+   * 后面的行按需追加。切换是单向的：这个标记只由「这次读到了多少行」决定，
+   * 用户删库删到 500 以下时会随下一次全量刷新自然回到 `false`。
+   */
+  paging: boolean;
+  /** 下一页的游标；`null` 表示已经到底（或没在分页模式）。 */
+  nextCursor: string | null;
+  /** 正在追加下一页——用来禁用「加载更多」按钮，避免重复请求。 */
+  loadingMore: boolean;
+  /** 分页模式下整个筛选结果的行数，用于「已加载 x / y」。 */
+  pagedTotal: number | null;
 }
 
 export const useLibraryDataStore = create<LibraryDataState>(() => ({
@@ -61,6 +148,10 @@ export const useLibraryDataStore = create<LibraryDataState>(() => ({
   refreshing: false,
   revision: 0,
   error: null,
+  paging: false,
+  nextCursor: null,
+  loadingMore: false,
+  pagedTotal: null,
 }));
 
 let fetchInFlight: Promise<void> | null = null;
@@ -94,21 +185,66 @@ export function ensureLibraryData(): Promise<void> {
  *
  * Never rejects: a failure is recorded in `error` for the page to render while
  * the cached rows stay on screen, and the next navigation retries.
+ *
+ * 库大到 `LIBRARY_PAGING_THRESHOLD` 以上时只读需要的那几页：一次刷新从「几千行 +
+ * 每行 300 字简介」变成「200 行起」，IPC 负载和 React 的首次 diff 都跟着降下来。
+ * 翻页由 `loadMoreLibraryGames()` 追加；刷新时按刷新前的行数补读，翻到第几页
+ * 就还读几页，不会把用户翻过的页丢回第一页。
  */
 export function refreshLibraryData(): Promise<void> {
   // A caller arriving during a read joins it; if a write landed meanwhile the
   // finishing read re-runs itself, so joining is still correct.
   if (fetchInFlight) return fetchInFlight;
+  // 翻页在途时先等它落地再刷新。两件事同时进行时，翻页那一页会带着旧
+  // `writeSequence` 回来被丢弃，而刷新只读第一页——用户已经翻到第 5 页的
+  // 列表会当场缩回 200 行。等它落地再刷新，刷新就能按「已加载几页」重新读满。
+  if (moreInFlight) return moreInFlight.then(() => refreshLibraryData());
   const startedAt = writeSequence;
-  const blank = !useLibraryDataStore.getState().loaded;
+  const state = useLibraryDataStore.getState();
+  const blank = !state.loaded;
   useLibraryDataStore.setState(blank
     ? { loading: true, refreshing: false, error: null }
     : { refreshing: true, error: null });
-  fetchInFlight = Promise.all([gamesList(), tagsList(), gamesTagsGet(), gamesStats()])
-    .then(([games, tags, links, stats]) => {
+
+  /**
+   * 分页与否由**库的真实行数**决定，而不是「手上已经有多少行」。
+   *
+   * 用「手上行数」推断会漏掉首屏：那时手上是 0 行，只能全量读，读完 600 行
+   * 之后 `nextCursor` 是 null，`paging` 又被记成 false——下一次任意刷新（刷新
+   * 按钮、批量改状态、启动游戏回来）才发现「啊，600 行」，于是切到分页分支，
+   * 把 600 行整体换成第一页 200 行。用户看到列表突然缩水、滚动位置跳回顶部。
+   *
+   * `games_stats` 的 `total` 是同一张表的 `COUNT(*)`，一次聚合查询就能在**决定
+   * 读多少行之前**知道库有多大，于是首屏就能直接按正确的规模读，不需要「先错
+   * 一次再纠正」。代价是刷新多一次本地 SQLite 聚合查询（微秒级）。
+   */
+  const read = (async () => {
+    const stats = await gamesStats();
+    const paged = state.paging || shouldStartPaging(stats.total);
+    const [tags, links, page] = await Promise.all([
+      tagsList(),
+      gamesTagsGet(),
+      paged ? readPages(state.games.length) : gamesList().then((games): GamePage => ({ rows: games, nextCursor: null, total: games.length })),
+    ]);
+    return { games: page.rows, tags, links, stats, nextCursor: page.nextCursor, total: page.total };
+  })();
+
+  fetchInFlight = read
+    .then(result => {
       if (writeSequence !== startedAt) return;
-      useLibraryDataStore.setState(state => ({
-        games, tags, links, stats, loaded: true, error: null, revision: state.revision + 1,
+      useLibraryDataStore.setState(current => ({
+        games: result.games,
+        tags: result.tags,
+        links: result.links,
+        stats: result.stats,
+        loaded: true,
+        error: null,
+        revision: current.revision + 1,
+        // 只有真的还有下一页时才算「分页模式」；一页装得下就是完整数据。
+        paging: result.nextCursor !== null,
+        nextCursor: result.nextCursor,
+        pagedTotal: result.nextCursor === null ? null : result.total,
+        loadingMore: false,
       }));
     })
     .catch(cause => {
@@ -120,6 +256,72 @@ export function refreshLibraryData(): Promise<void> {
       if (writeSequence !== startedAt) void refreshLibraryData();
     });
   return fetchInFlight;
+}
+
+/**
+ * 是否该切到分页：库的规模已经超过一次全量读取的舒适区。
+ *
+ * 抽成纯函数是为了能单测——阈值本身没有逻辑，但「已经加载了多少行」这个
+ * 判断散在刷新和追加两处，容易一边改一边忘。
+ */
+export function shouldStartPaging(loadedCount: number): boolean {
+  return loadedCount >= LIBRARY_PAGING_THRESHOLD;
+}
+
+/**
+ * 把一页新行拼到已有行后面。
+ *
+ * 去重按 `id`：翻页期间如果有写入改了某行的排序键（比如把它从「无手动排序」
+ * 挪进手动排序区），它可能在前一页和新一页各出现一次。重复的 `id` 会让
+ * React 报重复 key，也会让统计数字对不上，所以以先出现的那份为准。
+ */
+export function mergeGamePage(current: readonly Game[], incoming: readonly Game[]): Game[] {
+  const seen = new Set(current.map(game => game.id));
+  const merged = current.slice();
+  for (const game of incoming) {
+    if (seen.has(game.id)) continue;
+    seen.add(game.id);
+    merged.push(game);
+  }
+  return merged;
+}
+
+let moreInFlight: Promise<void> | null = null;
+
+/**
+ * 追加下一页。
+ *
+ * 只在分页模式下有效；调用方（库页底部的「加载更多」或滚动到底）可以重复
+ * 调用——在途请求会被复用，避免同一次滚动触发好几页。
+ */
+export function loadMoreLibraryGames(): Promise<void> {
+  if (moreInFlight) return moreInFlight;
+  const state = useLibraryDataStore.getState();
+  // 用 `=== null` 而不是 `!state.nextCursor`：空串不是「到底了」，它是游标
+  // 编码出的一个合法字符串边界值，用真值判断会把它误当成最后一页。
+  if (!state.paging || state.nextCursor === null) return Promise.resolve();
+  const startedAt = writeSequence;
+  const cursor = state.nextCursor;
+  useLibraryDataStore.setState({ loadingMore: true });
+  moreInFlight = gamesListPage({ cursor })
+    .then(page => {
+      if (writeSequence !== startedAt) return;
+      useLibraryDataStore.setState(current => ({
+        games: mergeGamePage(current.games, page.rows),
+        nextCursor: page.nextCursor,
+        paging: page.nextCursor !== null,
+        pagedTotal: page.nextCursor === null ? null : page.total,
+        revision: current.revision + 1,
+      }));
+    })
+    .catch(cause => {
+      useLibraryDataStore.setState({ error: cause instanceof Error ? cause.message : String(cause) });
+    })
+    .finally(() => {
+      moreInFlight = null;
+      useLibraryDataStore.setState({ loadingMore: false });
+    });
+  return moreInFlight;
 }
 
 /**

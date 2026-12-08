@@ -564,8 +564,28 @@ mod tests {
                 stream
                     .set_read_timeout(Some(Duration::from_secs(1)))
                     .unwrap();
+                // Windows hands out accepted sockets that inherit the listener's
+                // non-blocking flag, so `read` can return `WouldBlock` before the
+                // client's request line has arrived. Go back to blocking mode and
+                // retry on the read timeout instead of dropping the connection.
+                stream.set_nonblocking(false).unwrap();
                 let mut bytes = [0; 4096];
-                let n = stream.read(&mut bytes).unwrap();
+                let n = loop {
+                    match stream.read(&mut bytes) {
+                        Ok(n) => break n,
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            if Instant::now() >= deadline {
+                                break 0;
+                            }
+                            continue;
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(error) => panic!("test server failed to read: {error}"),
+                    }
+                };
+                if n == 0 {
+                    break;
+                }
                 let line = String::from_utf8_lossy(&bytes[..n])
                     .lines()
                     .next()

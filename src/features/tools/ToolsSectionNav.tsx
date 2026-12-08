@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { cn } from '@/lib/utils';
+import { SectionNav } from '@/components/ui/section-nav';
 
 const SECTIONS = [
   { id: 'tools-archive', label: '游戏解压' },
@@ -91,21 +91,6 @@ export function ToolsSectionNav() {
   }
 
   return (
-    <nav ref={navRef} aria-label="实用工具分区导航" className="flex w-full flex-col gap-0.5">
-      {SECTIONS.map(item => (
-        <a key={item.id} href={`#${item.id}`}
-          aria-current={activeId === item.id ? 'location' : undefined}
-          onClick={event => { event.preventDefault(); goTo(item.id); }}
-          className={cn(
-            'relative flex h-9 min-w-0 items-center rounded-lg px-3 text-sm font-medium transition-colors',
-            'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
-            activeId === item.id
-              ? 'bg-primary text-primary-foreground'
-              : 'text-muted-foreground hover:bg-accent hover:text-foreground',
-          )}>
-          {item.label}
-        </a>
-      ))}
-    </nav>
+    <SectionNav navRef={navRef} label="实用工具分区导航" items={SECTIONS} activeId={activeId} onSelect={goTo} />
   );
 }

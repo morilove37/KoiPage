@@ -16,7 +16,7 @@
  * is what the caller uses to refresh the displayed totals.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
@@ -27,6 +27,8 @@ import { gameProcesses } from "./game-process";
 import { useGameProcess } from "./useGameProcess";
 import { launchProfileGet } from './profile-api';
 import type { EffectiveLaunchProfile } from './profile-api';
+import { PreflightPanel } from './PreflightPanel';
+import type { PreflightReport } from './preflight-api';
 import { magpieQuit, magpieStatus } from '@/features/tools/io';
 
 export interface LaunchDialogProps {
@@ -71,6 +73,10 @@ export default function LaunchDialog({
   const [error, setError] = useState<string | null>(null);
   const [effective, setEffective] = useState<EffectiveLaunchProfile | null>(null);
   const [restartMagpie, setRestartMagpie] = useState(false);
+  const [blocked, setBlocked] = useState(false);
+  const onPreflight = useCallback((report: PreflightReport | null) => {
+    setBlocked(Boolean(report && report.errors > 0));
+  }, []);
   const pending = useRef(false);
   const mounted = useRef(true);
   useEffect(() => {
@@ -153,9 +159,9 @@ export default function LaunchDialog({
           </Button>
           <Button
             loading={busy || launching}
-            disabled={!canLaunch || running}
+            disabled={!canLaunch || running || blocked}
             onClick={() => void start()}
-            title={canLaunch ? undefined : "未设置 exe 路径"}
+            title={canLaunch ? (blocked ? "先处理启动前检查里的问题" : undefined) : "未设置 exe 路径"}
           >
             {launching ? "启动中…" : running ? "运行中" : restartMagpie ? '退出 Magpie 并启动游戏' : "启动游戏"}
           </Button>
@@ -175,6 +181,8 @@ export default function LaunchDialog({
             {error}
           </div>
         ) : null}
+
+        <PreflightPanel gameId={game.id} open={open} onReport={onPreflight} />
 
         {running ? (
           <div className="flex items-center gap-2 rounded-md border border-primary/40 bg-primary/10 px-3 py-2 text-xs">

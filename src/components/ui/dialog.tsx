@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 import { cn } from "@/lib/utils";
+import { useTranslate } from "@/lib/i18n";
 import { Button } from "./button";
 import { GeometryIcon } from "./geometry-icon";
 import { mountDialogFocus } from "./dialog-focus";
@@ -34,6 +35,9 @@ export function Dialog({
   children,
 }: DialogProps) {
   const panel = useRef<HTMLDivElement>(null);
+  // 关闭按钮的 aria-label / title 是组件自带的，属于展示层默认文案，
+  // 所以在这里取 t()；标题、描述、footer 都由调用方传入，不受影响。
+  const t = useTranslate();
   const close = useRef(onClose);
   close.current = onClose;
   // Snapshot before the commit removes a menu or lets an input autoFocus.
@@ -87,7 +91,7 @@ export function Dialog({
               <div className="text-xs text-muted-foreground">{description}</div>
             ) : null}
             <Button type="button" variant="ghost" size="icon" onClick={onClose}
-              aria-label="关闭对话框" title="关闭" className="absolute right-3 top-2.5 size-7 rounded-full text-muted-foreground hover:text-foreground">
+              aria-label={t("ui.closeDialog")} title={t("common.close")} className="absolute right-3 top-2.5 size-7 rounded-full text-muted-foreground hover:text-foreground">
               <GeometryIcon name="close" className="size-4" />
             </Button>
           </div>
@@ -110,6 +114,7 @@ export interface ConfirmDialogProps {
   open: boolean;
   title: string;
   description?: ReactNode;
+  /** 不传时用字典里的「确定」/「取消」，页面仍然可以覆盖成更具体的动作名。 */
   confirmText?: string;
   cancelText?: string;
   /** Styles the confirm button as destructive. */
@@ -124,13 +129,14 @@ export function ConfirmDialog({
   open,
   title,
   description,
-  confirmText = "确定",
-  cancelText = "取消",
+  confirmText,
+  cancelText,
   destructive,
   busy,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
+  const t = useTranslate();
   return (
     <Dialog
       open={open}
@@ -145,7 +151,7 @@ export function ConfirmDialog({
             onClick={onCancel}
             variant="outline"
           >
-            {cancelText}
+            {cancelText ?? t("common.cancel")}
           </Button>
           <Button
             type="button"
@@ -154,7 +160,7 @@ export function ConfirmDialog({
             variant={destructive ? "destructive" : "default"}
             loading={busy}
           >
-            {confirmText}
+            {confirmText ?? t("common.confirm")}
           </Button>
         </>
       }

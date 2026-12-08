@@ -29,8 +29,12 @@ export function BangumiSyncProfilePanel({ gameId }: { gameId: number }) {
     }).catch(cause => { if (alive.current && currentRequest === request.current) setError(errorMessage(cause)); });
   }, [gameId]);
   useEffect(() => {
-    alive.current = true; dirty.current = false; setItem(null); setDraft(null); refresh();
-    return () => { alive.current = false; request.current++; };
+    // Both refs are captured once: the cleanup must bump the *same* counter the
+    // effect started with, and `exhaustive-deps` cannot know that `.current` is
+    // a sequence token rather than a DOM node.
+    const aliveRef = alive; const requestRef = request;
+    aliveRef.current = true; dirty.current = false; setItem(null); setDraft(null); refresh();
+    return () => { aliveRef.current = false; requestRef.current++; };
   }, [refresh]);
   useSyncEvents(refresh);
   function edit(patch: Partial<ProfileDraft>) { dirty.current = true; setDraft(current => current ? { ...current, ...patch } : current); void 0; }

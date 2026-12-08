@@ -1,7 +1,7 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { NavLink, Navigate, Route, Routes, useLocation } from "react-router-dom";
+import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { ErrorBoundary } from "@/components/ui/error-boundary";
 import { GithubProfileLink } from "@/components/ui/github-profile-link";
 import { GeometryIcon } from "@/components/ui/geometry-icon";
@@ -10,14 +10,16 @@ import { cn } from "@/lib/utils";
 import { initBackdrop } from "@/lib/backdrop";
 import { appearanceApplied } from "@/lib/startup-appearance";
 import { loadLocalizationPreference } from "@/lib/localization";
+import { loadLocale, useTranslate } from "@/lib/i18n";
 import { BRAND } from "@/lib/brand";
 import { CloseBehaviorDialog } from "@/features/window/CloseBehaviorDialog";
 import type { SyncReport } from "@/features/bangumi-sync/api";
 import type { RefreshState } from "@/features/metadata/metadata-refresh-state";
 import { useAppStore } from "@/store/app";
+import { useLibraryDataStore } from "@/features/library/data-store";
 import { useGameProcessSync } from "@/features/launch/useGameProcess";
 import { allowsGameContextEvent } from '@/features/library/context-menu';
-import { home, library, gameDetail, player, tools, tags, settings, friends, friendProfile, pageForPath } from '@/routes/pages';
+import { home, library, gameDetail, player, tools, tags, settings, friends, friendProfile, insights, pageForPath } from '@/routes/pages';
 
 /**
  * Application shell: sidebar navigation + routed page area.
@@ -39,6 +41,7 @@ const { Page: HomePage } = home;
 const { Page: LibraryPage } = library;
 const { Page: GameDetailPage } = gameDetail;
 const { Page: PlayerPage } = player;
+const { Page: InsightsPage } = insights;
 const { Page: ToolsPage } = tools;
 const { Page: TagsPage } = tags;
 const { Page: SettingsPage } = settings;
@@ -74,24 +77,33 @@ const SoundtrackPlayer = lazy(() => import("@/features/media/SoundtrackPlayer"))
 const AiAssistant = lazy(() =>
   import("@/features/ai/AiAssistant").then((module) => ({ default: module.AiAssistant })),
 );
+/**
+ * Ctrl+K 命令面板。同样 lazy：它只在用户按键后才可能画出东西，而 `palette-model`
+ * 会连带把拼音索引表拉进依赖图，没必要压在首屏的关键路径上。
+ */
+const CommandPalette = lazy(() =>
+  import("@/features/search/CommandPalette").then((module) => ({ default: module.CommandPalette })),
+);
 
 interface NavItem {
   to: string;
-  label: string;
+  /** Dictionary key, resolved at render time so the labels follow the locale. */
+  labelKey: string;
   icon: GeometryIconName;
   /** Match nested routes (e.g. /library/12) as active too. */
   prefix?: boolean;
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { to: "/home", label: "首页", icon: "home" },
-  { to: "/library", label: "游戏库", icon: "library", prefix: true },
-  { to: "/folders", label: "游戏文件夹", icon: "folder" },
-  { to: "/tools", label: "实用工具", icon: "tools" },
-  { to: "/tags", label: "标签管理", icon: "tags" },
-  { to: "/friends", label: "好友", icon: "friends", prefix: true },
-  { to: "/player", label: "播放器", icon: "music" },
-  { to: "/settings", label: "设置", icon: "settings" },
+  { to: "/home", labelKey: "nav.home", icon: "home" },
+  { to: "/library", labelKey: "nav.library", icon: "library", prefix: true },
+  { to: "/folders", labelKey: "nav.folders", icon: "folder" },
+  { to: "/tools", labelKey: "nav.tools", icon: "tools" },
+  { to: "/tags", labelKey: "nav.tags", icon: "tags" },
+  { to: "/friends", labelKey: "nav.friends", icon: "friends", prefix: true },
+  { to: "/player", labelKey: "nav.player", icon: "music" },
+  { to: "/insights", labelKey: "nav.insights", icon: "chart" },
+  { to: "/settings", labelKey: "nav.settings", icon: "settings" },
 ];
 
 /** Nested friend routes (including `/friends/me`) highlight the 好友 tab. */
@@ -116,7 +128,59 @@ function PageReady({ pathname, onReady }: { pathname: string; onReady: () => voi
 
 export default function App({ onPageReady }: { onPageReady: () => void }) {
   useGameProcessSync();
+  const t = useTranslate();
   const { pathname } = useLocation();
+  const navigate = useNavigate();
+  // 命令面板直接吃 store 里已缓存的游戏行：库页、首页、文件夹页都已经把这份
+  // 数据读进来了，这里不需要为面板单独发一次 IPC，也不会在空库时抖一下。
+  const paletteGames = useLibraryDataStore((state) => state.games);
+  /**
+   * 面板只需要 id / 标题 / 开发商三个字段，且不认 `null`：`Game.developer`
+   * 允许为空，直接丢进去会让排名的 hint 渲染出 "null"。映射成空串，由
+   * `palette-model` 决定不显示 hint。
+   */
+  const paletteRows = useMemo(
+    () => paletteGames.map((game) => ({ id: game.id, title: game.title, developer: game.developer ?? '' })),
+    [paletteGames],
+  );
+  const openPaletteGame = useCallback((id: number) => navigate(`/library/${id}`), [navigate]);
+  const navigateTo = useCallback((path: string) => navigate(path), [navigate]);
+  /**
+   * 面板开合由 App 持有。
+   *
+   * 面板是 `lazy()` 的，chunk 没下载完之前组件根本不存在，它自己的 Ctrl+K
+   * 监听器也就不存在——用户第一次按 Ctrl+K 会毫无反应，看起来像快捷键坏了。
+   * 把监听放在常驻的 App 里、开合状态也放这里，第一次按下就能立刻把 `open`
+   * 置真：chunk 到位后组件挂载即渲染，中间不会漏掉这次按键。
+   */
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const closePalette = useCallback(() => setPaletteOpen(false), []);
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setPaletteOpen(current => !current);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, []);
+  const palette = useMemo(
+    () => (
+      <ErrorBoundary label="命令面板">
+        <Suspense fallback={null}>
+          <CommandPalette
+            open={paletteOpen}
+            onClose={closePalette}
+            games={paletteRows}
+            onOpenGame={openPaletteGame}
+            onNavigate={navigateTo}
+          />
+        </Suspense>
+      </ErrorBoundary>
+    ),
+    [closePalette, navigateTo, openPaletteGame, paletteOpen, paletteRows],
+  );
   const [pageMotion, setPageMotion] = useState({ pathname, from: pathname });
   if (pageMotion.pathname !== pathname) {
     setPageMotion({ pathname, from: pageMotion.pathname });
@@ -213,6 +277,7 @@ export default function App({ onPageReady }: { onPageReady: () => void }) {
   // Retry the saved wallpaper if applying the startup snapshot failed.
   useEffect(() => {
     void loadLocalizationPreference().catch(cause => console.warn("[localization] settings:", cause));
+    void loadLocale().catch(cause => console.warn("[i18n] settings:", cause));
     if (appearanceApplied()) return;
     void initBackdrop();
   }, []);
@@ -228,7 +293,7 @@ export default function App({ onPageReady }: { onPageReady: () => void }) {
           </div>
         </div>
 
-        <nav className="relative flex flex-1 flex-col gap-1 p-2" aria-label="主导航">
+        <nav className="relative flex flex-1 flex-col gap-1 p-2" aria-label={t("nav.aria")}>
           <span
             aria-hidden="true"
             className="sidebar-slider pointer-events-none absolute left-2 right-2 top-2 h-9"
@@ -246,7 +311,7 @@ export default function App({ onPageReady }: { onPageReady: () => void }) {
               )}
             >
               <GeometryIcon name={item.icon} />
-              <span>{item.label}</span>
+              <span>{t(item.labelKey)}</span>
             </NavLink>
           ))}
         </nav>
@@ -304,6 +369,7 @@ export default function App({ onPageReady }: { onPageReady: () => void }) {
               <Route path="/folders" element={<LibraryPage folderPage />} />
               <Route path="/library/:id" element={<GameDetailPage />} />
               <Route path="/player" element={<PlayerPage />} />
+        <Route path="/insights" element={<InsightsPage />} />
               <Route path="/tools" element={<ToolsPage />} />
               <Route path="/tags" element={<TagsPage />} />
               <Route path="/friends" element={<FriendsPage />} />
@@ -332,6 +398,7 @@ export default function App({ onPageReady }: { onPageReady: () => void }) {
           <BirthdayCelebrationDialog />
         </Suspense>
       </ErrorBoundary>
+      {palette}
       {/* Eager on purpose: Rust prevent_close()s the window and emits
           `close-requested`; if this listener were still loading, an early click
           on the close button would be swallowed and the window could not be

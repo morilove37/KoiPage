@@ -41,7 +41,7 @@ export function metadataInput(
 }
 
 /** Every source `metadata_search` accepts, in display order. */
-export const ALL_PROVIDERS: readonly MetadataProvider[] = ["nextmoe", "vndb", "bangumi", "2dfan"];
+export const ALL_PROVIDERS: readonly MetadataProvider[] = ["nextmoe", "vndb", "bangumi", "2dfan", "dlsite", "getchu"];
 
 /**
  * Display names for the sources.
@@ -54,6 +54,8 @@ export const PROVIDER_LABELS: Record<MetadataProvider, string> = {
   vndb: "VNDB",
   bangumi: "Bangumi",
   '2dfan': "2DFan",
+  dlsite: "DLsite",
+  getchu: "Getchu",
 };
 
 export function providerLabel(provider: MetadataProvider | null | undefined): string {

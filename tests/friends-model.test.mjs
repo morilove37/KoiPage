@@ -1,11 +1,22 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { clearSnapshotCache, createSnapshotController, mergeSnapshot, elapsedSeconds, normalizePrivacy, sortFriends, preloadFriendsSnapshot, readFriendsSnapshot } from '../src/features/friends/model.ts';
+import { clearSnapshotCache, createSnapshotController, mergeSnapshot, elapsedSeconds, offlineStatusLabel, normalizePrivacy, sortFriends, preloadFriendsSnapshot, readFriendsSnapshot } from '../src/features/friends/model.ts';
 import {useFriendsStore} from '../src/features/friends/store.ts';
 
 const user={id:'a',username:'alice',nickname:'Alice',avatar:0,friendCode:'ABC'};
 const full={unchanged:false,revision:'r1',serverNow:1000,me:user,friends:[{...user,online:true,game:{title:'测试作品',vndbId:null,bangumiId:null,startedAt:900}}],incoming:[],outgoing:[],blocked:[]};
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return{promise,resolve,reject};};
+
+test('offline status uses the server clock with relative minutes, hours and days',()=>{
+  const view={serverNow:300000,receivedAt:10000};
+  assert.equal(offlineStatusLabel(undefined,view,10000),'离线');
+  assert.equal(offlineStatusLabel(NaN,view,10000),'离线');
+  assert.equal(offlineStatusLabel(300001,view,10000),'离线');
+  assert.equal(offlineStatusLabel(299970,view,10000),'离线 · 刚刚在线');
+  assert.equal(offlineStatusLabel(299970,view,40000),'离线 · 1 分钟前在线');
+  assert.equal(offlineStatusLabel(292800,view,10000),'离线 · 2 小时前在线');
+  assert.equal(offlineStatusLabel(127200,view,10000),'离线 · 2 天前在线');
+});
 
 test('privacy is opt-in and hidden ids are positive, unique integers',()=>{
   assert.deepEqual(normalizePrivacy({shareGame:'true',invisible:1,hiddenGameIds:[2,2,-1,3.5,'7']}),{shareGame:false,shareLibrary:false,shareHistory:false,invisible:false,hiddenGameIds:[2]});

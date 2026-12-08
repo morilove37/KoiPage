@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 
+import { useTranslate } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 export interface TabItem {
@@ -16,12 +17,16 @@ export interface TabsProps {
 }
 
 /** Segmented control; the active tab drives whichever panel the caller renders. */
-export function Tabs({ value, onValueChange, items, className, label = "内容分区" }: TabsProps) {
+export function Tabs({ value, onValueChange, items, className, label }: TabsProps) {
+  // label 只用于 aria-label：读屏软件需要知道这一组 tab 是干什么的，
+  // 调用方没传时用字典默认值，避免把中文写死在组件里。
+  const t = useTranslate();
+  const groupLabel = label ?? t("ui.tabsLabel");
   const activeIndex = Math.max(0, items.findIndex(item => item.value === value));
   return (
     <div
       role="tablist"
-      aria-label={label}
+      aria-label={groupLabel}
       aria-orientation="horizontal"
       onKeyDown={event => {
         let index: number;

@@ -1,3 +1,10 @@
+/**
+ * i18n 状态：页面标题、统计摘要、搜索区（含 placeholder / aria-label / 模式切换）、
+ * 多选工具条、新建与空态、表头与行内按钮、展开面板说明、删除确认框、以及所有
+ * 由页面自己生成的 toast 都已接入 `t()`。
+ * 仍保留中文的部分：标签名本身（由 `useLocalizedTags` 的离线词典翻译，与界面
+ * 语言是两套机制），以及后端抛出的错误消息（`cause.message` 原样透出）。
+ */
 import { useToast } from '@/components/Toast';
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
@@ -9,6 +16,7 @@ import { ConfirmDialog } from "@/components/ui/dialog";
 import { EmptyState } from "@/components/ui/card";
 import { Field, Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+import { useTranslate } from "@/lib/i18n";
 import { useLocalizedTags } from "@/lib/localization";
 import {
   gameUpdate,
@@ -30,7 +38,6 @@ import {
   readTagSearchMode,
   tagMatchesKeywords,
   tagQueryKeywords,
-  tagSearchSummary,
   writeTagSearchMode,
 } from "@/features/tags/tag-search";
 import type { TagSearchMode } from "@/features/tags/tag-search";
@@ -40,14 +47,24 @@ import {
   matchedTagIds,
 } from "@/features/tags/tag-game-results";
 import { BackToTop } from "@/components/ui/back-to-top";
+import TagAliasDialog from "./TagAliasDialog";
 
 /**
  * Join tag names for a one-line notice, capping the list so a cleanup of 80
  * orphans does not push the whole page down.
+ *
+ * 连接符按语言切换：中文用「、」，英文用「, 」——中文顿号出现在英文句子里
+ * 会像乱码。`more` 是「等 N 个」的整段后缀，由调用方从字典取，避免在这里
+ * 拼出半中半英的句子。
  */
-function summariseNames(names: readonly string[], limit = 6): string {
-  const shown = names.slice(0, limit).join("、");
-  return names.length > limit ? `${shown} 等 ${names.length} 个` : shown;
+function summariseNames(
+  names: readonly string[],
+  joiner: string,
+  more?: (count: number) => string,
+  limit = 6,
+): string {
+  const shown = names.slice(0, limit).join(joiner);
+  return names.length > limit && more ? `${shown}${more(names.length)}` : shown;
 }
 
 export default function TagsPage() {
@@ -72,7 +89,16 @@ export default function TagsPage() {
   }, [allTags, cleanupDone, links]);
   const error = actionError ?? loadError;
   const toast = useToast();
-  const { t } = useLocalizedTags(tags.length > 0);
+  // 标签名翻译（离线词典）和界面文案翻译是两套机制，前者叫 tagLabel，
+  // 后者叫 t，避免两者同名互相遮蔽。
+  const { t: tagLabel } = useLocalizedTags(tags.length > 0);
+  const t = useTranslate();
+  // 摘要里的列表连接符按语言取，中文顿号在英文句子里读起来像乱码。
+  const listSeparator = t("tags.listSeparator");
+  const moreNames = useCallback(
+    (count: number) => ` ${t("tags.moreNames", { count })}`,
+    [t],
+  );
 
   /**
    * Search is page-local: it only narrows the rows on screen. Matching runs on
@@ -89,8 +115,8 @@ export default function TagsPage() {
   const keywords = useMemo(() => tagQueryKeywords(search), [search]);
   const searching = keywords.length > 0;
   const visibleTags = useMemo(
-    () => filterTagsByQuery(tags, search, t, searchMode),
-    [tags, search, t, searchMode],
+    () => filterTagsByQuery(tags, search, tagLabel, searchMode),
+    [tags, search, tagLabel, searchMode],
   );
 
   const [newName, setNewName] = useState("");
@@ -126,6 +152,9 @@ export default function TagsPage() {
   }, [selecting, visibleTags]);
 
   const [deleting, setDeleting] = useState(false);
+
+  /** Tag whose alias / merge dialog is open. */
+  const [aliasTag, setAliasTag] = useState<Tag | null>(null);
 
   /** Tag ids whose "games using this tag" panel is open. */
   const [expandedTagIds, setExpandedTagIds] = useState<Set<number>>(() => new Set());
@@ -209,10 +238,16 @@ export default function TagsPage() {
         });
         if (cleaned.length > 0) {
           removeCachedTags(removed);
-          toast(`已自动清理 ${cleaned.length} 个未使用标签：${summariseNames(cleaned)}`);
+          toast(t("tags.cleaned", {
+            count: cleaned.length,
+            names: summariseNames(cleaned, listSeparator, moreNames),
+          }));
         }
         if (failed.length > 0) {
-          setError(`有 ${failed.length} 个未使用标签清理失败：${summariseNames(failed)}`);
+          setError(t("tags.cleanFailed", {
+            count: failed.length,
+            names: summariseNames(failed, listSeparator, moreNames),
+          }));
         }
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : String(cause));
@@ -220,7 +255,9 @@ export default function TagsPage() {
         setCleanupDone(true);
       }
     })();
-  }, [loaded, toast]);
+    // `t` 变化只会在切换语言时发生，而 `bootstrapped` 保证清理不会因此重跑；
+    // 列进依赖是为了拿到最新的语言而不是闭包里的旧值。
+  }, [loaded, toast, t, listSeparator, moreNames]);
 
   /** tagId -> number of games carrying it. */
   const usageCount = useMemo(() => {
@@ -258,17 +295,17 @@ export default function TagsPage() {
     () =>
       keywords.map((keyword) => {
         const candidates = tags.filter((tag) =>
-          tagMatchesKeywords(t(tag.name), tag.name, [keyword], "any"),
+          tagMatchesKeywords(tagLabel(tag.name), tag.name, [keyword], "any"),
         );
         if (candidates.length === 0) return null;
-        const exact = candidates.find((tag) => normalizeTagQuery(t(tag.name)) === keyword);
+        const exact = candidates.find((tag) => normalizeTagQuery(tagLabel(tag.name)) === keyword);
         if (exact) return exact.id;
         const mostUsed = candidates.reduce((best, tag) =>
           (usageCount.get(tag.id) ?? 0) > (usageCount.get(best.id) ?? 0) ? tag : best,
         );
         return mostUsed.id;
       }),
-    [keywords, tags, t, usageCount],
+    [keywords, tags, tagLabel, usageCount],
   );
   /** Only meaningful with two or more keywords; a single one is just a filter. */
   const canFilterGames = keywords.length >= 2 && keywordTags.every((id) => id !== null);
@@ -284,10 +321,10 @@ export default function TagsPage() {
     () =>
       gameMode
         ? groupTagsByKeyword(tags, keywords, (tag, keyword) =>
-            tagMatchesKeywords(t(tag.name), tag.name, [keyword], "any"),
+            tagMatchesKeywords(tagLabel(tag.name), tag.name, [keyword], "any"),
           )
         : [],
-    [gameMode, keywords, tags, t],
+    [gameMode, keywords, tags, tagLabel],
   );
   const highlightTagIds = useMemo(() => matchedTagIds(keywordGroups), [keywordGroups]);
   const matchedGames = useMemo(() => {
@@ -317,9 +354,9 @@ export default function TagsPage() {
 
   const tagById = useMemo(() => {
     const map = new Map<number, Tag>();
-    for (const tag of tags) map.set(tag.id, { ...tag, name: t(tag.name) });
+    for (const tag of tags) map.set(tag.id, { ...tag, name: tagLabel(tag.name) });
     return map;
-  }, [tags, t]);
+  }, [tags, tagLabel]);
 
   /** The tag chips a game card/row shows, in the user's language. */
   const gameTags = useCallback(
@@ -342,11 +379,11 @@ export default function TagsPage() {
   const create = async () => {
     const name = newName.trim();
     if (name === "") {
-      setError("标签名不能为空。");
+      setError(t("tags.nameRequired"));
       return;
     }
     if (tags.some((tag) => tag.name === name)) {
-      setError(`标签「${name}」已存在。`);
+      setError(t("tags.nameExists", { name }));
       return;
     }
     setCreating(true);
@@ -356,9 +393,7 @@ export default function TagsPage() {
       // Colours are no longer part of the tag feature; new tags stay plain.
       await tagCreate(name, null);
       setNewName("");
-      toast(
-        `已创建标签「${name}」。它还没有被任何游戏使用，下次进入本页时会被自动清理。`,
-      );
+      toast(t("tags.created", { name }));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -377,11 +412,11 @@ export default function TagsPage() {
     if (editingId === null) return;
     const name = editName.trim();
     if (name === "") {
-      setError("标签名不能为空。");
+      setError(t("tags.nameRequired"));
       return;
     }
     if (tags.some((tag) => tag.id !== editingId && tag.name === name)) {
-      setError(`标签「${name}」已存在。`);
+      setError(t("tags.nameExists", { name }));
       return;
     }
     setSavingEdit(true);
@@ -390,7 +425,7 @@ export default function TagsPage() {
       // Rename only: the colour column is left untouched (it is unmanaged now).
       await tagUpdate(editingId, name);
       setEditingId(null);
-      toast("标签已更新。");
+      toast(t("tags.updated"));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -410,10 +445,13 @@ export default function TagsPage() {
       removeCachedTags(removed);
       setSelectedIds(current => new Set([...current].filter(id => !removed.has(id))));
       setExpandedTagIds(current => new Set([...current].filter(id => !removed.has(id))));
-      if (removed.size) toast(`已删除 ${removed.size} 个标签，游戏和游玩记录保留。`);
+      if (removed.size) toast(t("tags.deleted", { count: removed.size }));
       if (failed.length) {
         setPendingDelete(failed);
-        setDeleteError(`${failed.length} 个标签删除失败，可重试：${summariseNames(failed.map(tag => t(tag.name)))}`);
+        setDeleteError(t("tags.deleteFailed", {
+          count: failed.length,
+          names: summariseNames(failed.map(tag => tagLabel(tag.name)), listSeparator, moreNames),
+        }));
       } else {
         setPendingDelete(null);
         setSelecting(false);
@@ -445,13 +483,17 @@ export default function TagsPage() {
     <div className="flex flex-col gap-4 p-5">
       <header ref={headerRef} className="page-header -mx-5 -mt-5 -mb-2 space-y-4 px-5 pt-5 pb-2">
         <div>
-          <h1 className="text-lg font-semibold tracking-tight">标签管理</h1>
+          <h1 className="text-lg font-semibold tracking-tight">{t("page.tags.title")}</h1>
           <p role="status" className="text-xs text-muted-foreground">
             {loading
-              ? "载入中…"
+              ? t("common.loading")
               : gameMode
-                ? `共 ${tags.length} 个标签 · 同时带有这些标签的作品 ${matchedGames.length} 部`
-                : tagSearchSummary(tags.length, visibleTags.length, search)}
+                ? t("tags.summaryMatched", { tags: tags.length, games: matchedGames.length })
+                // `tagSearchSummary()` 里是写死的中文，而那个文件不在本次改动范围，
+                // 所以这里用同样的判定条件就地取字典。
+                : searching
+                  ? t("tags.summaryFiltered", { total: tags.length, matched: visibleTags.length })
+                  : t("tags.summary", { count: tags.length })}
           </p>
         </div>
 
@@ -460,8 +502,8 @@ export default function TagsPage() {
           <div role="search" className="flex min-w-56 flex-1 items-center gap-2">
             <Input
               type="search"
-              aria-label="搜索标签"
-              placeholder="搜索标签名称，多个关键词用空格分隔"
+              aria-label={t("tags.search")}
+              placeholder={t("tags.searchPlaceholder")}
               maxLength={40}
               value={search}
               onChange={(event) => setSearch(event.target.value)}
@@ -474,7 +516,7 @@ export default function TagsPage() {
               className="h-8"
             />
             {search !== "" ? (
-              <Button size="sm" variant="ghost" onClick={() => setSearch("")}>清除</Button>
+              <Button size="sm" variant="ghost" onClick={() => setSearch("")}>{t("common.clear")}</Button>
             ) : null}
             {keywords.length >= 2 ? (
               <Button
@@ -483,8 +525,8 @@ export default function TagsPage() {
                 aria-pressed={searchMode === "all"}
                 title={
                   searchMode === "all"
-                    ? "当前：同时满足所有关键词，点击改为任一命中"
-                    : "当前：任一关键词命中即可，点击改为同时满足"
+                    ? t("tags.searchModeAllHint")
+                    : t("tags.searchModeAnyHint")
                 }
                 onClick={() => {
                   const next: TagSearchMode = searchMode === "all" ? "any" : "all";
@@ -492,7 +534,7 @@ export default function TagsPage() {
                   writeTagSearchMode(next);
                 }}
               >
-                {searchMode === "all" ? "同时满足" : "任一命中"}
+                {searchMode === "all" ? t("tags.searchModeAll") : t("tags.searchModeAny")}
               </Button>
             ) : null}
           </div>
@@ -501,12 +543,12 @@ export default function TagsPage() {
             <>
               <Button size="sm" variant="outline" disabled={loading || deleting || !tags.length || creating || savingEdit} aria-pressed={selecting} onClick={() => {
                 setSelecting(!selecting); setSelectedIds(new Set()); setEditingId(null);
-              }}>{selecting ? '取消多选' : '多选删除'}</Button>
+              }}>{selecting ? t("tags.cancelSelect") : t("tags.multiSelect")}</Button>
               {selecting && <>
-                <span className="text-xs text-muted-foreground">已选 {selectedTags.length} / {visibleTags.length} 个标签</span>
-                <Button size="sm" variant="ghost" disabled={deleting || !visibleTags.length} onClick={() => setSelectedIds(new Set(visibleTags.map(tag => tag.id)))}>{searching ? '全选匹配项' : '全选'}</Button>
-                <Button size="sm" variant="ghost" disabled={deleting || !selectedTags.length} onClick={() => setSelectedIds(new Set())}>清空选择</Button>
-                <Button size="sm" variant="destructive" disabled={deleting || !selectedTags.length} onClick={() => { setDeleteError(null); setPendingDelete(selectedTags); }}>删除选中（{selectedTags.length}）</Button>
+                <span className="text-xs text-muted-foreground">{t("tags.selectedCount", { selected: selectedTags.length, total: visibleTags.length })}</span>
+                <Button size="sm" variant="ghost" disabled={deleting || !visibleTags.length} onClick={() => setSelectedIds(new Set(visibleTags.map(tag => tag.id)))}>{searching ? t("tags.selectAllMatching") : t("common.selectAll")}</Button>
+                <Button size="sm" variant="ghost" disabled={deleting || !selectedTags.length} onClick={() => setSelectedIds(new Set())}>{t("tags.clearSelection")}</Button>
+                <Button size="sm" variant="destructive" disabled={deleting || !selectedTags.length} onClick={() => { setDeleteError(null); setPendingDelete(selectedTags); }}>{t("tags.deleteSelected", { count: selectedTags.length })}</Button>
               </>}
             </>
           ) : null}
@@ -520,7 +562,7 @@ export default function TagsPage() {
       ) : null}
       {!loading && !error && targetTagId !== null && !tags.some(tag => tag.id === targetTagId) ? (
         <p role="status" className="rounded-md border border-border bg-accent px-3 py-2 text-xs">
-          这个标签已被删除或不再被游戏使用。
+          {t("tags.missing")}
         </p>
       ) : null}
 
@@ -528,20 +570,20 @@ export default function TagsPage() {
       {!gameMode ? (
         <Card>
           <CardContent className="flex flex-col gap-3 p-4">
-            <p className="text-sm font-medium">新建标签</p>
+            <p className="text-sm font-medium">{t("tags.create")}</p>
             <div className="flex flex-wrap items-end gap-3">
-              <Field label="名称" className="min-w-48 flex-1">
+              <Field label={t("tags.name")} className="min-w-48 flex-1">
                 <Input
                   value={newName}
                   onChange={(event) => setNewName(event.target.value)}
                   onKeyDown={(event) => {
                     if (event.key === "Enter") void create();
                   }}
-                  placeholder="例如：纯爱 / NTR / 汉化"
+                  placeholder={t("tags.namePlaceholder")}
                 />
               </Field>
               <Button loading={creating} onClick={() => void create()}>
-                新建
+                {t("tags.createAction")}
               </Button>
             </div>
           </CardContent>
@@ -551,17 +593,17 @@ export default function TagsPage() {
       {/* List ------------------------------------------------------------ */}
       {!loading && tags.length === 0 ? (
         <EmptyState
-          title="还没有标签"
-          description="用标签给游戏分类，比如「已汉化」「剧情向」「全年龄」。"
+          title={t("tags.emptyTitle")}
+          description={t("tags.empty")}
         />
       ) : gameMode ? (
         matchedGames.length === 0 ? (
           <EmptyState
-            title={`没有同时带「${search.trim()}」这些标签的游戏`}
+            title={t("tags.gameModeTitle", { query: search.trim() })}
             description={
               keywordGroups.some((group) => group.tags.length === 0)
-                ? "有关键词没有匹配到任何标签，因此没有作品能同时满足。可以换个关键词，或改成「任一命中」。"
-                : "游戏可以同时带多个标签，但库里还没有作品把它们凑齐。改成「任一命中」可以放宽范围。"
+                ? t("tags.gameModeKeywordHint")
+                : t("tags.gameModeHint")
             }
             action={
               <div className="flex flex-wrap items-center justify-center gap-2">
@@ -572,21 +614,21 @@ export default function TagsPage() {
                     writeTagSearchMode("any");
                   }}
                 >
-                  改成「任一命中」
+                  {t("tags.switchToAny")}
                 </Button>
                 {canFilterGames ? (
                   <Button size="sm" variant="outline" onClick={filterGamesByKeywords}>
-                    到游戏库按「同时包含」筛选
+                    {t("tags.filterInLibrary")}
                   </Button>
                 ) : null}
-                <Button size="sm" variant="ghost" onClick={() => setSearch("")}>清除搜索</Button>
+                <Button size="sm" variant="ghost" onClick={() => setSearch("")}>{t("tags.clearSearch")}</Button>
               </div>
             }
           />
         ) : (
           <div className="flex flex-col gap-2">
             <p className="text-xs text-muted-foreground">
-              同时带这些标签的作品（{matchedGames.length}）· 命中的标签已排到最前并标成主题色
+              {t("tags.gameModeResults", { count: matchedGames.length })}
             </p>
             {viewMode === "grid" ? (
               <div className="grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-3">
@@ -617,31 +659,31 @@ export default function TagsPage() {
         )
       ) : !loading && visibleTags.length === 0 ? (
         <EmptyState
-          title={`没有匹配「${search.trim()}」的标签`}
+          title={t("tags.unmatchedTitle", { query: search.trim() })}
           description={
             searchMode === "all" && keywords.length >= 2
               ? canFilterGames
-                ? "没有标签同时含这些关键词。游戏可以同时带多个标签，所以换到游戏库里按「同时包含」筛选，结果就在那里。"
-                : "搜索会同时匹配显示名称和原名称，且要求每个关键词都命中同一个标签。可以改成「任一命中」放宽范围。"
-              : "搜索会同时匹配显示名称和原名称；多个关键词用空格分隔，要求全部命中。"
+                ? t("tags.unmatchedAllHint")
+                : t("tags.unmatchedHint")
+              : t("tags.unmatchedHint")
           }
           action={
             <div className="flex flex-wrap items-center justify-center gap-2">
               {searchMode === "all" && canFilterGames ? (
                 <Button size="sm" onClick={filterGamesByKeywords}>
-                  在游戏库中筛出同时带这些标签的游戏
+                  {t("tags.filterInLibraryAction")}
                 </Button>
               ) : null}
-              <Button size="sm" variant="outline" onClick={() => setSearch("")}>清除搜索</Button>
+              <Button size="sm" variant="outline" onClick={() => setSearch("")}>{t("tags.clearSearch")}</Button>
             </div>
           }
         />
       ) : (
         <div className="overflow-hidden rounded-lg border border-border bg-card">
           <div className="hidden items-center gap-3 border-b border-border px-3 py-2 text-xs font-medium text-muted-foreground sm:flex">
-            <span className="flex-1">标签</span>
-            <span className="w-20 text-right">使用中</span>
-            <span className="w-28 text-right">操作</span>
+            <span className="flex-1">{t("tags.headerTag")}</span>
+            <span className="w-20 text-right">{t("tags.headerUsage")}</span>
+            <span className="w-40 text-right">{t("tags.headerActions")}</span>
           </div>
 
           {visibleTags.map((tag) => {
@@ -671,7 +713,7 @@ export default function TagsPage() {
                   title={
                     editing
                       ? undefined
-                      : selecting ? `选择「${t(tag.name)}」` : `点击${expanded ? "收起" : "展开"}使用「${t(tag.name)}」的作品`
+                      : selecting ? t("tags.selectTag", { name: tagLabel(tag.name) }) : t(expanded ? "tags.collapseTag" : "tags.expandTag", { name: tagLabel(tag.name) })
                   }
                   onClick={() => {
                     if (!editing && !deleting) { if (selecting) toggleSelected(tag.id); else toggleExpanded(tag.id); }
@@ -694,7 +736,7 @@ export default function TagsPage() {
                   )}
                 >
                   {selecting && <input type="checkbox" className="size-4 shrink-0 accent-primary" checked={selectedIds.has(tag.id)} disabled={deleting}
-                    aria-label={`选择标签「${t(tag.name)}」`} onClick={event => event.stopPropagation()} onChange={() => toggleSelected(tag.id)} />}
+                    aria-label={t("tags.selectTagAria", { name: tagLabel(tag.name) })} onClick={event => event.stopPropagation()} onChange={() => toggleSelected(tag.id)} />}
                   {editing ? (
                     <>
                       <div className="flex flex-1 flex-col gap-2">
@@ -708,20 +750,20 @@ export default function TagsPage() {
                           autoFocus
                         />
                       </div>
-                      <div className="flex items-center gap-2 sm:w-28 sm:justify-end">
+                      <div className="flex items-center gap-2 sm:w-40 sm:justify-end">
                         <Button
                           size="sm"
                           loading={savingEdit}
                           onClick={() => void saveEdit()}
                         >
-                          保存
+                          {t("common.save")}
                         </Button>
                         <Button
                           size="sm"
                           variant="ghost"
                           onClick={() => setEditingId(null)}
                         >
-                          取消
+                          {t("common.cancel")}
                         </Button>
                       </div>
                     </>
@@ -729,9 +771,9 @@ export default function TagsPage() {
                     <>
                       <div className="flex min-w-0 flex-1 items-center gap-2">
                         <Badge variant="outline" className="max-w-full">
-                          <span className="truncate">{t(tag.name)}</span>
+                          <span className="truncate">{tagLabel(tag.name)}</span>
                         </Badge>
-                        {targetTagId === tag.id ? <span className="shrink-0 text-xs text-primary">已定位</span> : null}
+                        {targetTagId === tag.id ? <span className="shrink-0 text-xs text-primary">{t("tags.located")}</span> : null}
                         <span
                           aria-hidden="true"
                           className="text-[9px] leading-none text-muted-foreground"
@@ -740,9 +782,9 @@ export default function TagsPage() {
                         </span>
                       </div>
                       <span className="text-xs text-muted-foreground sm:w-20 sm:text-right">
-                        {used > 0 ? `${used} 部` : "未使用"}
+                        {used > 0 ? t("tags.usedCount", { count: used }) : t("tags.unused")}
                       </span>
-                      <div className="flex items-center gap-2 sm:w-28 sm:justify-end">
+                      <div className="flex items-center gap-2 sm:w-40 sm:justify-end">
                         <Button
                           size="sm"
                           variant="outline"
@@ -752,7 +794,19 @@ export default function TagsPage() {
                             startEdit(tag);
                           }}
                         >
-                          编辑
+                          {t("common.edit")}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          title={t("tags.aliasHint")}
+                          disabled={selecting || deleting}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setAliasTag(tag);
+                          }}
+                        >
+                          {t("tags.alias")}
                         </Button>
                         <Button
                           size="sm"
@@ -764,7 +818,7 @@ export default function TagsPage() {
                             setDeleteError(null); setPendingDelete([tag]);
                           }}
                         >
-                          删除
+                          {t("common.delete")}
                         </Button>
                       </div>
                     </>
@@ -778,12 +832,12 @@ export default function TagsPage() {
                   >
                     {taggedGames.length === 0 ? (
                       <p className="text-xs text-muted-foreground">
-                        还没有游戏使用这个标签；下次进入本页时它会被自动删除。
+                        {t("tags.noGames")}
                       </p>
                     ) : (
                       <>
                         <p className="text-xs text-muted-foreground">
-                          使用该标签的作品（{taggedGames.length}）· 与游戏库相同的展示方式
+                          {t("tags.taggedGames", { count: taggedGames.length })}
                         </p>
                         {viewMode === "grid" ? (
                           <div className="grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-3">
@@ -820,17 +874,36 @@ export default function TagsPage() {
 
       <BackToTop />
 
+      <TagAliasDialog
+        tag={aliasTag}
+        tags={tags}
+        onClose={() => setAliasTag(null)}
+        onAliasesChanged={() => setError(null)}
+        onMerged={(removedId, targetId) => {
+          removeCachedTags(new Set([removedId]));
+          setSelectedIds((current) => new Set([...current].filter((id) => id !== removedId)));
+          setExpandedTagIds((current) => new Set([...current].filter((id) => id !== removedId)));
+          const name = tags.find((tag) => tag.id === targetId)?.name;
+          toast(name ? t("tags.merged", { name: tagLabel(name) }) : t("tags.mergedGeneric"));
+        }}
+      />
+
       <ConfirmDialog
         open={pendingDelete !== null}
         destructive
         busy={deleting}
-        title={pendingDelete && pendingDelete.length > 1 ? `删除 ${pendingDelete.length} 个标签？` : '删除标签？'}
+        title={pendingDelete && pendingDelete.length > 1
+          ? t("tags.deleteManyTitle", { count: pendingDelete.length })
+          : t("tags.deleteTitle")}
         description={pendingDelete ? <div className="space-y-2">
-          <p>将删除 {pendingDelete.length} 个标签：{summariseNames(pendingDelete.map(tag => t(tag.name)), 12)}。</p>
-          <p>这些标签与游戏的关联会一并移除，游戏和游玩记录保留。删除后无法恢复。</p>
+          <p>{t("tags.deleteBody", {
+            count: pendingDelete.length,
+            names: summariseNames(pendingDelete.map(tag => tagLabel(tag.name)), listSeparator, moreNames, 12),
+          })}</p>
+          <p>{t("tags.deleteConfirm")}</p>
           {deleteError && <p role="alert" className="text-destructive">{deleteError}</p>}
         </div> : undefined}
-        confirmText={deleting ? '删除中…' : '确定删除'}
+        confirmText={deleting ? t("tags.deleting") : t("tags.confirmDelete")}
         onConfirm={() => void remove()}
         onCancel={() => { if (!deleting) setPendingDelete(null); }}
       />

@@ -14,6 +14,7 @@ import { GAME_STATUS_LABELS, isFavorite } from "@/types/game";
 import type { Game, GameStatus, Tag } from "@/types/game";
 import { isContextMenuKey } from './context-menu';
 import { isHighlightedChip, orderTagChips } from './tag-chips';
+import { Highlighted } from '@/features/search/Highlighted';
 
 const STATUS_DOTS: Record<GameStatus, string> = {
   unplayed: "bg-slate-200",
@@ -48,6 +49,12 @@ export interface GameCardProps {
    * of the card's other chips, so a 3-chip slice never hides what was searched.
    */
   highlightTagIds?: readonly number[];
+  /** 正在被拖动：整张卡片降透明度，让"我抓的是它"一眼可见。 */
+  dragging?: boolean;
+  /** 拖动正经过这里：画一条插入提示线。 */
+  dropTarget?: boolean;
+  /** 当前搜索词。非空时标题里命中的字符会被标出来，用户一眼能看到为什么这作被搜到。 */
+  searchNeedle?: string;
 }
 
 /** Grid tile: cover, title, status/rating, tag chips, favourite toggle. */
@@ -64,6 +71,9 @@ export function GameCard({
   onOpenContextMenu,
   onTagClick,
   highlightTagIds,
+  dragging = false,
+  dropTarget = false,
+  searchNeedle = "",
 }: GameCardProps) {
   const favorite = isFavorite(game);
   const { archived } = useGameInstallation(game.id);
@@ -93,6 +103,10 @@ export function GameCard({
         selected
           ? "border-primary ring-2 ring-primary/60"
           : "border-border hover:border-primary/60",
+        // While dragging, the source tile dims and the tile under the cursor
+        // gets a left accent bar: at 180px wide a border alone is too subtle.
+        dragging && "opacity-40",
+        dropTarget && "border-primary shadow-[inset_3px_0_0_0_hsl(var(--primary))]",
       )}
     >
       {selectable ? (
@@ -153,11 +167,11 @@ export function GameCard({
             className="line-clamp-2 text-sm font-medium leading-snug"
             title={game.title}
           >
-            {game.title}
+            <Highlighted text={game.title} needle={searchNeedle} />
           </p>
           {game.originalTitle ? (
             <p className="line-clamp-1 text-xs text-muted-foreground" title={game.originalTitle}>
-              {game.originalTitle}
+              <Highlighted text={game.originalTitle} needle={searchNeedle} />
             </p>
           ) : null}
           <p className="mt-auto line-clamp-1 text-xs text-muted-foreground">

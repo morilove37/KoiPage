@@ -49,8 +49,7 @@ export async function relinkMedia(item: GameMedia) {
   return true;
 }
 
-export async function mediaUrl(item: GameMedia, compatible = false): Promise<string> {
-  if (item.source === "file") {
+export async function mediaUrl(item: GameMedia, compatible = false): Promise<string> {  if (item.source === "file") {
     const path = await invoke<string>("game_media_resolve", { gameId: item.gameId, mediaId: item.id, compatible });
     return convertFileSrc(path);
   }
@@ -74,4 +73,41 @@ export async function openMediaSource(item: GameMedia) {
 export function mediaError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
+
+// ---------------------------------------------------------------------------
+// Resume points
+// ---------------------------------------------------------------------------
+
+/** One track's saved playback position. */
+export interface MediaProgress {
+  mediaId: number;
+  positionSeconds: number;
+  durationSeconds: number | null;
+  updatedAt: string;
+}
+
+export const mediaProgressGet = (mediaId: number) =>
+  invoke<MediaProgress | null>("media_progress_get", { mediaId });
+
+export const mediaProgressSave = (mediaId: number, positionSeconds: number, durationSeconds?: number | null) =>
+  invoke<void>("media_progress_save", {
+    mediaId,
+    positionSeconds,
+    durationSeconds: durationSeconds ?? null,
+  });
+
+export const mediaProgressClear = (mediaId: number) =>
+  invoke<void>("media_progress_clear", { mediaId });
+
+export const mediaProgressList = (gameId: number) =>
+  invoke<MediaProgress[]>("media_progress_list", { gameId });
+
+/**
+ * Raw `.lrc` text beside a local track, or `null` when the track has none.
+ *
+ * Only local OST files can carry lyrics; a streaming PV has no sidecar to
+ * look for, so the caller gets `null` instead of an error.
+ */
+export const mediaLyrics = (item: GameMedia) =>
+  invoke<string | null>("game_media_lyrics", { gameId: item.gameId, mediaId: item.id });
 

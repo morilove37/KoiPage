@@ -25,6 +25,20 @@ function fixture() {
     folders: async () => folders,
     saveFolders: async next => { folders = next; writes.push({ folders: next.map(f => f.name) }); return true; },
     createTag: async (name, color) => { writes.push({ tag: name, color }); return { id: 9, name }; },
+    playHistory: async (gameId, days) => {
+      writes.push({ playHistory: gameId ?? null, days });
+      return [{ gameId: 1, title: 'Alpha', startedAt: '2026-01-02T10:00:00Z', endedAt: '2026-01-02T11:00:00Z', durationSeconds: 3600 }];
+    },
+    routeProgress: {
+      list: async gameId => [{ id: 4, gameId, route: '主线', ending: '', achievedAt: null, notes: null, position: 0 }],
+      save: async (gameId, input) => { writes.push({ routeSave: gameId, input }); return { id: 5, gameId, route: input.route, ending: '', achievedAt: null, notes: null, position: 1 }; },
+      remove: async routeId => { writes.push({ routeRemove: routeId }); },
+    },
+    saveBackup: {
+      list: async gameId => [{ id: 'b1', createdAt: '2026-01-01T00:00:00Z', reason: 'manual', files: 3, bytes: 1024, sourcePath: 'SECRET' }],
+      create: async gameId => { writes.push({ backupCreate: gameId }); return { id: 'b2', createdAt: '2026-01-03T00:00:00Z', reason: 'manual', files: 4, bytes: 2048, sourcePath: 'SECRET' }; },
+      diff: async (gameId, beforeId, afterId) => { writes.push({ backupDiff: gameId, beforeId, afterId }); return { before: beforeId, after: afterId, added: [], removed: [], changed: [], unchanged: 3 }; },
+    },
   };
   return { writes, confirmations, deps, setConfirm: value => { confirmAnswer = value; }, getFolders: () => folders, execute: createToolExecutor(deps) };
 }
@@ -134,6 +148,7 @@ test('tool schema exposes no filesystem, shell, delete or credential tools', () 
   assert.deepEqual(TOOLS.map(t => t.function.name), [
     'list_games', 'get_game', 'get_stats', 'update_game', 'open_game', 'launch_game',
     'bulk_update', 'search_metadata', 'apply_metadata', 'manage_folder', 'create_tag',
+    'get_play_history', 'bulk_search_metadata', 'manage_route_progress', 'manage_save_backup',
   ]);
   const forbidden = /delete|remove_file|shell|exec|write_file|read_file|credential|secret|path/i;
   for (const tool of TOOLS) {

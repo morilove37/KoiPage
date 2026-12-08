@@ -1,5 +1,5 @@
 export type ViewMode = 'grid' | 'list';
-export type SortKey = 'title' | 'developer' | 'releaseDate' | 'rating' | 'lastPlayedAt' | 'playTime' | 'createdAt';
+export type SortKey = 'title' | 'developer' | 'releaseDate' | 'rating' | 'lastPlayedAt' | 'playTime' | 'createdAt' | 'manual';
 export type SortDirection = 'asc' | 'desc';
 export type InstallationFilter = 'all' | 'installed' | 'archived';
 import type { TagMatchMode } from './tag-filter';
@@ -38,7 +38,7 @@ export function parseLibraryPreferences(raw: string | null): LibraryPreferences 
   const p = object(item); const name = text(p.name).trim().slice(0,40);
   if (name && !presets.some(p => p.name === name)) presets.push({ name, filters: normalizeFilters(p.filters) });
  }
- return { viewMode: v.viewMode === 'list' ? 'list' : 'grid', sortKey: ['title','developer','releaseDate','rating','lastPlayedAt','playTime','createdAt'].includes(String(v.sortKey)) ? v.sortKey as SortKey : 'title', sortDirection: v.sortDirection === 'desc' ? 'desc' : 'asc', filters: normalizeFilters(v.filters), presets };
+ return { viewMode: v.viewMode === 'list' ? 'list' : 'grid', sortKey: ['title','developer','releaseDate','rating','lastPlayedAt','playTime','createdAt','manual'].includes(String(v.sortKey)) ? v.sortKey as SortKey : 'title', sortDirection: v.sortDirection === 'desc' ? 'desc' : 'asc', filters: normalizeFilters(v.filters), presets };
 }
 export function savePreset(p: LibraryPreferences, value: string): LibraryPreferences {
  const name = value.trim().slice(0,40); if (!name) return p;

@@ -54,7 +54,8 @@ export function MetadataRefreshPanel() {
       accept(await invoke<RefreshState>('metadata_refresh_status'));
       if (!disposed) setReady(true);
     })().catch(cause => { if (!disposed) setError(errorMessage(cause)); });
-    return () => { disposed = true; lifetime.current++; unlisten?.(); };
+    const lifetimeRef = lifetime;
+    return () => { disposed = true; lifetimeRef.current++; unlisten?.(); };
   }, [retry, applyState]);
 
   useEffect(() => { if (!active) setStopRequested(false); }, [active]);

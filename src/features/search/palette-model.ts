@@ -1,0 +1,118 @@
+/**
+ * 命令面板（Ctrl+K）的数据模型，纯函数零 React。
+ *
+ * 为什么把排序算法单独拆出来：面板里既混着游戏、页面，也混着一次性动作，
+ * 排序规则（前缀优先 → 包含 → 拼音）值得单独测，不必启动整个 UI。
+ */
+import { matchesPinyinSearch, needsSearchIndex } from '@/lib/pinyin-search';
+
+export interface PaletteItem {
+  id: string;
+  label: string;
+  hint?: string;
+  kind: 'game' | 'page' | 'action';
+  run: () => void;
+}
+
+/**
+ * 分数越高越靠前：
+ * 0 前缀命中 / 1 子串命中 / 2 拼音命中 / 3 无命中（不会返回）。
+ * 同分时用 kind 和原顺序兜底，保证排序稳定——面板每次重渲染顺序不变，
+ * 用户按下箭头时不会跳来跳去。
+ */
+const SCORE_PREFIX = 0;
+const SCORE_INCLUDES = 1;
+const SCORE_PINYIN = 2;
+const SCORE_NONE = 99;
+
+const KIND_WEIGHT: Record<PaletteItem['kind'], number> = {
+  // 动作类（新建、导入…）通常比翻页面更急，排在前面。
+  action: 0,
+  page: 1,
+  game: 2,
+};
+
+function scoreItem(item: PaletteItem, needle: string): number {
+  const label = item.label.toLowerCase();
+  if (label.startsWith(needle)) return SCORE_PREFIX;
+  if (label.includes(needle)) return SCORE_INCLUDES;
+  if (item.hint) {
+    const hint = item.hint.toLowerCase();
+    if (hint.startsWith(needle)) return SCORE_INCLUDES;
+    if (hint.includes(needle)) return SCORE_INCLUDES;
+  }
+  if (needsSearchIndex(needle) && (matchesPinyinSearch(item.label, needle) || (item.hint ? matchesPinyinSearch(item.hint, needle) : false))) {
+    return SCORE_PINYIN;
+  }
+  return SCORE_NONE;
+}
+
+/**
+ * 空查询直接给前 limit 条（调用方已按「页面 → 游戏」的顺序拼好）；
+ * 非空查询按分数排序，同分保留入参顺序。
+ */
+export function rankItems(items: readonly PaletteItem[], query: string, limit = 20): PaletteItem[] {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return items.slice(0, limit);
+  const scored: Array<{ item: PaletteItem; score: number; index: number }> = [];
+  items.forEach((item, index) => {
+    const score = scoreItem(item, needle);
+    if (score === SCORE_NONE) return;
+    scored.push({ item, score, index });
+  });
+  scored.sort((a, b) => {
+    if (a.score !== b.score) return a.score - b.score;
+    const kindDelta = KIND_WEIGHT[a.item.kind] - KIND_WEIGHT[b.item.kind];
+    if (kindDelta !== 0) return kindDelta;
+    return a.index - b.index;
+  });
+  return scored.slice(0, limit).map((entry) => entry.item);
+}
+
+/**
+ * 循环移动选中项。total 为 0 时返回 -1（没有可选中的东西），
+ * 其余情况按模运算绕圈：在最后一条按↓回到第一条。
+ */
+export function moveSelection(index: number, delta: number, total: number): number {
+  if (total <= 0) return -1;
+  if (index < 0) return delta >= 0 ? 0 : total - 1;
+  return ((index + delta) % total + total) % total;
+}
+
+/** 把游戏转成面板条目。取前 50 条由调用方决定，这里只管形状。 */
+export function gameToPaletteItem(game: { id: number; title: string; developer: string }, onOpenGame: (id: number) => void): PaletteItem {
+  return {
+    id: `game:${game.id}`,
+    label: game.title,
+    hint: game.developer || undefined,
+    kind: 'game',
+    run: () => onOpenGame(game.id),
+  };
+}
+
+export interface PalettePage {
+  path: string;
+  label: string;
+}
+
+/** 侧边栏的八个一级页面，与 routes/pages.tsx 保持一致。 */
+export const PALETTE_PAGES: readonly PalettePage[] = [
+  { path: '/home', label: '首页' },
+  { path: '/library', label: '游戏库' },
+  { path: '/insights', label: '统计' },
+  { path: '/player', label: '播放器' },
+  { path: '/tools', label: '工具' },
+  { path: '/tags', label: '标签' },
+  { path: '/friends', label: '好友' },
+  { path: '/settings', label: '设置' },
+];
+
+export function pageToPaletteItem(page: PalettePage, onNavigate: (path: string) => void): PaletteItem {
+  return {
+    id: `page:${page.path}`,
+    label: page.label,
+    hint: page.path,
+    kind: 'page',
+    run: () => onNavigate(page.path),
+  };
+}

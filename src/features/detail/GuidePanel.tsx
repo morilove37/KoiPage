@@ -171,9 +171,12 @@ function BoundTopics({ gameId, onOpenUrl }: BoundTopicsProps) {
   }, []);
 
   useEffect(() => {
-    alive.current = true;
+    const aliveRef = alive;
+    const listRef = listVersion;
+    const contentRef = contentVersion;
+    aliveRef.current = true;
     void loadTopics();
-    return () => { alive.current = false; listVersion.current++; contentVersion.current++; };
+    return () => { aliveRef.current = false; listRef.current++; contentRef.current++; };
   }, [loadTopics]);
 
   function toggleTopic(topicId: number): void {
@@ -283,8 +286,13 @@ function SubjectSearch({ gameId, onBindSubject }: SubjectSearchProps) {
   const searchVersion = useRef(0);
 
   useEffect(() => {
-    alive.current = true;
-    return () => { alive.current = false; searchVersion.current++; };
+    // Capture the ref objects: the cleanup only needs the identity, and the rule
+    // cannot tell a counter bump from a DOM node read. `useRef` never swaps the
+    // object, so the captured pair is the same ref the render reads.
+    const aliveRef = alive;
+    const versionRef = searchVersion;
+    aliveRef.current = true;
+    return () => { aliveRef.current = false; versionRef.current++; };
   }, []);
 
   useEffect(() => {

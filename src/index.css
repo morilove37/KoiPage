@@ -546,6 +546,35 @@ html.dark.wallpaper-active:not(.glass) #root > .bg-background {
    is what we want: `.tap`/`.lift` are opt-in behaviours, not defaults.
    ========================================================================== */
 
+/* Keep the reading position visible as the settings or tools page scrolls. */
+.section-nav {
+  --section-row: 2.25rem;
+  --section-gap: 0.125rem;
+  position: relative;
+  display: grid;
+  grid-auto-rows: var(--section-row);
+  gap: var(--section-gap);
+}
+
+.section-nav::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  top: calc((var(--section-row) - 1rem) / 2);
+  inset-inline-start: 0.25rem;
+  width: 3px;
+  height: 1rem;
+  border-radius: 999px;
+  background: hsl(var(--primary-text, var(--primary)));
+  transform: translateY(calc(var(--section-index) * (var(--section-row) + var(--section-gap))));
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .section-nav::after {
+    transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}
+
 /* One persistent selection surface travels between the sidebar rows. */
 .sidebar-slider {
   border: 1px solid transparent;
@@ -898,17 +927,17 @@ main:has(.section-page-header) {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .animate-page[data-page-slide="up"] { --page-slide-offset: 40px; }
-  .animate-page[data-page-slide="down"] { --page-slide-offset: -40px; }
+  .animate-page[data-page-slide="up"] { --page-slide-offset: 12px; }
+  .animate-page[data-page-slide="down"] { --page-slide-offset: -12px; }
 
   /* Start the slide when the routed content replaces the loading placeholder. */
   .animate-page[data-page-slide]:not(:has([data-route-loading])) {
-    animation: page-slide-in 230ms cubic-bezier(0.22, 1, 0.36, 1);
+    animation: page-slide-in 180ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 }
 
 @keyframes page-slide-in {
-  from { opacity: 0.2; transform: translateY(var(--page-slide-offset)); }
+  from { opacity: 0.65; transform: translateY(var(--page-slide-offset)); }
   to { opacity: 1; transform: none; }
 }
 

@@ -1,16 +1,12 @@
-/**
- * 实用工具页 — `/tools`.
- *
- * 启动增强与窗口缩放工具的集中配置：转区启动（内置 Locale Emulator）与
- * Magpie 窗口缩放。Magpie 功能介绍收在「窗口缩放」卡片右上角的小开关里，
- * 打开时才展开，避免长期占版面。卡片各自独立，其中一个出错不会影响其他卡片。
- */
-
+// i18n: 页面标题、五张工具卡片的标题与说明、解压结果提示与「扫描导入」按钮、
+// 「功能介绍」开关标签已接入 i18n；仍保留中文的是各工具子组件内部（ArchiveImportPanel /
+// LocaleToolSection / MagpieToolSection / DownloaderToolSection）以及解压文件夹名等用户数据。
 import { useEffect, useId, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { Button } from "@/components/ui/button";
 import { preloadedScanRoots, scanRootsList, settingsGet, settingsSet } from "@/lib/db";
+import { useLocaleStore, useTranslate } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { ArchiveImportPanel } from "@/features/scan/ArchiveImportPanel";
 import { setPendingScanRoots } from "@/features/scan/pendingScan";
@@ -70,22 +66,25 @@ function ToolCard({
 
 /** Small labelled switch used to fold the feature introduction away. */
 function FeatureIntroToggle({
+  label,
   checked,
   disabled,
   onToggle,
 }: {
+  label: string;
   checked: boolean;
   disabled: boolean;
   onToggle: () => void;
 }) {
+  const labelId = useId();
   return (
     <div className="flex items-center gap-2">
-      <span id="magpie-intro-label" className="text-xs text-muted-foreground">功能介绍</span>
+      <span id={labelId} className="text-xs text-muted-foreground">{label}</span>
       <button
         type="button"
         role="switch"
         aria-checked={checked}
-        aria-labelledby="magpie-intro-label"
+        aria-labelledby={labelId}
         disabled={disabled}
         onClick={onToggle}
         className={cn(
@@ -104,6 +103,9 @@ function FeatureIntroToggle({
 }
 
 export default function ToolsPage() {
+  const t = useTranslate();
+  // 中文用顿号、英文用逗号，所以列表连接符跟着当前语言走，而不是写死「、」。
+  const locale = useLocaleStore(state => state.locale);
   const navigate = useNavigate();
   const [introOpen, setIntroOpen] = useState(false);
   const [introLoaded, setIntroLoaded] = useState(false);
@@ -172,13 +174,13 @@ export default function ToolsPage() {
 
       <div className="flex min-w-0 flex-1 flex-col gap-4">
         <header className="page-header section-page-header -mt-6 -mb-2 pt-6 pb-2">
-          <h1 className="text-xl font-semibold">实用工具</h1>
+          <h1 className="text-xl font-semibold">{t('page.tools.title')}</h1>
         </header>
 
         <ToolCard
           id="tools-archive"
-          title="游戏解压"
-          description="拖入压缩包解压并导入。成功后原压缩包移入回收站。"
+          title={t('tools.unzip')}
+          description={t('tools.unzipDescription')}
         >
           <ArchiveImportPanel
             defaultDestination={scanRoots[0] ?? ""}
@@ -188,14 +190,16 @@ export default function ToolsPage() {
           {extractedRoots.length > 0 ? (
             <div className="mt-4 border-t border-border pt-4">
               <p className="text-xs leading-relaxed text-muted-foreground">
-                已解压 {extractedRoots.length} 个文件夹：
-                {extractedRoots.map((root) => root.split(/[\\/]/).pop() ?? root).join("、")}
+                {t('tools.extracted', {
+                  count: extractedRoots.length,
+                  names: extractedRoots.map((root) => root.split(/[\\/]/).pop() ?? root).join(locale === 'en' ? ', ' : '、'),
+                })}
               </p>
               <p className="mt-1 text-xs text-muted-foreground">
-                原压缩包已移入回收站，需要恢复原文件时请到回收站还原。
+                {t('tools.extractedHint')}
               </p>
               <Button className="mt-2" onClick={scanExtracted}>
-                扫描解压出的启动文件并导入
+                {t('tools.scanImported')}
               </Button>
             </div>
           ) : null}
@@ -203,33 +207,33 @@ export default function ToolsPage() {
 
         <ToolCard
           id="tools-downloader"
-          title="多线程下载"
-          description="输入直连下载网址，选择保存位置并发起分段下载。"
+          title={t('tools.download')}
+          description={t('tools.downloadDescription')}
         >
           <DownloaderToolSection />
         </ToolCard>
 
         <ToolCard
           id="tools-locale"
-          title="转区启动"
-          description="使用 Locale Emulator 以日语区域启动游戏。"
+          title={t('tools.localeEmulator')}
+          description={t('tools.localeDescription')}
         >
           <LocaleToolSection />
         </ToolCard>
 
         <ToolCard
           id="tools-luna"
-          title="游戏翻译"
-          description="使用 LunaTranslator 提取并翻译游戏文本。"
+          title={t('tools.translate')}
+          description={t('tools.translateDescription')}
         >
           <LunaToolSection />
         </ToolCard>
 
         <ToolCard
           id="tools-magpie"
-          title="窗口缩放"
-          description="使用 Magpie 放大游戏窗口。"
-          action={<FeatureIntroToggle checked={introOpen} disabled={!introLoaded} onToggle={() => void toggleIntro()} />}
+          title={t('tools.windowScale')}
+          description={t('tools.windowScaleDescription')}
+          action={<FeatureIntroToggle label={t('tools.featureIntro')} checked={introOpen} disabled={!introLoaded} onToggle={() => void toggleIntro()} />}
         >
           <MagpieToolSection />
           {introOpen ? (

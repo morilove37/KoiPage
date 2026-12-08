@@ -1,0 +1,136 @@
+/**
+ * 「标签」分区。
+ *
+ * 从 `GameDetailPage.tsx` 原样搬出，行为不变。这里刻意保留「点标签跳到
+ * 标签管理」的 Link：详情页只负责展示与编辑归属，标签本身的重命名/合并
+ * 归标签管理页，跳过去才有一致的上下文。
+ */
+
+import type { ReactNode } from 'react';
+import { Link } from 'react-router-dom';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Field, Input } from '@/components/ui/input';
+import { TagSelector } from '../TagSelector';
+import { DetailLoadStatus } from './shared';
+import type { Tag } from '@/types/game';
+
+export interface TagsTabProps {
+  tags: Tag[];
+  allTags: Tag[];
+  selectedTagIds: number[];
+  onSelectedTagIdsChange: (next: number[]) => void;
+  newTagName: string;
+  onNewTagNameChange: (value: string) => void;
+  pendingTagNames: string[];
+  onPendingTagNamesChange: (update: (current: string[]) => string[]) => void;
+  tagError: string | null;
+  onTagErrorChange: (value: string | null) => void;
+  onAddTag: () => void;
+  tagCatalogReady: boolean;
+  tagCatalog: { loading: boolean; error: string | null; retry: () => void };
+  saving: boolean;
+  sectionActions: (section: 'tags', label: string) => ReactNode;
+  translateTag: (name: string) => string;
+}
+
+export function TagsTab({
+  tags, allTags, selectedTagIds, onSelectedTagIdsChange,
+  newTagName, onNewTagNameChange, pendingTagNames, onPendingTagNamesChange,
+  tagError, onTagErrorChange, onAddTag, tagCatalogReady, tagCatalog, saving, sectionActions, translateTag: t,
+}: TagsTabProps) {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>标签</CardTitle>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-3">
+        <p className="text-xs text-muted-foreground">
+          点击标签，前往左侧「标签管理」中的对应位置，查看使用该标签的作品。
+        </p>
+        <div className="flex flex-wrap gap-2">
+          {tags.map(tag => (
+            <Link
+              key={tag.id}
+              to={`/tags?tagId=${tag.id}`}
+              title={`前往标签管理中的「${t(tag.name)}」`}
+              className="rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <Badge color={tag.color} variant="outline" className="px-3 py-1.5 hover:bg-accent">
+                <span title={tag.name}>{t(tag.name)}</span>
+              </Badge>
+            </Link>
+          ))}
+          {tagCatalogReady && tags.length === 0 ? <p className="text-xs text-muted-foreground">这个游戏还没有标签。</p> : null}
+        </div>
+        {!tagCatalogReady ? <DetailLoadStatus label="正在载入标签…" error={tagCatalog.error} onRetry={tagCatalog.retry} /> : null}
+        <fieldset disabled={saving || !tagCatalogReady} className="flex min-w-0 flex-col gap-3 rounded-md border border-border p-3">
+          <legend className="px-1 text-sm font-medium">添加标签</legend>
+          <form
+            className="flex flex-wrap items-end gap-2"
+            onSubmit={event => { event.preventDefault(); onAddTag(); }}
+          >
+            <Field label="标签名称" className="min-w-40 flex-1">
+              <Input
+                value={newTagName}
+                onChange={event => { onNewTagNameChange(event.target.value); onTagErrorChange(null); }}
+                onKeyDown={event => {
+                  // 中文输入法用 Enter 上屏，此时不能当成「提交」。
+                  if (event.key === 'Enter' && event.nativeEvent.isComposing) event.preventDefault();
+                }}
+                placeholder="输入新标签或已有标签的名称"
+                aria-invalid={tagError ? true : undefined}
+                aria-describedby={tagError ? 'game-tag-error' : undefined}
+              />
+            </Field>
+            <Button type="submit" disabled={!newTagName.trim()}>添加标签</Button>
+          </form>
+          {tagError ? <p id="game-tag-error" role="alert" className="text-xs text-destructive">{tagError}</p> : null}
+          {pendingTagNames.length > 0 ? (
+            <div className="flex flex-wrap gap-2" aria-label="待保存的新标签">
+              {pendingTagNames.map(name => (
+                <Badge key={name} variant="outline" className="gap-2 px-2.5 py-1">
+                  {name}<span className="text-muted-foreground">未保存</span>
+                  <button
+                    type="button"
+                    aria-label={`移除待保存标签「${name}」`}
+                    className="rounded px-1 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    onClick={() => onPendingTagNamesChange(current => current.filter(item => item !== name))}
+                  >×</button>
+                </Badge>
+              ))}
+            </div>
+          ) : null}
+          <div className="flex flex-col gap-2">
+            <details className="group rounded-md border border-border" data-tag-picker>
+              <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 rounded-md px-3 py-2 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+                <span className="font-medium">可选标签</span>
+                <span className="text-muted-foreground">
+                  共 {allTags.length} 个 · 已选 {allTags.filter(tag => selectedTagIds.includes(tag.id)).length} 个
+                </span>
+                <span className="ml-auto inline-flex items-center gap-1 text-muted-foreground">
+                  <span className="group-open:hidden">展开</span>
+                  <span className="hidden group-open:inline">收起</span>
+                  <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" className="size-3 transition-transform group-open:rotate-180 motion-reduce:transition-none">
+                    <path d="m4 6 4 4 4-4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </span>
+              </summary>
+              <div className="flex flex-col gap-2 border-t border-border px-3 py-3">
+                <p className="text-xs text-muted-foreground">点击标签添加或移除</p>
+                <TagSelector
+                  allTags={allTags.map(tag => ({ ...tag, name: t(tag.name) }))}
+                  selectedIds={selectedTagIds}
+                  onChange={onSelectedTagIdsChange}
+                  emptyHint="还没有已有标签，可在上方输入名称添加。"
+                />
+              </div>
+            </details>
+          </div>
+        </fieldset>
+        {sectionActions('tags', '保存标签')}
+      </CardContent>
+    </Card>
+  );
+}

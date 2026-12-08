@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { settingsGet, settingsSet, type MetadataProvider } from '@/lib/db';
 import { ALL_PROVIDERS, PROVIDER_LABELS, errorMessage } from './fields';
 import { ENABLED_SOURCES_KEY, normalizeEnabledSources } from './preferences';
@@ -9,6 +9,9 @@ export function SearchSourcesSettings({ onChange }: { onChange?: (sources: Metad
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The callback only reports persisted state; its identity must not reload it.
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
   useEffect(() => {
     let alive = true;
     void settingsGet(ENABLED_SOURCES_KEY).then(value => {
@@ -16,10 +19,9 @@ export function SearchSourcesSettings({ onChange }: { onChange?: (sources: Metad
       const sources = normalizeEnabledSources(value);
       setEnabled(sources);
       setLoaded(true);
-      onChange?.(sources);
+      onChangeRef.current?.(sources);
     }).catch(cause => { if (alive) setError(errorMessage(cause)); });
     return () => { alive = false; };
-    // The callback only reports persisted state; its identity must not reload it.
   }, []);
 
   async function toggle(provider: MetadataProvider, checked: boolean) {

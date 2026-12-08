@@ -851,6 +851,157 @@ pub async fn auto_backup(
     Ok(Some(snapshot))
 }
 
+/// One file whose content differs between two snapshots.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffEntry {
+    pub path: String,
+    pub before_bytes: Option<u64>,
+    pub after_bytes: Option<u64>,
+}
+
+/// Comparison of two snapshots of the same game.
+///
+/// `added` are files only in the newer snapshot, `removed` only in the older one,
+/// and `changed` exist in both with a different digest. Timestamps are reported so
+/// the UI can label the two sides without a second lookup.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotDiff {
+    pub before: Snapshot,
+    pub after: Snapshot,
+    pub added: Vec<DiffEntry>,
+    pub removed: Vec<DiffEntry>,
+    pub changed: Vec<DiffEntry>,
+    /// Files present in both with an identical digest.
+    pub unchanged: usize,
+}
+
+/// Compare two manifests by path, matching case-insensitively.
+///
+/// Windows game saves are case-insensitive on disk, so `Save01.sav` and
+/// `save01.sav` are the same file and must not show up as a remove plus an add.
+/// Path → entry, keyed case-insensitively.
+///
+/// A closure cannot express the borrow it needs here: the map holds references
+/// into `manifest`, and closure lifetime elision gives the return type an
+/// independent lifetime. A named function states it.
+fn index_by_path<'a>(
+    manifest: &'a Manifest,
+) -> std::collections::HashMap<String, &'a Entry> {
+    manifest
+        .entries
+        .iter()
+        .map(|entry| (entry.path.to_lowercase(), entry))
+        .collect()
+}
+
+fn compare(before: &Manifest, after: &Manifest) -> (Vec<DiffEntry>, Vec<DiffEntry>, Vec<DiffEntry>, usize) {
+    let old = index_by_path(before);
+    let new = index_by_path(after);
+
+    let mut added = Vec::new();
+    let mut removed = Vec::new();
+    let mut changed = Vec::new();
+    let mut unchanged = 0usize;
+
+    for (key, entry) in &new {
+        match old.get(key) {
+            None => added.push(DiffEntry {
+                path: entry.path.clone(),
+                before_bytes: None,
+                after_bytes: Some(entry.size),
+            }),
+            Some(previous) if previous.sha256 != entry.sha256 || previous.size != entry.size => {
+                changed.push(DiffEntry {
+                    path: entry.path.clone(),
+                    before_bytes: Some(previous.size),
+                    after_bytes: Some(entry.size),
+                })
+            }
+            Some(_) => unchanged += 1,
+        }
+    }
+    for (key, entry) in &old {
+        if !new.contains_key(key) {
+            removed.push(DiffEntry {
+                path: entry.path.clone(),
+                before_bytes: Some(entry.size),
+                after_bytes: None,
+            });
+        }
+    }
+    for list in [&mut added, &mut removed, &mut changed] {
+        list.sort_by(|a, b| a.path.to_lowercase().cmp(&b.path.to_lowercase()));
+    }
+    (added, removed, changed, unchanged)
+}
+
+/// `save_backup_diff` — what changed between two snapshots of one game.
+#[tauri::command]
+pub async fn save_backup_diff(
+    app: AppHandle,
+    game_id: i64,
+    before_id: String,
+    after_id: String,
+) -> CmdResult<SnapshotDiff> {
+    let state = app.state::<RunningGames>();
+    let _guard = state.1.lock().await;
+    for id in [&before_id, &after_id] {
+        if !valid_id(id) {
+            return Err(error("备份标识无效"));
+        }
+    }
+    let root = storage_root(&app).await?.join(game_id.to_string());
+    let before = read_manifest(&root.join(&before_id))?;
+    let after = read_manifest(&root.join(&after_id))?;
+    let (added, removed, changed, unchanged) = compare(&before, &after);
+    Ok(SnapshotDiff {
+        before: before.snapshot,
+        after: after.snapshot,
+        added,
+        removed,
+        changed,
+        unchanged,
+    })
+}
+
+/// `save_backup_inspect` — one snapshot's file list, for the detail drawer.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotFile {
+    pub path: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+/// `save_backup_files` — every file in one snapshot, largest first.
+#[tauri::command]
+pub async fn save_backup_files(
+    app: AppHandle,
+    game_id: i64,
+    snapshot_id: String,
+) -> CmdResult<Vec<SnapshotFile>> {
+    let state = app.state::<RunningGames>();
+    let _guard = state.1.lock().await;
+    if !valid_id(&snapshot_id) {
+        return Err(error("备份标识无效"));
+    }
+    let root = storage_root(&app).await?.join(game_id.to_string());
+    let manifest = read_manifest(&root.join(snapshot_id))?;
+    let mut files: Vec<SnapshotFile> = manifest
+        .entries
+        .into_iter()
+        .map(|entry| SnapshotFile {
+            path: entry.path,
+            size: entry.size,
+            sha256: entry.sha256,
+        })
+        .collect();
+    files.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.path.cmp(&b.path)));
+    Ok(files)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
