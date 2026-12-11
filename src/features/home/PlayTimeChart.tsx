@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { CoverImage } from "@/components/ui/cover-image";
@@ -6,12 +6,14 @@ import { GeometryIcon } from "@/components/ui/geometry-icon";
 import { Tabs } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
 import { startVisibilityInterval } from "@/lib/visibility-interval";
-import type { Game } from "@/types/game";
+import type { Game, PlaySession } from "@/types/game";
 import { buildPlayTimeSummary, formatPlayDuration as duration, movePlayTimePeriod, playTimePeriodWindow, playTimeWindow } from "./play-time";
 import type { PlayTimePeriod } from "./play-time";
-import { PlayTimeCalendar } from "./PlayTimeCalendar";
-import { MonthlyReview } from "./MonthlyReview";
 import { usePeriodSessions } from "./use-period-sessions";
+import "./play-time-chart.css";
+
+const PlayTimeCalendar = lazy(() => import("./PlayTimeCalendar").then(module => ({ default: module.PlayTimeCalendar })));
+const MonthlyReview = lazy(() => import("./MonthlyReview").then(module => ({ default: module.MonthlyReview })));
 
 const PERIODS = [
   { value: "day", label: "本日" },
@@ -22,6 +24,22 @@ const UNITS = { day: "日", week: "周", month: "月" } as const;
 
 function chartMaximum(value: number): number {
   return [60, 300, 900, 1800, 3600].find(step => step >= value) ?? Math.ceil(value / 3600) * 3600;
+}
+
+function useChartSessions(bounds: ReturnType<typeof playTimeWindow>, refreshKey: string, attempt: number, setNow: (date: Date) => void, enabled = true) {
+  const { start, end } = bounds;
+  const { sessions, error, loading } = usePeriodSessions(bounds, refreshKey, attempt, setNow, enabled);
+  const previous = useRef<{ start: string; end: string; sessions: PlaySession[] } | null>(null);
+  useLayoutEffect(() => {
+    if (enabled && !loading && error === null) previous.current = { start, end, sessions };
+  }, [enabled, start, end, sessions, loading, error]);
+
+  // Keep the same buckets mounted while refreshing their range so focus and bar heights survive.
+  const cached = previous.current;
+  if (enabled && loading && cached?.start === start && cached.end === end) {
+    return { sessions: cached.sessions, error, loading: false };
+  }
+  return { sessions, error, loading };
 }
 
 export function PlayTimeChart({ games, refreshKey }: { games: Game[]; refreshKey: string }) {
@@ -40,8 +58,8 @@ export function PlayTimeChart({ games, refreshKey }: { games: Game[]; refreshKey
   const isCurrent = selectedWindow.start === currentWindow.start;
   // The overview runs through today, and every series clips at the current time.
   const needsHistory = selectedWindow.start < overviewWindow.start;
-  const overview = usePeriodSessions(overviewWindow, refreshKey, attempt, setNow);
-  const history = usePeriodSessions(selectedWindow, refreshKey, attempt, setNow, needsHistory);
+  const overview = useChartSessions(overviewWindow, refreshKey, attempt, setNow);
+  const history = useChartSessions(selectedWindow, refreshKey, attempt, setNow, needsHistory);
   const { sessions, loading, error } = needsHistory ? history : overview;
 
   useEffect(() => {
@@ -108,7 +126,7 @@ export function PlayTimeChart({ games, refreshKey }: { games: Game[]; refreshKey
       : <div aria-label={`${periodLabel}游玩时长图表`}>
         <p data-selected-period-total data-total-seconds={current.totalSeconds} className="mt-3 text-xs font-semibold tabular-nums">{periodLabel}累计 · {duration(current.totalSeconds)}</p>
         <p className="mt-1 text-[11px] text-muted-foreground">{period === "day" ? "按小时统计" : period === "week" ? "周一至周日 · 按天统计" : `${rangeStart.getMonth() + 1} 月 · 按天统计`} · {current.gameCount} 部游戏 · {current.activeDays} 天游玩</p>
-        <div className="mt-4 flex gap-2">
+        <div key={period} data-play-time-plot className="mt-4 flex gap-2">
           <div aria-hidden="true" className="flex h-36 w-10 shrink-0 flex-col justify-between text-[10px] tabular-nums text-muted-foreground"><span>{axisLabel(maximum)}</span><span>{axisLabel(maximum / 2)}</span><span>0</span></div>
           <div className="relative min-w-0 flex-1">
             <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 flex h-36 flex-col justify-between border-b border-border"><span className="border-t border-dashed border-border/70" /><span className="border-t border-dashed border-border/50" /><span /></div>
@@ -121,7 +139,7 @@ export function PlayTimeChart({ games, refreshKey }: { games: Game[]; refreshKey
                   title={`${bucket.description} · ${duration(bucket.seconds)}`} onClick={() => setSelectedStart(bucket.start)}
                   className="group relative min-w-0 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-card">
                   <span className="flex h-36 items-end justify-center px-px">
-                    <span data-play-time-fill className={cn("block w-full max-w-10 rounded-t-sm motion-safe:transition-colors motion-safe:duration-160", active ? "bg-primary" : "bg-primary/40 group-hover:bg-primary/75")}
+                    <span data-play-time-fill className={cn("block w-full max-w-10 rounded-t-sm", active ? "bg-primary" : "bg-primary/40 group-hover:bg-primary/75")}
                       style={{ height: `${bucket.seconds / maximum * 100}%`, minHeight: bucket.seconds > 0 ? 3 : 0 }} />
                   </span>
                   <span aria-hidden="true" className={cn("mt-1.5 block rounded-sm text-[9px] tabular-nums motion-safe:transition-colors motion-safe:duration-160", active ? "bg-primary/10 font-semibold text-primary" : "text-muted-foreground", !showLabel && "invisible")}>{bucket.label}</span>
@@ -142,9 +160,11 @@ export function PlayTimeChart({ games, refreshKey }: { games: Game[]; refreshKey
         </section>
       </div>}
     <p className="mt-3 text-[10px] leading-relaxed text-muted-foreground">按本机时间统计已结束的记录，跨日时长拆分到对应日期；游戏退出后自动刷新。点击柱子查看具体时长。</p>
-    {calendarOpen ? <PlayTimeCalendar games={games} refreshKey={refreshKey} onClose={() => { setCalendarOpen(false); calendarButton.current?.focus({ preventScroll: true }); }} /> : null}
-    {monthlyOpen ? <MonthlyReview now={now} setNow={setNow} gamesById={gamesById} refreshKey={refreshKey}
-      currentMonth={summary.month} currentLoading={overview.loading} currentError={overview.error}
-      retryCurrent={() => setAttempt(value => value + 1)} onClose={() => setMonthlyOpen(false)} /> : null}
+    <Suspense fallback={null}>
+      {calendarOpen ? <PlayTimeCalendar games={games} refreshKey={refreshKey} onClose={() => { setCalendarOpen(false); calendarButton.current?.focus({ preventScroll: true }); }} /> : null}
+      {monthlyOpen ? <MonthlyReview now={now} setNow={setNow} gamesById={gamesById} refreshKey={refreshKey}
+        currentMonth={summary.month} currentLoading={overview.loading} currentError={overview.error}
+        retryCurrent={() => setAttempt(value => value + 1)} onClose={() => setMonthlyOpen(false)} /> : null}
+    </Suspense>
   </section>;
 }

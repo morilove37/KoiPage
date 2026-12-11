@@ -6,6 +6,7 @@
  * `form` 可能已经被别的字段改过，用旧闭包值会丢掉那部分改动。
  */
 
+import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -14,6 +15,7 @@ import { PathInput } from '@/components/ui/path-input';
 import { ArchivePanel } from '@/features/installation/ArchivePanel';
 import { LaunchPresetPanel } from '@/features/launch/LaunchPresetPanel';
 import { LaunchProfilePanel } from '@/features/launch/LaunchProfilePanel';
+import { patchList } from '@/features/patches/api';
 import type { DetailSection } from '../detail-edits';
 import { isScriptPath } from './form-state';
 import type { FormState } from './form-state';
@@ -26,12 +28,28 @@ export interface FilesTabProps {
   saving: boolean;
   choosingLauncher: boolean;
   onOpenInstallFolder: () => void;
+  onOpenPatches?: () => void;
   sectionActions: (section: DetailSection, label: string) => ReactNode;
 }
 
 export function FilesTab({
-  gameId, form, onFormChange, error, saving, choosingLauncher, onOpenInstallFolder, sectionActions,
+  gameId, form, onFormChange, error, saving, choosingLauncher, onOpenInstallFolder, onOpenPatches, sectionActions,
 }: FilesTabProps) {
+  const [patchSummary, setPatchSummary] = useState<{ enabled: number; total: number } | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    void patchList(gameId)
+      .then((list) => {
+        if (!alive) return;
+        const enabled = list.filter((p) => p.status === 'enabled').length;
+        setPatchSummary({ enabled, total: list.length });
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [gameId]);
   return (
     <>
       <Card>
@@ -100,6 +118,20 @@ export function FilesTab({
         </CardContent>
       </Card>
       <ArchivePanel key={gameId} gameId={gameId} />
+      {onOpenPatches ? (
+        <Card>
+          <CardContent className="flex flex-wrap items-center justify-between gap-2 py-3 text-xs">
+            <span className="text-muted-foreground">
+              {patchSummary && patchSummary.total > 0
+                ? `补丁管理：已启用 ${patchSummary.enabled} 个补丁（共记录 ${patchSummary.total} 个）`
+                : '补丁管理：可查找汉化/R18/官方补丁，支持安全备份、差分与一键回滚'}
+            </span>
+            <Button size="sm" variant="outline" onClick={onOpenPatches}>
+              管理 / 查找补丁
+            </Button>
+          </CardContent>
+        </Card>
+      ) : null}
     </>
   );
 }

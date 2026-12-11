@@ -1,16 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 
 import { useInstallationStore } from '@/features/installation/store';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useToast } from '@/components/Toast';
+import { cn } from '@/lib/utils';
 import { gamesStats, gameUpdate } from '@/lib/db';
 import { useGameLauncher } from '@/features/launch/useGameLauncher';
 import { useAppStore } from '@/store/app';
 import { GAME_STATUSES, GAME_STATUS_LABELS, formatPlayTime, isFavorite } from '@/types/game';
-import type { Game, Tag } from '@/types/game';
+import type { Game, GameStatus, Tag } from '@/types/game';
 import { takePendingScanRoots } from '@/features/scan/pendingScan';
+import { transitionLibraryFolder } from '@/lib/game-detail-transition';
 
 import { gamesBatchUpdate, libraryOrderReset, libraryOrderSet } from './api';
 import type { LibraryBatchPatch } from './api';
@@ -21,14 +22,15 @@ import { useInfiniteReveal } from './use-infinite-reveal';
 import { folderStatistics, replaceFolderGames, resetEmptyFolder, canResetFolder, moveFolder } from './folder-operations';
 import { useFolderDrag } from './useFolderDrag';
 import { useManualOrder } from './useManualOrder';
-import { assignFolder, groupBySociety, societyIdentity, getFolderMode, selectFolderMode } from './folders';
-import { loadMoreLibraryGames, setLibraryGames, setLibraryStats, useLibraryDataStore } from './data-store';
+import { assignFolder, folderPath, groupBySociety, societyIdentity, getFolderMode, selectFolderMode } from './folders';
+import { loadMoreLibraryGames, refreshLibraryData, setLibraryGames, setLibraryStats, useLibraryDataStore } from './data-store';
 import { filterLibraryGames, libraryRenderScope } from './library-filter';
 import { sortLibraryGames } from './library-sort';
 import { toggleTagId } from './tag-filter';
 import type { TagMatchMode } from './tag-filter';
 import { LibraryHeader } from './LibraryHeader';
 import { LibraryFilterBar } from './LibraryFilterBar';
+import type { LibraryFilterBarHandle } from './LibraryFilterBar';
 import { LibrarySelectionBar } from './LibrarySelectionBar';
 import { LibraryResults } from './LibraryResults';
 import { LibraryFolderSection } from './LibraryFolderSection';
@@ -39,27 +41,52 @@ import { useImportQueue } from './useImportQueue';
 import { useLibraryContextMenu } from './useLibraryContextMenu';
 import { useLibraryKeyboard } from './useLibraryKeyboard';
 import { useLibraryReload } from './useLibraryReload';
+import { useLibraryResultMotion } from './useLibraryResultMotion';
 import { useLibrarySelection } from './useLibrarySelection';
 import { useLibraryTags } from './useLibraryTags';
-import { BacklogPanel } from '@/features/backlog/BacklogPanel';
+import { BacklogDisclosure } from '@/features/backlog/BacklogDisclosure';
+import { useBacklogDrop } from '@/features/backlog/useBacklogDrop';
 import { buildSuggestions } from '@/features/search/suggestions';
 import { clearHistory, forgetHistory, loadHistory, recordHistory } from '@/features/search/history';
 
-let libraryScrollTop = 0;
-let folderScrollTop = 0;
+const libraryScrollPositions = new Map<string, { top: number; left: number }>();
 const rememberedRenderCounts = new Map<string, number>();
+const EMPTY_TAGS: Tag[] = [];
+const STATUS_DOTS: Record<GameStatus, string> = {
+  unplayed: 'bg-slate-400',
+  wishlist: 'bg-pink-400',
+  playing: 'bg-sky-400',
+  completed: 'bg-emerald-400',
+  on_hold: 'bg-amber-400',
+  dropped: 'bg-rose-400',
+};
+
+/**
+ * `history.state.idx` 作为文件夹进出的深度标记写进 DOM，供过渡动画判断方向。
+ *
+ * React Router 在首次进入时可能把 `idx` 留成 `NaN`（`state` 被别的代码整体
+ * 覆盖过就会这样）。直接渲染会让 React 报 `Received NaN for the
+ * data-folder-history attribute`，而且属性值变成字符串 `"NaN"`，读它的代码
+ * 会当成一个有效的深度。这里统一收成 `undefined`，属性就不会出现在 DOM 上。
+ */
+function folderHistoryIndex(): number | undefined {
+  const idx = (window.history.state as { idx?: unknown } | null)?.idx;
+  return typeof idx === 'number' && Number.isFinite(idx) ? idx : undefined;
+}
 
 export default function LibraryPage({ folderPage = false }: { folderPage?: boolean }) {
   const navigate = useNavigate();
   const location = useLocation();
   const [folderParams, setFolderParams] = useSearchParams();
+  const folderView = folderPage ? folderParams.toString() : undefined;
+  const scrollKey = folderView === undefined ? 'library' : `folders:${folderView}`;
   const folderTab = folderParams.get('tab') === 'custom' ? 'custom' : folderParams.get('tab') === 'status' ? 'status' : 'society';
   const activeFolder = folderTab === 'custom' ? folderParams.get('folder') ?? '' : '';
   const activeSociety = folderParams.get('society');
   const statusParam = folderParams.get('status');
   const activeStatus = statusParam && (statusParam === 'waiting' || GAME_STATUSES.some(status => status === statusParam)) ? statusParam : null;
   const customFolderView = folderPage && folderTab === 'custom' && Boolean(activeFolder);
-  const setActiveFolder = (id: string) => setFolderParams({ tab: 'custom', folder: id });
+  const insideFolder = customFolderView || (folderTab === 'status' ? activeStatus !== null : activeSociety !== null);
   const { viewMode, sortKey, sortDirection, filters, presets } = useAppStore((s) => s.library);
   const setViewMode = useAppStore((s) => s.setViewMode);
   const setSort = useAppStore((s) => s.setSort);
@@ -106,9 +133,17 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
   /** Multi-select filters read as sets; `status` / `developer` are arrays. */
   const statuses = status;
   const archived = useInstallationStore(state => state.archived);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const { animateResults, holdResultMotion, stopResultMotion } = useLibraryResultMotion(rootRef, scrollKey);
   const setFilter = <K extends keyof LibraryFilters>(key: K, value: LibraryFilters[K] | ((current: LibraryFilters[K]) => LibraryFilters[K])) => {
     const current = useAppStore.getState().library.filters;
-    setLibraryFilters({ ...current, [key]: typeof value === 'function' ? value(current[key]) : value });
+    const next = { ...current, [key]: typeof value === 'function' ? value(current[key]) : value };
+    if (key === 'search') {
+      stopResultMotion();
+      setLibraryFilters(next);
+    } else {
+      animateResults(() => setLibraryFilters(next));
+    }
   };
   const setSearch = (value: string) => setFilter('search', value);
   const setFavoriteOnly = (value: boolean | ((current: boolean) => boolean)) => setFilter('favoriteOnly', value);
@@ -135,8 +170,9 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
   }, [developerParam]);
   const setActiveTagIds = useCallback((value: number[] | ((current: number[]) => number[])) => {
     const current = useAppStore.getState().library.filters;
-    setLibraryFilters({ ...current, activeTagIds: typeof value === 'function' ? value(current.activeTagIds) : value });
-  }, [setLibraryFilters]);
+    const activeTagIds = typeof value === 'function' ? value(current.activeTagIds) : value;
+    animateResults(() => setLibraryFilters({ ...current, activeTagIds }));
+  }, [animateResults, setLibraryFilters]);
   const setTagMode = (value: TagMatchMode) => setFilter('tagMode', value);
   /** Chip click and dropdown edits funnel through the same toggle. */
   const toggleTagFilter = useCallback((tagId: number) => {
@@ -146,7 +182,6 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
   const [batchStatus, setBatchStatus] = useState('');
   const [batchTag, setBatchTag] = useState('');
   const [metadataEditGame, setMetadataEditGame] = useState<Game | null>(null);
-  const rootRef = useRef<HTMLDivElement>(null);
   /**
    * Grid container, read on demand to translate ArrowUp/ArrowDown into "one
    * visual row" instead of "one item". Reading `grid-template-columns` at key
@@ -160,24 +195,42 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
     const count = tracks.split(' ').filter(Boolean).length;
     return count > 0 ? count : 1;
   };
-  const restoredScroll = useRef(false);
-  useEffect(() => {
+  const restoredScroll = useRef<string>();
+  const rememberScroll = useCallback((main: HTMLElement) => {
+    libraryScrollPositions.delete(scrollKey);
+    libraryScrollPositions.set(scrollKey, { top: main.scrollTop, left: main.scrollLeft });
+    if (libraryScrollPositions.size > 120) libraryScrollPositions.delete(libraryScrollPositions.keys().next().value!);
+  }, [scrollKey]);
+  useLayoutEffect(() => {
+    if (loading || restoredScroll.current === scrollKey) return;
+    const { top, left } = libraryScrollPositions.get(scrollKey) ?? { top: 0, left: 0 };
+    // The incoming page snapshot should start at the saved position.
+    rootRef.current?.closest('main')?.scrollTo({ top, left, behavior: 'instant' });
+    restoredScroll.current = scrollKey;
+  }, [loading, scrollKey]);
+  useLayoutEffect(() => {
     const main = rootRef.current?.closest('main');
     if (!main) return;
-    const remember = () => { if (folderPage) folderScrollTop = main.scrollTop; else libraryScrollTop = main.scrollTop; };
-    main.addEventListener('scroll', remember);
-    return () => { main.removeEventListener('scroll', remember); };
-  }, [folderPage]);
-  useEffect(() => {
-    if (loading || restoredScroll.current) return;
-    const saved = folderPage ? folderScrollTop : libraryScrollTop;
-    const frame = requestAnimationFrame(() => {
-      const main = rootRef.current?.closest('main');
-      if (main) main.scrollTop = saved;
-      restoredScroll.current = true;
+    const remember = () => { if (restoredScroll.current === scrollKey) rememberScroll(main); };
+    main.addEventListener('scroll', remember, { passive: true });
+    return () => main.removeEventListener('scroll', remember);
+  }, [rememberScroll, scrollKey]);
+
+  const changeFolderView = (params: Record<string, string>, returning: boolean, prepare?: () => void) => {
+    const next = new URLSearchParams(params);
+    const view = next.toString();
+    if (view === folderView) {
+      prepare?.();
+      return;
+    }
+    const main = rootRef.current?.closest('main');
+    if (main) rememberScroll(main);
+    stopResultMotion();
+    transitionLibraryFolder(view, returning, () => {
+      prepare?.();
+      setFolderParams(next);
     });
-    return () => cancelAnimationFrame(frame);
-  }, [loading, folderPage]);
+  };
   const [scanOpen, setScanOpen] = useState(false);
   // Both extracted folders and files dropped on Home reuse the import review.
   const [pendingScanPaths, setPendingScanPaths] = useState<string[] | null>(null);
@@ -198,9 +251,18 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
   const toast = useToast();
   // A new call restarts the toast even when the message is identical.
   const setImportNotice = useCallback((message: string | null) => { if (message) toast(message); }, [toast]);
+  const { target: backlogTarget, ...backlogDrop } = useBacklogDrop(setImportNotice);
   const [shareOpen, setShareOpen] = useState(false);
   /** The `?` shortcut and the header button both open this cheat sheet. */
   const [keyboardHelp, setKeyboardHelp] = useState(false);
+  /**
+   * 工具栏的键盘入口。
+   *
+   * `/` 与 `Shift+F` 要从全局快捷键里把焦点送进搜索框、开关筛选面板，而面板的
+   * 开合状态归 `LibraryFilterBar` 自己管，所以通过 ref 调它的方法，不在这里
+   * 复制一份面板状态。
+   */
+  const filterBarRef = useRef<LibraryFilterBarHandle>(null);
   // Keep keyboard actions on the same game when a refresh reorders the rows.
   const [focusedId, setFocusedId] = useState<number | null>(null);
 
@@ -263,9 +325,9 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
     // 直接读 store 而不是复用 `setSearch`：后者是每次渲染新建的闭包，列进
     // 依赖会让这个回调跟着每次渲染失效，下拉的键盘处理也就跟着重建。
     const current = useAppStore.getState().library.filters;
-    setLibraryFilters({ ...current, search: value });
+    animateResults(() => setLibraryFilters({ ...current, search: value }));
     void recordHistory(value).then(setSearchHistory);
-  }, [setLibraryFilters]);
+  }, [animateResults, setLibraryFilters]);
   const submitSearch = useCallback((value: string) => {
     if (!value.trim()) return;
     void recordHistory(value).then(setSearchHistory);
@@ -289,6 +351,8 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
     available: existingGameIds,
     busy: !foldersLoaded || folderCommands.folderBusy || loading || batchBusy,
     scopeKey: folderPage ? folderParams.toString() : 'library',
+    backlogDrop: backlogTarget,
+    onGameDragStart: stopResultMotion,
     commit: folderCommands.commitFolderOperation,
     onError: setError,
   });
@@ -356,20 +420,6 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
   const renderCount = libraryRenderCount(visibleGames.length, renderState.scope === renderScope ? renderState.count : rememberedRenderCounts.get(renderScope));
   const renderedGames = useMemo(() => visibleGames.slice(0, renderCount), [visibleGames, renderCount]);
 
-  /**
-   * Drag-to-reorder, only while the grid is sorted by hand.
-   *
-   * `visibleGames` (not `renderedGames`) is submitted: a drop on the last
-   * rendered card still means "move to that position in the full list", and
-   * trimming the batch window first would silently renumber the tail.
-   */
-  const manualOrder = useManualOrder({
-    sortKey,
-    visible: visibleGames,
-    commit: (ids) => libraryOrderSet(ids),
-    onError: (message) => setError(message),
-  });
-
   const focusIndex = useMemo(
     () => focusedId === null ? -1 : renderedGames.findIndex(game => game.id === focusedId),
     [focusedId, renderedGames],
@@ -401,6 +451,25 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
     toggleSelected, selectAllVisible, invertSelection, clearSelection, exitSelectMode,
     selectedGames, selectedVisibleIds, allVisibleSelected, bulkDelete,
   } = selection;
+  const draggedGameIds = (gameId: number) => selectMode && selectedIds.has(gameId) ? selectedVisibleIds : [gameId];
+
+  const manualOrder = useManualOrder({
+    sortKey,
+    scopeKey: JSON.stringify([renderScope, viewMode, selectMode]),
+    visible: visibleGames,
+    commit: async (ids) => {
+      await libraryOrderSet(ids);
+      // Keep the drop preview until the persisted positions reach the library.
+      await refreshLibraryData();
+      if (useLibraryDataStore.getState().refreshing) await refreshLibraryData();
+    },
+    onError: setError,
+    onManualAdopted: () => setSort('manual'),
+    onDragStart: stopResultMotion,
+    reorder: !selectMode,
+    draggedGameIds,
+    backlogDrop: backlogTarget,
+  });
 
   const applyBatch = async (patch: LibraryBatchPatch, requestedIds?: readonly number[]) => {
     const ids = requestedIds ? visibleSelection(new Set(requestedIds), visibleGames) : selectedVisibleIds;
@@ -418,17 +487,14 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
   };
   const batchPending = useRef(false);
 
-  const resetFilters = () => {
-    setFilter('installation', 'all');
-    setSearch('');
-    setStatuses([]);
-    setFavoriteOnly(false);
-    setDevelopers([]);
-    setActiveTagIds([]);
-    setTagMode('any');
+  const resetFilters = () => animateResults(() => setLibraryFilters(normalizeFilters({})));
+
+  const selectCustomFolder = (id: string) => {
+    const returning = folderPath(folders, activeFolder).slice(0, -1).some(folder => folder.id === id);
+    changeFolderView({ tab: 'custom', folder: id }, returning, exitSelectMode);
   };
 
-  const toggleFavorite = async (game: Game) => {
+  const toggleFavorite = useCallback(async (game: Game) => {
     const next = isFavorite(game) ? 0 : 1;
     // Optimistic: the grid should react instantly on a favourite click.
     setLibraryGames((current) => current.map((item) => (item.id === game.id ? { ...item, favorite: next } : item)));
@@ -439,12 +505,30 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
       setLibraryGames((current) => current.map((item) => (item.id === game.id ? { ...item, favorite: game.favorite } : item)));
       setError(cause instanceof Error ? cause.message : String(cause));
     }
-  };
+  }, [setError]);
+  const handleToggleFavorite = useCallback((target: Game) => {
+    void toggleFavorite(target);
+  }, [toggleFavorite]);
+
+  const resolvedTagsByGame = useMemo(() => {
+    const map = new Map<number, Tag[]>();
+    for (const [gameId, ids] of tagsByGame) {
+      const resolved = ids
+        .map((tagId) => tagById.get(tagId))
+        .filter((tag): tag is Tag => tag !== undefined);
+      if (resolved.length > 0) map.set(gameId, resolved);
+    }
+    return map;
+  }, [tagsByGame, tagById]);
+  const tagsForGame = useCallback(
+    (gameId: number) => resolvedTagsByGame.get(gameId) ?? EMPTY_TAGS,
+    [resolvedTagsByGame],
+  );
 
   const resetManualOrder = async () => {
     try {
       await libraryOrderReset();
-      setSort('title');
+      animateResults(() => setSort('title'));
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
   };
 
@@ -508,6 +592,8 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
     applyBatch,
     revealThrough,
     openKeyboardHelp: () => setKeyboardHelp(true),
+    focusSearch: () => filterBarRef.current?.focusSearch(),
+    toggleFilters: () => filterBarRef.current?.togglePanel(),
   });
 
   useEffect(() => {
@@ -539,13 +625,19 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
         : `共 ${stats?.total ?? games.length} 部 · 显示 ${visibleGames.length} 部` + (stats && stats.playTimeSeconds > 0 ? ` · 累计 ${formatPlayTime(stats.playTimeSeconds)}` : '');
 
   const dragInteraction = (gameId: number) => folderPage
-    ? folderDrag.gameProps(selectedIds.has(gameId) ? selectedVisibleIds : [gameId])
-    // Manual order only competes with the folder drag when the user is not
-    // dragging into a folder, so they never fight over the same `draggable`.
-    : viewMode === 'grid' ? manualOrder.props(gameId) : undefined;
+    ? folderDrag.gameProps(draggedGameIds(gameId))
+    : undefined;
 
   return (
-    <div ref={rootRef} className="flex flex-col gap-3 px-4 py-3" data-library-state={loading ? 'loading' : error ? 'error' : 'ready'}>
+    <div
+      ref={rootRef}
+      className="flex flex-col gap-4 px-6 py-4"
+      data-library-state={loading ? 'loading' : error ? 'error' : 'ready'}
+      data-folder-view={folderView}
+      data-folder-history={folderPage ? folderHistoryIndex() : undefined}
+      onPointerDownCapture={holdResultMotion}
+      onDragStartCapture={stopResultMotion}
+    >
       <LibraryHeader
         folderPage={folderPage}
         folderOverview={folderOverview}
@@ -556,8 +648,6 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
         loading={loading}
         refreshing={refreshing}
         folderBusy={folderCommands.folderBusy}
-        viewMode={viewMode}
-        onViewModeChange={setViewMode}
         selectMode={selectMode}
         visibleCount={visibleGames.length}
         onAddGame={() => setScanOpen(true)}
@@ -605,16 +695,18 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
               } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
             })();
           }}
-          onStatusTab={() => { exitSelectMode(); setFolderParams({ tab: 'status' }); }}
-          onSocietyTab={() => { exitSelectMode(); setFolderParams({}); }}
-          onSelectFolder={id => { exitSelectMode(); setActiveFolder(id); }}
+          onStatusTab={() => changeFolderView({ tab: 'status' }, insideFolder, exitSelectMode)}
+          onSocietyTab={() => changeFolderView({}, insideFolder, exitSelectMode)}
+          onSelectFolder={selectCustomFolder}
           onSaveFolders={folderCommands.saveFolders}
-          onOpenFolder={id => { exitSelectMode(); setActiveFolder(id); }}
-          onOpenStatusFolder={value => { setLibraryFilters(normalizeFilters({})); setFolderParams({ tab: 'status', status: value }); }}
-          onOpenSociety={value => setFolderParams({ society: value })}
+          onOpenFolder={selectCustomFolder}
+          onOpenStatusFolder={value => changeFolderView({ tab: 'status', status: value }, false, () => setLibraryFilters(normalizeFilters({})))}
+          onOpenSociety={value => changeFolderView({ society: value }, false)}
         />
       ) : null}
-      {folderDrag.hint ? <p role="status" className="rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-sm">{folderDrag.hint}</p> : null}
+      {folderDrag.hint ? <p role="status" className="rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-sm">
+        {backlogDrop.over ? '松开以加入待玩队列' : folderDrag.hint}
+      </p> : null}
       {folderCommands.folderUndo ? <div role="status" className="flex items-center gap-3 rounded-md border border-border bg-accent px-3 py-2 text-sm">
         <span className="flex-1">{folderCommands.folderUndo.message}</span>
         <Button size="sm" variant="outline" disabled={folderCommands.folderBusy || loading} onClick={() => void folderCommands.undoFolderOperation()}>撤销</Button>
@@ -664,38 +756,78 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
         />
       ) : null}
 
-      {/* Stats strip ----------------------------------------------------- */}
-      {!folderOverview && stats && stats.total > 0 ? (
-        <div className="flex flex-wrap gap-2">
-          <Badge variant="secondary">收藏 {stats.favorite}</Badge>
-          {stats.byStatus
-            .filter(([, count]) => count > 0)
-            .map(([key, count]) => (
-              <Badge key={key} variant="outline">
-                {GAME_STATUS_LABELS[key]} {count}
-              </Badge>
-            ))}
-        </div>
-      ) : null}
-
-      {/*
-        待玩队列折叠在库页顶部：它回答的是「下一步玩什么」，所以放在选游戏
-        的地方，而不是游玩回顾页（那边统计的是已经发生的事）。默认收起，
-        队列为空时也不占版面——`<details>` 由浏览器原生管理展开状态，不需要
-        额外的 state 和键盘处理。
-      */}
-      {!folderOverview ? (
-        <details className="rounded-lg border border-border bg-card">
-          <summary className="cursor-pointer select-none px-3 py-2 text-sm font-medium">待玩队列</summary>
-          <div className="border-t border-border p-3">
-            <BacklogPanel />
+      {/* Quick-filter status bar ----------------------------------------- */}
+      {!folderOverview && stats && stats.total > 0 ? (() => {
+        const statusLocked = Boolean(folderPage && folderTab === 'status' && activeStatus);
+        const allActive = !favoriteOnly && (statusLocked || statuses.length === 0);
+        const pillBase = 'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
+        const pillInactive = 'border-border/60 bg-muted/40 text-muted-foreground hover:border-border hover:bg-muted/75 hover:text-foreground';
+        const pillActive = 'border-primary/45 bg-primary/12 font-medium text-primary';
+        return (
+          <div role="group" aria-label="按状态快速筛选" className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              aria-pressed={allActive}
+              className={cn(pillBase, allActive ? pillActive : pillInactive)}
+              onClick={() => {
+                const current = useAppStore.getState().library.filters;
+                animateResults(() => setLibraryFilters({
+                  ...current,
+                  favoriteOnly: false,
+                  ...(statusLocked ? {} : { status: [] }),
+                }));
+              }}
+            >
+              <span>全部</span>
+              <span className="tabular-nums opacity-75">{stats.total}</span>
+            </button>
+            {stats.favorite > 0 || favoriteOnly ? (
+              <button
+                type="button"
+                aria-pressed={favoriteOnly}
+                className={cn(pillBase, favoriteOnly ? pillActive : pillInactive)}
+                onClick={() => setFavoriteOnly(current => !current)}
+              >
+                <span aria-hidden="true" className="text-amber-500">★</span>
+                <span>收藏</span>
+                <span className="tabular-nums opacity-75">{stats.favorite}</span>
+              </button>
+            ) : null}
+            {stats.byStatus
+              .filter(([key, count]) => count > 0 || statuses.includes(key))
+              .map(([key, count]) => {
+                const active = statuses.includes(key);
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    disabled={statusLocked}
+                    aria-pressed={active}
+                    className={cn(
+                      pillBase,
+                      active ? pillActive : pillInactive,
+                      statusLocked && 'cursor-default opacity-65',
+                    )}
+                    onClick={() => setStatuses(
+                      active ? statuses.filter(item => item !== key) : [...statuses, key],
+                    )}
+                  >
+                    <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', STATUS_DOTS[key])} />
+                    <span>{GAME_STATUS_LABELS[key]}</span>
+                    <span className="tabular-nums opacity-75">{count}</span>
+                  </button>
+                );
+              })}
           </div>
-        </details>
-      ) : null}
+        );
+      })() : null}
+
+      {!folderOverview ? <BacklogDisclosure {...backlogDrop} /> : null}
 
       {/* Filters --------------------------------------------------------- */}
       {!folderOverview ? (
         <LibraryFilterBar
+          ref={filterBarRef}
           folderPage={folderPage}
           lockedStatus={folderPage && folderTab === 'status' && activeStatus ? activeStatus : null}
           search={search}
@@ -713,6 +845,8 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
           hasFilters={hasFilters}
           manualSaving={manualOrder.saving}
           presets={presets}
+          viewMode={viewMode}
+          onViewModeChange={setViewMode}
           onSearchChange={setSearch}
           onInstallationChange={value => setFilter('installation', value)}
           onStatusesChange={setStatuses}
@@ -720,13 +854,13 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
           onActiveTagIdsChange={setActiveTagIds}
           onTagModeChange={setTagMode}
           onToggleTag={toggleTagFilter}
-          onSortChange={(next, direction) => setSort(next, direction)}
+          onSortChange={(next, direction) => animateResults(() => setSort(next, direction))}
           onResetManualOrder={() => void resetManualOrder()}
           onFavoriteOnlyChange={setFavoriteOnly}
           onResetFilters={resetFilters}
           onSavePreset={saveLibraryPreset}
           onDeletePreset={deleteLibraryPreset}
-          onApplyPreset={setLibraryFilters}
+          onApplyPreset={preset => animateResults(() => setLibraryFilters(preset))}
           history={searchHistory}
           suggestions={searchSuggestions}
           onPickSuggestion={pickSuggestion}
@@ -767,23 +901,22 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
           onResetFilters={resetFilters}
         />
       ) : (
+        // Restore the destination scroll against its own virtual window.
         <LibraryResults
+          key={scrollKey}
           viewMode={viewMode}
           gridRef={gridRef}
           games={renderedGames}
-          tagsForGame={gameId => (tagsByGame.get(gameId) ?? [])
-            .map(tagId => tagById.get(tagId))
-            .filter((tag): tag is Tag => tag !== undefined)}
+          tagsForGame={tagsForGame}
           selectMode={selectMode}
           selectedIds={selectedIds}
           focusedGameId={focusedGameId}
-          onToggleFavorite={target => void toggleFavorite(target)}
+          onToggleFavorite={handleToggleFavorite}
           onToggleSelected={toggleSelected}
           onFocusEntry={setFocusedId}
           onOpenContextMenu={contextMenu.openContextMenu}
           onTagClick={toggleTagFilter}
-          draggingId={manualOrder.draggingId}
-          dropTargetId={manualOrder.overId}
+          sortAreaProps={!folderPage ? manualOrder.areaProps : undefined}
           dragInteraction={dragInteraction}
           remaining={!loading && renderCount < visibleGames.length ? { rendered: renderCount, total: visibleGames.length } : null}
           /* 分页的总数是全库行数，筛选激活时它与屏幕上剩多少部毫无关系，

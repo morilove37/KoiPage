@@ -221,7 +221,7 @@ pub async fn prepare_manager_exit(app: AppHandle) -> CmdResult<u64> {
         .lock()
         .map_err(|_| CmdError("进程表已损坏".into()))?
         .values()
-        .map(|g| (g.session_id, g.clock.elapsed().as_secs() as i64))
+        .map(|g| (g.session_id, g.elapsed_seconds()))
         .collect();
     let db = pool(&app).await?;
     for (id, seconds) in &entries {

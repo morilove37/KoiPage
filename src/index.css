@@ -755,8 +755,6 @@ html[data-custom-accent] .sidebar-slider {
 .home-hero-slide-in { animation: home-slide-in 300ms cubic-bezier(0.22, 1, 0.36, 1) both; }
 .home-hero-slide-out { animation: home-slide-out 300ms cubic-bezier(0.22, 1, 0.36, 1) both; }
 
-/* Route content entering. Applied to the routed page area. */
-.app-sidebar { view-transition-name: app-sidebar; }
 [data-game-detail] {
   container-type: inline-size;
 }
@@ -771,6 +769,17 @@ html[data-custom-accent] .sidebar-slider {
   flex: 1 1 16rem;
 }
 .detail-layout {
+  grid-template-columns: minmax(0, 1fr);
+}
+/* 窄栏：只显示一行紧凑概览，封面与完整统计折起来，当前标签内容更早出现。 */
+.detail-summary-compact {
+  display: flex;
+}
+.detail-summary .detail-summary-content {
+  display: none;
+}
+.detail-summary[data-expanded="true"] .detail-summary-content {
+  display: grid;
   grid-template-columns: minmax(0, 1fr);
 }
 .detail-summary-content {
@@ -813,49 +822,50 @@ html[data-custom-accent] .sidebar-slider {
   overflow-wrap: anywhere;
 }
 @container (min-width: 440px) and (max-width: 619px) {
-  .detail-summary-content {
-    grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
+  /* 窄栏：展开后封面与精简统计并排，让当前标签的内容更早出现。 */
+  .detail-summary[data-expanded="true"] .detail-summary-content {
+    grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
+    align-items: start;
+  }
+  .detail-layout[data-detail-layout="landscape"] .detail-summary[data-expanded="true"] .detail-summary-content {
+    grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  }
+  .detail-cover-frame {
+    max-height: 220px;
   }
 }
+/* 横版沿用双栏断点，用更多列宽展示全图，同时给分区内容预留空间。 */
 @container (min-width: 620px) {
-  .detail-layout[data-detail-layout="portrait"] {
-    grid-template-columns: clamp(200px, 28cqw, 280px) minmax(0, 1fr);
+  .detail-layout {
+    grid-template-columns: clamp(240px, 30cqw, 320px) minmax(0, 1fr);
   }
-  .detail-layout[data-detail-layout="landscape"] .detail-summary-content {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    gap: 16px;
-  }
-}
-@container (min-width: 850px) {
   .detail-layout[data-detail-layout="landscape"] {
-    grid-template-columns: minmax(310px, 0.8fr) minmax(0, 1.2fr);
+    /* 右栏至少 340px，另留 12px 栏间距。 */
+    grid-template-columns: min(clamp(268px, 42cqw, 420px), calc(100% - 352px)) minmax(0, 1fr);
   }
-  .detail-layout[data-detail-layout="landscape"] .detail-summary-content {
+  .detail-summary-compact {
+    display: none;
+  }
+  .detail-summary .detail-summary-content,
+  .detail-summary[data-expanded="true"] .detail-summary-content {
+    display: grid;
     grid-template-columns: minmax(0, 1fr);
   }
+  .detail-layout .detail-cover-frame {
+    /* 左栏最宽 320px、内边距后封面宽约 288px；竖版 2:3 封面高约 430px。
+       上限留在 440 是为了让 3:4 到 2:3 的竖版封面都能按原比例铺满，
+       不再因为高度先到顶而在左右留出黑边。 */
+    max-height: 440px;
+  }
 }
-[data-detail-cover] { view-transition-name: game-cover; }
 
-/* The cover travels independently; toolbar coordinates never animate. */
-::view-transition { pointer-events: none; }
-::view-transition-group(game-cover) {
-  animation-duration: 360ms;
-  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+/* 详情分区标签条：窄窗口横向滚动时不显示滚动条，避免多出一条灰杠挤在标签下面；
+   触控板／Shift+滚轮和键盘 Tab 仍然能滚。 */
+.detail-tabs-scroll {
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
 }
-::view-transition-old(game-cover),
-::view-transition-new(game-cover) { animation-duration: 240ms; }
-::view-transition-group(app-sidebar),
-::view-transition-new(app-sidebar) { animation: none; }
-::view-transition-old(app-sidebar) { animation: none; opacity: 0; }
-::view-transition-old(root) { animation: game-page-out 160ms ease-out both; }
-::view-transition-new(root) { animation: game-page-in 240ms ease-out both; }
-@keyframes game-page-out { to { opacity: 0; } }
-@keyframes game-page-in { from { opacity: 0; } to { opacity: 1; } }
-@keyframes detail-content-open {
-  from { opacity: 0; transform: translateY(8px); }
-  to { opacity: 1; transform: none; }
-}
-.detail-content-enter { animation: detail-content-open 240ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.detail-tabs-scroll::-webkit-scrollbar { display: none; }
 
 .page-header {
   position: sticky;
@@ -938,6 +948,103 @@ main:has(.section-page-header) {
 
 @keyframes page-slide-in {
   from { opacity: 0.65; transform: translateY(var(--page-slide-offset)); }
+  to { opacity: 1; transform: none; }
+}
+
+/* Share the page viewport so the sidebar and wallpaper stay in place. */
+:root:active-view-transition-type(library-page-transition) .app-page {
+  view-transition-name: game-detail-panel;
+}
+
+:root:active-view-transition-type(library-page-transition)::view-transition {
+  pointer-events: none;
+}
+
+:root:active-view-transition-type(library-page-transition)::view-transition-group(root),
+::view-transition-group(game-detail-panel),
+:root:active-view-transition-type(library-page-transition)::view-transition-new(root) {
+  animation: none;
+}
+
+:root:active-view-transition-type(library-page-transition)::view-transition-old(root) {
+  animation: none;
+  opacity: 0;
+}
+
+::view-transition-image-pair(game-detail-panel) { overflow: clip; }
+
+:root:active-view-transition-type(open-game-detail)::view-transition-old(game-detail-panel) {
+  mix-blend-mode: normal;
+  animation: game-library-recede 280ms cubic-bezier(0.32, 0.62, 0.28, 1) both;
+}
+
+:root:active-view-transition-type(open-game-detail)::view-transition-new(game-detail-panel) {
+  mix-blend-mode: normal;
+  animation: game-detail-arrive 420ms cubic-bezier(0.22, 0.65, 0.24, 1) both;
+}
+
+@keyframes game-library-recede {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateX(-30px) scale(0.985); }
+}
+
+@keyframes game-detail-arrive {
+  from { opacity: 0; transform: translateX(clamp(48px, 9%, 96px)); }
+  55% { opacity: 1; }
+  to { opacity: 1; transform: none; }
+}
+
+:root:active-view-transition-type(close-game-detail)::view-transition-old(game-detail-panel) {
+  z-index: 1;
+  mix-blend-mode: normal;
+  animation: game-detail-retreat 330ms cubic-bezier(0.35, 0.08, 0.35, 1) both;
+}
+
+:root:active-view-transition-type(close-game-detail)::view-transition-new(game-detail-panel) {
+  mix-blend-mode: normal;
+  animation: game-library-return 380ms cubic-bezier(0.22, 0.65, 0.24, 1) both;
+}
+
+@keyframes game-detail-retreat {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateX(clamp(48px, 9%, 96px)); }
+}
+
+@keyframes game-library-return {
+  from { opacity: 0; transform: translateX(-30px) scale(0.985); }
+  55% { opacity: 1; }
+  to { opacity: 1; transform: none; }
+}
+
+:root:is(:active-view-transition-type(open-library-folder), :active-view-transition-type(close-library-folder))::view-transition-old(game-detail-panel) {
+  --folder-shift: -24px;
+  mix-blend-mode: normal;
+  animation: library-folder-leave 235ms cubic-bezier(0.32, 0.62, 0.28, 1) both;
+}
+
+:root:is(:active-view-transition-type(open-library-folder), :active-view-transition-type(close-library-folder))::view-transition-new(game-detail-panel) {
+  --folder-shift: 54px;
+  mix-blend-mode: normal;
+  animation: library-folder-arrive 340ms cubic-bezier(0.22, 0.65, 0.24, 1) both;
+}
+
+:root:active-view-transition-type(close-library-folder)::view-transition-old(game-detail-panel) {
+  --folder-shift: 54px;
+  z-index: 1;
+}
+
+:root:active-view-transition-type(close-library-folder)::view-transition-new(game-detail-panel) {
+  --folder-shift: -24px;
+}
+
+@keyframes library-folder-leave {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateX(var(--folder-shift)); }
+}
+
+@keyframes library-folder-arrive {
+  from { opacity: 0; transform: translateX(var(--folder-shift)); }
+  55% { opacity: 1; }
   to { opacity: 1; transform: none; }
 }
 
@@ -1047,7 +1154,6 @@ main:has(.section-page-header) {
    ========================================================================== */
 
 @media (prefers-reduced-motion: reduce) {
-  .detail-content-enter { animation: none !important; }
   .home-hero-slide-in,
   .home-hero-slide-out { transform: none !important; }
   *,
@@ -1267,4 +1373,405 @@ main:has(.section-page-header) {
   align-items: center;
   gap: 4px;
   min-width: 0;
+}
+
+
+/* ==========================================================================
+   9. Visual & motion polish (2026-12)
+   --------------------------------------------------------------------------
+   Additive layer: richer depth, ambient accent light, staggered entrances and
+   smoother hover feedback. Transform/opacity/shadow only (no layout work), and
+   every moving part is gated by `prefers-reduced-motion: no-preference`.
+   ========================================================================== */
+
+:root {
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
+}
+
+::selection {
+  background: hsl(var(--primary) / 0.28);
+}
+
+/* Ambient accent light behind the page (light/dark, no wallpaper/glass). */
+html:not(.glass):not(.wallpaper-active) #root > .bg-background {
+  background-image:
+    radial-gradient(60% 45% at 85% -10%, hsl(var(--primary) / 0.09), transparent 70%),
+    radial-gradient(45% 40% at -5% 105%, hsl(var(--primary) / 0.06), transparent 70%);
+}
+
+/* Sidebar: soft accent wash, logo/icon micro-interactions. */
+.app-sidebar {
+  background-image: linear-gradient(180deg, hsl(var(--primary) / 0.05), transparent 38%);
+}
+.app-sidebar nav a svg {
+  transition: transform 220ms var(--ease-out-expo);
+}
+@media (hover: hover) and (pointer: fine) {
+  .app-sidebar nav a:hover svg { transform: translateX(2px) scale(1.08); }
+}
+.app-sidebar > div:first-child img {
+  transition: transform 420ms var(--ease-spring), filter 220ms ease;
+}
+.app-sidebar > div:first-child:hover img {
+  transform: rotate(-6deg) scale(1.08);
+  filter: drop-shadow(0 4px 10px hsl(var(--primary) / 0.45));
+}
+
+/* Selection pill: a little more presence and a gentle glow. */
+.sidebar-slider {
+  transition: transform 320ms var(--ease-out-expo), background-color 220ms ease,
+    border-color 220ms ease, box-shadow 220ms ease;
+  box-shadow: 0 4px 14px -2px hsl(var(--primary) / 0.38);
+}
+
+/* Gallery game cards: crisp enclosed boundary without backdrop-filter overhead. */
+.game-card {
+  contain: layout style paint;
+  background-color: hsl(var(--card));
+  box-shadow: 0 2px 8px -2px rgb(0 0 0 / 0.08), 0 1px 2px rgb(0 0 0 / 0.04);
+  transition: transform 220ms var(--ease-out-expo), border-color 180ms ease;
+}
+.dark .game-card {
+  box-shadow: 0 4px 14px -4px rgb(0 0 0 / 0.45), inset 0 1px 0 hsl(0 0% 100% / 0.06);
+}
+:is(.glass, .glass.dark) .game-card {
+  background-color: hsl(var(--glass));
+  border-color: hsl(var(--glass-border));
+  box-shadow: inset 0 1px 0 hsl(var(--glass-highlight)), 0 6px 18px -8px var(--glass-shadow);
+}
+@media (hover: hover) and (pointer: fine) {
+  .game-card:hover {
+    transform: translateY(-3px);
+  }
+}
+.game-card:active {
+  transform: scale(0.985);
+  transition-duration: 90ms;
+}
+
+/* List-view rows: crisp background + inset accent strip without vertical jump. */
+[data-game-entry][data-list-density] {
+  transition: background-color 180ms ease, box-shadow 200ms ease;
+}
+@media (hover: hover) and (pointer: fine) {
+  [data-game-entry][data-list-density]:hover {
+    box-shadow: inset 3px 0 0 hsl(var(--primary));
+  }
+}
+
+/* Staggered entrance only for non-virtualized grids (first 12 items). */
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes item-rise {
+    from { opacity: 0; transform: translateY(10px) scale(0.985); }
+    to { opacity: 1; transform: none; }
+  }
+  [data-library-grid]:not([data-virtualized="true"]) > .library-sort-slot:nth-child(-n+12) > .game-card,
+  [data-tag-game-grid] > .game-card:nth-child(-n+12) {
+    animation: item-rise 380ms var(--ease-out-expo) backwards;
+    animation-delay: calc(var(--stagger, 0) * 1ms);
+  }
+  [data-library-grid]:not([data-virtualized="true"]) > .library-sort-slot:nth-child(1),
+  [data-tag-game-grid] > .game-card:nth-child(1) { --stagger: 0; }
+  [data-library-grid]:not([data-virtualized="true"]) > .library-sort-slot:nth-child(2),
+  [data-tag-game-grid] > .game-card:nth-child(2) { --stagger: 25; }
+  [data-library-grid]:not([data-virtualized="true"]) > .library-sort-slot:nth-child(3),
+  [data-tag-game-grid] > .game-card:nth-child(3) { --stagger: 50; }
+  [data-library-grid]:not([data-virtualized="true"]) > .library-sort-slot:nth-child(4),
+  [data-tag-game-grid] > .game-card:nth-child(4) { --stagger: 75; }
+  [data-library-grid]:not([data-virtualized="true"]) > .library-sort-slot:nth-child(5),
+  [data-tag-game-grid] > .game-card:nth-child(5) { --stagger: 100; }
+  [data-library-grid]:not([data-virtualized="true"]) > .library-sort-slot:nth-child(6),
+  [data-tag-game-grid] > .game-card:nth-child(6) { --stagger: 125; }
+  [data-library-grid]:not([data-virtualized="true"]) > .library-sort-slot:nth-child(7),
+  [data-tag-game-grid] > .game-card:nth-child(7) { --stagger: 150; }
+  [data-library-grid]:not([data-virtualized="true"]) > .library-sort-slot:nth-child(8),
+  [data-tag-game-grid] > .game-card:nth-child(8) { --stagger: 175; }
+  [data-library-grid]:not([data-virtualized="true"]) > .library-sort-slot:nth-child(9),
+  [data-tag-game-grid] > .game-card:nth-child(9) { --stagger: 200; }
+  [data-library-grid]:not([data-virtualized="true"]) > .library-sort-slot:nth-child(10),
+  [data-tag-game-grid] > .game-card:nth-child(10) { --stagger: 225; }
+  [data-library-grid]:not([data-virtualized="true"]) > .library-sort-slot:nth-child(n+11),
+  [data-tag-game-grid] > .game-card:nth-child(n+11) { --stagger: 240; }
+
+  /* Home hero: copy rises in whenever the selected game changes. */
+  @keyframes hero-copy-in {
+    from { opacity: 0; transform: translateY(14px); }
+    to { opacity: 1; transform: none; }
+  }
+  .home-game-copy > * { animation: hero-copy-in 520ms var(--ease-out-expo) backwards; }
+  .home-game-copy > :nth-child(2) { animation-delay: 60ms; }
+  .home-game-copy > :nth-child(3) { animation-delay: 110ms; }
+  .home-game-copy > :nth-child(n+4) { animation-delay: 160ms; }
+
+  /* Slow Ken-Burns drift on the hero artwork. */
+  @keyframes hero-drift {
+    from { transform: scale(1.0); }
+    to { transform: scale(1.045); }
+  }
+  .home-game-artwork > img:not([data-landscape="true"]) {
+    animation: hero-drift 14s ease-in-out infinite alternate;
+  }
+
+  /* Dialogs: softer, springier arrival; scrim blur fades in. */
+  [role="dialog"] { animation-timing-function: var(--ease-out-expo) !important; animation-duration: 240ms !important; }
+}
+
+/* Buttons: hover glow without overriding positioning utilities. */
+@media (hover: hover) and (pointer: fine) {
+  button.tap:not(:disabled):hover { box-shadow: 0 6px 16px -8px hsl(var(--primary) / 0.45); }
+}
+
+/* Home hero buttons. */
+.home-game-play, .home-game-details {
+  transition: background-color 180ms ease, box-shadow 220ms ease, transform 220ms var(--ease-out-expo);
+}
+.home-game-play:hover, .home-game-details:hover { transform: translateY(-2px); }
+.home-game-play:active, .home-game-details:active { transform: scale(0.97); }
+.home-game-thumbnail { transition-timing-function: var(--ease-out-expo); }
+.home-game-choice:hover .home-game-thumbnail { transform: translateY(-2px); }
+
+/* Dialog panel: finer border light. */
+[role="dialog"] {
+  box-shadow: 0 24px 64px -24px rgb(0 0 0 / 0.5), 0 0 0 1px hsl(var(--foreground) / 0.04);
+}
+
+/* Toasts spring in. */
+.toast { animation-duration: 320ms; animation-timing-function: var(--ease-spring); }
+
+/* Skeleton: slightly slower, smoother sweep. */
+.shimmer::after { animation-duration: 1.9s; }
+
+/* Page title bar: subtle hairline. */
+.page-header { border-bottom: 1px solid hsl(var(--border) / 0.6); }
+
+:focus-visible { outline: none; }
+
+/* ---- 9b. Section-level entrances & surface polish -------------------- */
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes section-rise {
+    from { opacity: 0; transform: translateY(12px); }
+    to { opacity: 1; transform: none; }
+  }
+  /* Settings sections, home cards, detail panel blocks: stagger the first few. */
+  .animate-page > div > div > section:nth-child(-n+8),
+  .animate-page section[aria-labelledby]:nth-of-type(-n+8),
+  [data-detail-panel] > *:nth-child(-n+6) {
+    animation: section-rise 440ms var(--ease-out-expo) backwards;
+  }
+  .animate-page section:nth-of-type(2), [data-detail-panel] > *:nth-child(2) { animation-delay: 50ms; }
+  .animate-page section:nth-of-type(3), [data-detail-panel] > *:nth-child(3) { animation-delay: 100ms; }
+  .animate-page section:nth-of-type(4), [data-detail-panel] > *:nth-child(4) { animation-delay: 150ms; }
+  .animate-page section:nth-of-type(n+5), [data-detail-panel] > *:nth-child(n+5) { animation-delay: 200ms; }
+
+  /* Tab labels crossfade colour; slider already travels. */
+  [role="tab"] { transition: color 220ms ease, transform 160ms var(--ease-out-expo); }
+  [role="tab"]:active { transform: scale(0.96); }
+}
+
+/* Cards and sections: subtle top light + depth without twitching static wrappers on hover. */
+section.rounded-lg.border, .rounded-lg.border.bg-card {
+  box-shadow: 0 1px 2px hsl(var(--foreground) / 0.04), 0 8px 24px -18px hsl(var(--foreground) / 0.18);
+  transition: box-shadow 240ms ease, border-color 240ms ease;
+}
+
+/* Inputs: animated focus glow. */
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+textarea, select {
+  transition: box-shadow 200ms ease, border-color 200ms ease, background-color 200ms ease;
+}
+input:focus-visible, textarea:focus-visible {
+  box-shadow: 0 0 0 3px hsl(var(--ring) / 0.22);
+}
+
+/* Badges settle on hover. */
+.rounded-full.border { transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease; }
+
+/* Progress / switches feel springy. */
+[role="switch"] > span, [role="switch"]::after { transition-timing-function: var(--ease-spring); }
+
+/* ==========================================================================
+   9c. Charts: play-time bars, heatmap, period tiles, annual recap, calendar
+   ========================================================================== */
+
+/* Bars: gradient fill, rounded caps, glow on the selected bar, smooth height morph. */
+[data-play-time-fill] {
+  transform-origin: bottom;
+  border-radius: 4px 4px 1px 1px;
+  background-image: linear-gradient(180deg, hsl(var(--primary) / 0.95), hsl(var(--primary) / 0.55));
+  background-color: transparent !important;
+  opacity: 0.5;
+  transition: height 260ms var(--ease-out-expo),
+    min-height 260ms var(--ease-out-expo),
+    opacity 200ms ease,
+    filter 200ms ease,
+    box-shadow 240ms ease;
+}
+[data-play-time-bucket]:hover [data-play-time-fill] { opacity: 0.82; }
+[data-play-time-bucket][aria-pressed="true"] [data-play-time-fill] {
+  opacity: 1;
+  box-shadow: 0 0 14px -2px hsl(var(--primary) / 0.65);
+}
+[data-play-time-bucket] { transition: background-color 180ms ease; }
+[data-play-time-bucket]:hover { background-color: hsl(var(--primary) / 0.06); }
+
+/* Gridlines fade softly; axis labels get tabular rhythm. */
+[data-play-time-plot] > div:first-child { letter-spacing: 0.02em; }
+
+/* Annual recap 12-month mini bars. */
+.recap-bar {
+  transform-origin: bottom;
+  border-radius: 4px 4px 1px 1px;
+  background-image: linear-gradient(180deg, hsl(var(--primary) / 0.9), hsl(var(--primary) / 0.45));
+  background-color: transparent !important;
+  opacity: 0.62;
+  transition: opacity 180ms ease, filter 180ms ease, box-shadow 200ms ease, transform 180ms var(--ease-out-expo);
+}
+.recap-bar[data-busiest="true"] {
+  opacity: 1;
+  box-shadow: 0 0 12px -2px hsl(var(--primary) / 0.55);
+}
+@media (hover: hover) and (pointer: fine) {
+  .recap-bar:hover {
+    opacity: 1;
+    filter: brightness(1.1);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* Bars grow up from the baseline, left to right. */
+  @keyframes bar-grow {
+    from { transform: scaleY(0); }
+    to { transform: scaleY(1); }
+  }
+  [data-play-time-fill] {
+    animation: bar-grow 560ms var(--ease-out-expo) backwards;
+    animation-delay: calc(var(--bar-i, 0) * 14ms);
+  }
+  .recap-bar {
+    animation: bar-grow 520ms var(--ease-out-expo) backwards;
+    animation-delay: calc(var(--bar-i, 0) * 28ms);
+  }
+  [data-play-time-bucket="1"] { --bar-i: 1; } [data-play-time-bucket="2"] { --bar-i: 2; }
+  [data-play-time-bucket="3"] { --bar-i: 3; } [data-play-time-bucket="4"] { --bar-i: 4; }
+  [data-play-time-bucket="5"] { --bar-i: 5; } [data-play-time-bucket="6"] { --bar-i: 6; }
+  [data-play-time-bucket="7"] { --bar-i: 7; } [data-play-time-bucket="8"] { --bar-i: 8; }
+  [data-play-time-bucket="9"] { --bar-i: 9; } [data-play-time-bucket="10"] { --bar-i: 10; }
+  [data-play-time-bucket="11"] { --bar-i: 11; } [data-play-time-bucket="12"] { --bar-i: 12; }
+  [data-play-time-bucket="13"] { --bar-i: 13; } [data-play-time-bucket="14"] { --bar-i: 14; }
+  [data-play-time-bucket="15"] { --bar-i: 15; } [data-play-time-bucket="16"] { --bar-i: 16; }
+  [data-play-time-bucket="17"] { --bar-i: 17; } [data-play-time-bucket="18"] { --bar-i: 18; }
+  [data-play-time-bucket="19"] { --bar-i: 19; } [data-play-time-bucket="20"] { --bar-i: 20; }
+  [data-play-time-bucket]:nth-child(n+22) { --bar-i: 22; }
+  [data-play-time-plot] { animation: none; }
+
+  /* Heatmap: cells pop in as a left-to-right wave. */
+  @keyframes heat-pop {
+    from { opacity: 0; transform: scale(0.4); }
+    to { opacity: 1; transform: none; }
+  }
+  .heat-cell {
+    animation: heat-pop 360ms var(--ease-spring) backwards;
+    animation-delay: calc(var(--col, 0) * 9ms);
+  }
+
+  /* Tooltips ease in. */
+  @keyframes tip-in {
+    from { opacity: 0; transform: translateY(3px) scale(0.97); }
+    to { opacity: 1; transform: none; }
+  }
+  [role="tooltip"] { animation: tip-in 140ms var(--ease-out-expo) backwards; }
+}
+
+.heat-cell { transition: transform 140ms var(--ease-spring), box-shadow 160ms ease; }
+@media (hover: hover) and (pointer: fine) {
+  .heat-cell:hover {
+    transform: scale(1.35);
+    box-shadow: 0 0 8px -1px hsl(var(--primary) / 0.7);
+    position: relative;
+    z-index: 1;
+  }
+}
+
+/* Calendar day tiles. */
+[data-calendar-day] {
+  transition: transform 180ms var(--ease-out-expo), border-color 180ms ease,
+    background-color 180ms ease, box-shadow 200ms ease;
+}
+@media (hover: hover) and (pointer: fine) {
+  [data-calendar-day]:not(:disabled):hover {
+    transform: translateY(-1px);
+  }
+}
+[data-calendar-day][aria-pressed="true"] {
+  box-shadow: 0 6px 16px -6px hsl(var(--primary) / 0.55);
+}
+
+/* Comparison & summary stat tiles. */
+.stat-tile {
+  background-image: linear-gradient(160deg, hsl(var(--primary) / 0.07), transparent 60%);
+  transition: transform 220ms var(--ease-out-expo), border-color 200ms ease, box-shadow 220ms ease;
+}
+@media (hover: hover) and (pointer: fine) {
+  .stat-tile:hover {
+    transform: translateY(-2px);
+    border-color: hsl(var(--primary) / 0.35);
+    box-shadow: 0 10px 22px -14px hsl(var(--primary) / 0.5);
+  }
+}
+
+/* Tooltip surface: a touch of depth. */
+[role="tooltip"] { box-shadow: 0 10px 28px -10px rgb(0 0 0 / 0.4); backdrop-filter: blur(8px); }
+
+/* Keyboard hints: shown on hover/focus so the sidebar stays calm. */
+.nav-hint {
+  font-family: inherit;
+  font-size: 10px;
+  line-height: 1;
+  padding: 3px 5px;
+  border-radius: 5px;
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--background) / 0.5);
+  color: hsl(var(--muted-foreground));
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+.app-sidebar nav a:hover .nav-hint,
+.app-sidebar nav a:focus-visible .nav-hint { opacity: 1; }
+.app-sidebar nav a[aria-current="page"] .nav-hint {
+  color: inherit;
+  border-color: currentColor;
+  background: transparent;
+}
+
+/* ---- 9d. Game card & list-row star feedback ------------------------ */
+.game-card-star:active { transform: scale(0.85); }
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes star-pop {
+    0% { transform: scale(1) rotate(0); }
+    40% { transform: scale(1.5) rotate(-14deg); }
+    70% { transform: scale(0.92) rotate(6deg); }
+    100% { transform: scale(1) rotate(0); }
+  }
+  .game-card-star-pop { animation: star-pop 420ms var(--ease-spring); }
+}
+.game-card-star[aria-pressed="true"] { text-shadow: 0 0 10px hsl(40 95% 55% / 0.55); }
+
+@media (prefers-reduced-motion: reduce) {
+  .game-card,
+  .game-card:hover,
+  .game-card:active,
+  .home-game-copy > *,
+  .home-game-artwork > img,
+  [data-play-time-fill],
+  .recap-bar,
+  .heat-cell,
+  [role="tooltip"],
+  .game-card-star-pop,
+  [data-calendar-day]:not(:disabled):hover,
+  .stat-tile:hover {
+    animation: none !important;
+    transform: none !important;
+  }
 }

@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 
 import { Button } from "@/components/ui/button";
+import { GeometryIcon } from "@/components/ui/geometry-icon";
+import { useSocietyLogo } from "@/features/library/society-logo-store";
 import { coverSrc } from "@/lib/asset";
 import { cn } from "@/lib/utils";
-import { useSocietyLogo } from "@/features/library/society-logo-store";
+import { formatPlayTime } from "@/types/game";
 import type { GroupSummary } from "./api";
 import { completionRate, initials, releaseSpan, sortGroups } from "./society-model";
+import "./society-gallery.css";
 
-/** Cards requested on first paint; each "show more" adds the same amount. */
 const PAGE = 18;
 
 type SortKey = "games" | "hours" | "name";
@@ -18,43 +21,17 @@ const SORTS: { key: SortKey; label: string }[] = [
   { key: "name", label: "名称" },
 ];
 
-/** Same wording as `formatPlayTime`, duplicated so the card stays self-contained. */
-function duration(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds <= 0) return "0 分钟";
-  const hours = Math.floor(seconds / 3600);
-  const minutes = Math.floor((seconds % 3600) / 60);
-  if (hours > 0) return minutes > 0 ? `${hours} 小时 ${minutes} 分钟` : `${hours} 小时`;
-  return `${minutes} 分钟`;
-}
+const METRICS = ["作品", "通关", "时长", "均分"] as const;
 
-function percent(value: number): number {
-  return Math.round(value * 100);
-}
-
-/**
- * The society's own logo, or a two-letter badge while it is missing.
- *
- * `useSocietyLogo` may hit the network through the backend's serial resolver,
- * so this component is only ever mounted for cards that are actually rendered.
- *
- * 容器压到 40px 高（`h-10`）是为了让超宽横幅型 Logo（实测最宽 1428×608，
- * 宽高比约 2.35:1）在卡片里完整可见。
- *
- * 图片用**固定** `h-9`（36px）+ `w-auto`，不用 `h-full`：容器是 flex/grid 时，
- * 百分比高度在 auto 行里会退化成图片的固有高度（实测 250px 的正方形 Logo 直接
- * 撑出容器，再被 `overflow-hidden` 裁掉上下一大半）。固定高度加上 `w-auto` 和
- * `object-contain`，宽高比任何一端都不会被压变形，也不会被裁。
- */
 function LogoMark({ name }: { name: string }) {
   const { logo, loading } = useSocietyLogo(name);
-  // Remember which path failed, not merely "something failed": a late lookup
-  // that finally resolves a logo must still get its chance to render.
+  // A newly resolved path can still render after an older image failed.
   const [failedPath, setFailedPath] = useState<string | null>(null);
   const path = logo?.path ?? null;
   const showImage = Boolean(path) && failedPath !== path;
 
   return (
-    <div className={cn("h-10 w-full overflow-hidden rounded-md bg-muted/60", "flex items-center justify-center px-2 py-0.5")}>
+    <div aria-hidden="true" className="relative grid h-11 w-[5.25rem] shrink-0 place-items-center rounded-md border border-border/50 bg-muted/45">
       {showImage ? (
         <img
           key={path}
@@ -63,13 +40,10 @@ function LogoMark({ name }: { name: string }) {
           draggable={false}
           loading="lazy"
           onError={() => setFailedPath(path)}
-          className="h-9 w-auto max-w-full object-contain"
+          className="absolute inset-0 h-full w-full object-contain p-1"
         />
       ) : (
-        <span
-          aria-hidden="true"
-          className={cn("text-xs font-semibold text-muted-foreground", loading && "animate-pulse opacity-60")}
-        >
+        <span className={cn("text-xs font-semibold text-muted-foreground", loading && "motion-safe:animate-pulse opacity-60")}>
           {initials(name)}
         </span>
       )}
@@ -77,63 +51,61 @@ function LogoMark({ name }: { name: string }) {
   );
 }
 
-function SocietyCard({ group, onOpen }: { group: GroupSummary; onOpen: (name: string) => void }) {
+function SocietyRow({ group }: { group: GroupSummary }) {
   const rate = completionRate(group);
   const span = releaseSpan(group.firstRelease, group.lastRelease);
+  const values = [
+    `${group.games} 部`,
+    <>
+      {Math.round(rate * 100)}%
+      <span aria-hidden="true" className="mt-0.5 block h-0.5 w-10 max-w-full rounded-full bg-border">
+        <span className="block h-full rounded-full bg-primary" style={{ width: `${rate * 100}%` }} />
+      </span>
+    </>,
+    formatPlayTime(group.seconds),
+    group.averageRating === null ? <><span aria-hidden="true">—</span><span className="sr-only">未评分</span></> : group.averageRating.toFixed(1),
+  ];
+
   return (
-    <button
-      type="button"
-      onClick={() => onOpen(group.name)}
-      title={group.name}
-      className={cn(
-        "flex w-full flex-col gap-2.5 rounded-lg border border-border bg-card p-3 text-left",
-        "transition hover:border-primary/40 hover:bg-accent/40",
-        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-      )}
-    >
-      <LogoMark name={group.name} />
-      <div className="min-w-0">
-        <p className="truncate text-sm font-medium">{group.name}</p>
-        <p className="mt-0.5 truncate text-xs text-muted-foreground">
-          {group.games} 部作品 · 通关 {percent(rate)}%
-        </p>
+    <li className="society-directory__row group relative px-3 py-2.5 transition-colors duration-160 hover:bg-accent/40 motion-reduce:transition-none">
+      <div className="flex min-w-0 items-center gap-3">
+        <LogoMark name={group.name} />
+        <div className="min-w-0">
+          <Link
+            to={`/folders?society=${encodeURIComponent(group.name)}`}
+            title={group.name}
+            className={cn(
+              "block text-sm font-semibold leading-5 group-hover:text-primary",
+              "after:absolute after:inset-0 focus-visible:text-primary focus-visible:outline-none",
+              "focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring",
+            )}
+          >
+            <span className="line-clamp-2 [overflow-wrap:anywhere]">{group.name}</span>
+          </Link>
+          {span ? <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">{span}</p> : null}
+        </div>
       </div>
-      <div className="h-1 w-full overflow-hidden rounded-full bg-muted" aria-hidden="true">
-        <div className="h-full rounded-full bg-primary" style={{ width: `${rate * 100}%` }} />
-      </div>
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground tabular-nums">
-        <span>{duration(group.seconds)}</span>
-        {group.averageRating !== null ? (
-          <>
-            <span aria-hidden="true">·</span>
-            <span>平均 {group.averageRating.toFixed(1)} 分</span>
-          </>
-        ) : null}
-        {span ? (
-          <>
-            <span aria-hidden="true">·</span>
-            <span>{span}</span>
-          </>
-        ) : null}
-      </div>
-    </button>
+      <dl className="society-directory__metrics min-w-0 text-xs">
+        {METRICS.map((label, index) => (
+          <div className="min-w-0" key={label}>
+            <dt className="society-directory__metric-label text-muted-foreground">{label}</dt>
+            <dd className="font-medium tabular-nums [overflow-wrap:anywhere]">{values[index]}</dd>
+          </div>
+        ))}
+      </dl>
+      <GeometryIcon name="arrow-left" className="society-directory__arrow size-3.5 rotate-180 text-muted-foreground group-hover:text-primary" />
+    </li>
   );
 }
 
-/**
- * Developer roll-up as a card grid of society logos.
- *
- * Cards are paginated rather than virtualised: every mounted card asks the
- * backend for a logo, and that resolver is serial, so 60 simultaneous lookups
- * would queue behind each other and stall the panel.
- */
-export function SocietyGallery({ groups, onOpen }: { groups: readonly GroupSummary[]; onOpen: (name: string) => void }) {
+export function SocietyGallery({ groups }: { groups: readonly GroupSummary[] }) {
   const [sort, setSort] = useState<SortKey>("games");
   const [limit, setLimit] = useState(PAGE);
 
   useEffect(() => { setLimit(PAGE); }, [groups]);
 
   const sorted = useMemo(() => sortGroups(groups, sort), [groups, sort]);
+  // Each mounted row can ask the serial logo resolver for an image.
   const visible = sorted.slice(0, limit);
   const remaining = Math.max(0, sorted.length - visible.length);
 
@@ -146,17 +118,19 @@ export function SocietyGallery({ groups, onOpen }: { groups: readonly GroupSumma
   }
 
   return (
-    <div className="space-y-3">
+    <div className="society-directory min-w-0 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs text-muted-foreground">共 {groups.length} 个厂商</span>
-        <div className="flex items-center gap-1" role="group" aria-label="排序方式">
+        <span className="text-xs text-muted-foreground tabular-nums">共 {groups.length} 个厂商</span>
+        <div className="flex flex-wrap items-center gap-0.5 rounded-lg border border-border/60 bg-muted/30 p-0.5" role="group" aria-label="厂商排序">
           {SORTS.map((option) => (
             <Button
               key={option.key}
+              type="button"
               size="sm"
-              variant={sort === option.key ? "outline" : "ghost"}
+              variant="ghost"
               aria-pressed={sort === option.key}
               onClick={() => setSort(option.key)}
+              className="h-7 rounded-md px-2.5 text-muted-foreground shadow-none aria-pressed:bg-primary/10 aria-pressed:text-primary [.glass_&]:backdrop-blur-none"
             >
               {option.label}
             </Button>
@@ -164,20 +138,26 @@ export function SocietyGallery({ groups, onOpen }: { groups: readonly GroupSumma
         </div>
       </div>
 
-      <div className="max-h-[32rem] overflow-y-auto pr-1">
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          {visible.map((group) => (
-            <SocietyCard key={group.name} group={group} onOpen={onOpen} />
-          ))}
-        </div>
-        {remaining > 0 ? (
-          <div className="mt-3 flex justify-center">
-            <Button size="sm" variant="ghost" onClick={() => setLimit((current) => current + PAGE)}>
-              显示更多（还有 {remaining} 个）
-            </Button>
+      <div className="overflow-clip rounded-xl border border-border/70 bg-muted/10">
+        <div aria-hidden="true" className="society-directory__row society-directory__header border-b border-border/60 bg-muted/25 px-3 py-2 text-xs font-medium text-muted-foreground">
+          <span>厂商</span>
+          <div className="society-directory__metrics">
+            {METRICS.map((label) => <span key={label}>{label}</span>)}
           </div>
-        ) : null}
+        </div>
+        <ul aria-label="厂商档案" className="divide-y divide-border/60">
+          {visible.map((group) => (
+            <SocietyRow key={group.name} group={group} />
+          ))}
+        </ul>
       </div>
+      {remaining > 0 ? (
+        <div className="flex justify-center">
+          <Button type="button" size="sm" variant="outline" onClick={() => setLimit((current) => current + PAGE)}>
+            显示更多（还有 {remaining} 个）
+          </Button>
+        </div>
+      ) : null}
     </div>
   );
 }

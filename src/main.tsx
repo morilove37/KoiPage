@@ -3,22 +3,29 @@ import ReactDOM from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
 import App from './App';
 import { ToastProvider } from './components/Toast';
-import { seedCoverPreferences } from './features/covers/store';
+import { loadCoverPreferences, seedCoverPreferences } from './features/covers/store';
 import { seedInstallationState } from './features/installation/store';
 import { ensureLibraryData, seedLibraryFolders } from './features/library/data-store';
 import { initGlassAppearance } from './features/settings/GlassAppearanceSettings';
 import { initBackdrop } from './lib/backdrop';
-import { migrateCovers, scanRootsList, seedLaunchSettings, settingsGetAll, syncAssetScope } from './lib/db';
+import { migrateCovers, scanRootsList, seedLaunchSettings, settingsGetAll } from './lib/db';
+import { listenForLibraryHistoryTransitions } from './lib/game-detail-transition';
 import { initLogging } from './lib/logging';
 import { toSettingsSnapshot } from './lib/settings-snapshot';
+import type { SettingsSnapshot } from './lib/settings-snapshot';
 import { runStartup, warmPages } from './lib/startup';
 import { markAppearanceApplied } from './lib/startup-appearance';
 import { initTheme } from './lib/theme';
 import { backgroundPages, home, pageForPath } from './routes/pages';
+import type { Setting } from './types/game';
 import './index.css';
 
 const disposeLogging = initLogging();
-if (import.meta.hot) import.meta.hot.dispose(disposeLogging);
+const disposeLibraryHistory = listenForLibraryHistoryTransitions();
+if (import.meta.hot) {
+  import.meta.hot.dispose(disposeLogging);
+  import.meta.hot.dispose(disposeLibraryHistory);
+}
 
 const root = document.getElementById('root') as HTMLElement;
 const splash = document.getElementById('startup-splash');
@@ -37,14 +44,12 @@ function idleTurn(): Promise<void> {
   });
 }
 
-async function prepareAppearance() {
+async function prepareAppearance(settings: Promise<{ rows: Setting[]; snapshot: SettingsSnapshot }>) {
   try {
-    const settings = await settingsGetAll();
-    const snapshot = toSettingsSnapshot(settings);
+    const { rows, snapshot } = await settings;
     seedLaunchSettings(snapshot);
-    seedCoverPreferences(snapshot);
     seedLibraryFolders(snapshot);
-    seedInstallationState(settings);
+    seedInstallationState(rows);
     await Promise.all([initTheme(snapshot), initBackdrop(snapshot), initGlassAppearance(snapshot)]);
     markAppearanceApplied();
   } catch (error) {
@@ -53,39 +58,27 @@ async function prepareAppearance() {
 }
 
 async function prepare() {
-  await Promise.allSettled([
-    prepareAppearance(),
-    ensureLibraryData(),
-    syncAssetScope().catch(cause => console.warn('[asset-scope] sync failed:', cause)),
-    initialPage.preload(),
-  ]);
-}
-
-async function waitForHomeCover() {
-  const cover = root.querySelector<HTMLImageElement>('.home-game-artwork img');
-  if (!cover || cover.complete) return;
-  let timer: number | undefined;
-  const limit = new Promise<void>(resolve => { timer = window.setTimeout(resolve, 240); });
-  try {
-    await Promise.race([cover.decode().catch(() => {}), limit]);
-  } finally {
-    window.clearTimeout(timer);
-  }
+  const settings = settingsGetAll().then(rows => {
+    const snapshot = toSettingsSnapshot(rows);
+    seedCoverPreferences(snapshot);
+    return { rows, snapshot };
+  });
+  // The cover store owns the asset grants and defers image requests until they finish.
+  const covers = settings.then(loadCoverPreferences, loadCoverPreferences)
+    .catch(cause => console.warn('[cover-preferences] startup preload failed:', cause));
+  const library = ensureLibraryData();
+  const initial = [prepareAppearance(settings), initialPage.preload()];
+  // Home can show its header, actions, and cover placeholder while the local reads finish.
+  await Promise.allSettled(initialPage === home ? initial : [...initial, library, covers]);
 }
 
 function mount(): Promise<void> {
   return new Promise(resolve => {
-    let firstPage = true;
-    const onPageReady = () => {
-      if (!firstPage) return;
-      firstPage = false;
-      void waitForHomeCover().finally(resolve);
-    };
     ReactDOM.createRoot(root).render(
       <React.StrictMode>
         <ToastProvider>
           <BrowserRouter>
-            <App onPageReady={onPageReady} />
+            <App onPageReady={resolve} />
           </BrowserRouter>
         </ToastProvider>
       </React.StrictMode>,

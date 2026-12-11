@@ -91,22 +91,6 @@ fn upstream_error_details_are_surfaced_and_sanitized() {
     assert!(!text.contains('\n'));
 }
 
-#[cfg(windows)]
-#[test]
-fn credentials_roundtrip_isolated_endpoints_without_database_storage() {
-    let endpoint = format!("https://koipage-ai-test.invalid/{}-{}", std::process::id(), time::OffsetDateTime::now_utc().unix_timestamp_nanos());
-    let other = format!("{endpoint}/other");
-    struct Cleanup(String);
-    impl Drop for Cleanup { fn drop(&mut self) { let _ = credentials::delete(&self.0); } }
-    let _cleanup = Cleanup(endpoint.clone());
-    assert!(credentials::load(&endpoint).unwrap().is_none());
-    credentials::save(&endpoint, "FAKE-TEST-API-KEY").unwrap();
-    assert_eq!(credentials::load(&endpoint).unwrap().as_deref(), Some("FAKE-TEST-API-KEY"));
-    assert!(credentials::load(&other).unwrap().is_none());
-    credentials::delete(&endpoint).unwrap();
-    assert!(credentials::load(&endpoint).unwrap().is_none());
-}
-
 #[tokio::test]
 async fn local_compatible_endpoint_receives_tools_and_returns_a_tool_call() {
     use std::io::{Read, Write};

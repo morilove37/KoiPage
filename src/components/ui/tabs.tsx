@@ -46,6 +46,8 @@ export function Tabs({ value, onValueChange, items, className, label }: TabsProp
         className,
       )}
     >
+      {/* 等分列：滑块按百分比定位，列宽必须相等；窄窗口靠调用方给 Tabs 设 min-width，
+          由外层容器横向滚动，而不是把中文标签压成两行。 */}
       <div className="relative grid" style={{ gridTemplateColumns: `repeat(${Math.max(1, items.length)}, minmax(0, 1fr))` }}>
       {items.length > 0 ? <span aria-hidden="true" data-tab-slider
         className="sidebar-slider pointer-events-none absolute inset-y-0 left-0"
@@ -61,7 +63,8 @@ export function Tabs({ value, onValueChange, items, className, label }: TabsProp
             tabIndex={active ? 0 : -1}
             onClick={() => onValueChange(item.value)}
             className={cn(
-              "relative z-10 flex h-9 min-w-0 items-center justify-center rounded-lg px-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:text-sm",
+              // whitespace-nowrap：窄窗口下标签不再折成两行，标签条整体横向滚动。
+              "relative z-10 flex h-9 min-w-0 items-center justify-center whitespace-nowrap rounded-lg px-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:text-sm",
               active
                 ? "text-primary-foreground"
                 : "text-muted-foreground hover:text-foreground",

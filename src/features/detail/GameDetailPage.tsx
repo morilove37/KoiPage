@@ -1,4 +1,5 @@
-import type { CSSProperties } from "react";
+import { useCallback, useLayoutEffect, useRef } from "react";
+import type { CSSProperties, MouseEvent } from "react";
 import { Link } from "react-router-dom";
 
 import { BackButton } from "@/components/ui/back-button";
@@ -6,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/dialog";
 import LaunchDialog from "@/features/launch/LaunchDialog";
 import MetadataDialog from "@/features/metadata/MetadataDialog";
+import { isEnteringGameDetail, returnFromGameDetailLink } from "@/lib/game-detail-transition";
 
 import { DetailHeader } from "./tabs/DetailHeader";
 import { DetailSummary } from "./tabs/DetailSummary";
@@ -14,9 +16,12 @@ import { GuideTab } from "./tabs/GuideTab";
 import { HistoryTab } from "./tabs/HistoryTab";
 import { InfoTab } from "./tabs/InfoTab";
 import { MediaTab } from "./tabs/MediaTab";
+import { PatchesTab } from "./tabs/PatchesTab";
 import { RoutesTab } from "./tabs/RoutesTab";
 import { SavesTab } from "./tabs/SavesTab";
 import { TagsTab } from "./tabs/TagsTab";
+import { detailTabs } from "./tabs/shared";
+import type { DetailTab } from "./tabs/shared";
 import { useGameDetailState } from "./tabs/useGameDetailState";
 
 /**
@@ -30,7 +35,7 @@ export default function GameDetailPage() {
     gameId, game, setGame, form, setForm, formBaseline, loading, error, setError,
     saving, deleting, launching, choosingLauncher, running, statusSaving, favorite,
     displayCoverPath, dimensions, landscape, setCoverSize, cropEditor, installation,
-    launcher, tab, selectTab, contentRef, tabsRef, moreActions, editButton, sharedOpening,
+    launcher, tab, selectTab, contentRef, tabsRef, moreActions, editButton,
     editingInfo, setEditingInfo, expandedDescription, setExpandedDescription,
     expandedTags, setExpandedTags, description, longDescription, previewTags, visibleTags,
     hiddenTagCount, needsTags, tagCatalog, tagCatalogReady, t, tags, allTags,
@@ -40,8 +45,44 @@ export default function GameDetailPage() {
     setConfirmDelete, confirmDelete, remove, confirmMetadata, setConfirmMetadata,
     metadataOpen, setMetadataOpen, setMetadataDirty, chooseLaunchFile, openInstallFolder, openExternal,
     bindTwodfanSubject, navigate, resetDraft, historyResult, historyError, refreshHistory,
-    refreshQuietly,
+    refreshQuietly, addToBacklog, inBacklog,
   } = useGameDetailState();
+
+  const panelRef = useRef<HTMLDivElement>(null);
+  const previousPanel = useRef<{ gameId: number; tab: DetailTab } | null>(null);
+  const visibleGameId = !loading && game?.id === gameId && form ? gameId : undefined;
+
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    const previous = previousPanel.current;
+    previousPanel.current = visibleGameId === undefined ? null : { gameId: visibleGameId, tab };
+    if (!panel || !previous || previous.gameId !== visibleGameId || previous.tab === tab) return;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches || typeof panel.animate !== 'function') return;
+
+    const offset = detailTabs.indexOf(tab) > detailTabs.indexOf(previous.tab) ? 12 : -12;
+    const motion = panel.animate([
+      { transform: `translateX(${offset}px)`, opacity: 0.88 },
+      { transform: 'none', opacity: 1 },
+    ], { id: 'detail-tab-enter', duration: 185, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
+    return () => motion.cancel();
+  }, [visibleGameId, tab]);
+
+  // Play once when the loaded page mounts, after the route's loading state.
+  const entered = useRef(false);
+  const enterDetailPage = useCallback((page: HTMLDivElement | null) => {
+    if (!page || entered.current) return;
+    entered.current = true;
+    if (isEnteringGameDetail(gameId)) return;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches || typeof page.animate !== 'function') return;
+
+    page.animate([
+      { transform: 'translateX(clamp(32px, 7%, 64px))', opacity: 0.75 },
+      { transform: 'none', opacity: 1 },
+    ], { id: 'game-detail-enter', duration: 300, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' });
+  }, [gameId]);
+  const returnToLibrary = (event: MouseEvent<HTMLAnchorElement>) => {
+    returnFromGameDetailLink(event, () => navigate("/library"));
+  };
 
   if (loading) {
     return (
@@ -61,6 +102,7 @@ export default function GameDetailPage() {
         </p>
         <Link
           to="/library"
+          onClick={returnToLibrary}
           className="text-sm text-primary underline-offset-4 hover:underline"
         >
           返回游戏库
@@ -70,7 +112,7 @@ export default function GameDetailPage() {
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3 px-3 py-4 sm:px-5" data-game-detail data-game-id={game.id}>
+    <div ref={enterDetailPage} className="flex h-full min-h-0 flex-col gap-3 px-3 py-4 sm:px-5" data-game-detail data-game-id={game.id}>
       <DetailHeader
         game={game}
         favorite={favorite}
@@ -87,15 +129,18 @@ export default function GameDetailPage() {
         moreActions={moreActions}
         tabsRef={tabsRef}
         onBack={goBack}
+        onReturnToLibrary={returnToLibrary}
         onChangeStatus={status => void changeStatus(status)}
         onToggleFavorite={() => void toggleFavorite()}
         onOpenMetadata={openMetadata}
+        onAddToBacklog={() => void addToBacklog()}
+        inBacklog={inBacklog}
         onRequestDelete={() => setConfirmDelete(true)}
         onLaunch={() => void (needsLauncher ? chooseLaunchFile() : launcher.launch(game))}
         onSelectTab={selectTab}
       />
 
-      <div ref={contentRef} className={`flex min-h-0 flex-1 flex-col gap-3 overflow-x-hidden overflow-y-auto pb-3 [scrollbar-gutter:stable]${sharedOpening.current ? "" : " detail-content-enter"}`} data-detail-scroll>
+      <div ref={contentRef} className="flex min-h-0 flex-1 flex-col gap-3 overflow-x-hidden overflow-y-auto pb-3 [scrollbar-gutter:stable]" data-detail-scroll>
       {installation.archived ? <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs">
         <span>已卸载并归档 · 游戏资料、游玩历史和存档备份保留。</span>
         <Button size="sm" variant="outline" onClick={() => selectTab("files")}>重新指定路径与安装状态</Button>
@@ -123,7 +168,7 @@ export default function GameDetailPage() {
         />
 
         {/* Panels -------------------------------------------------------- */}
-        <div className="min-w-0 space-y-3" data-detail-panel>
+        <div ref={panelRef} className="min-w-0 space-y-3" data-detail-panel>
         {tab === "info" ? (
           <InfoTab
             game={game}
@@ -175,7 +220,15 @@ export default function GameDetailPage() {
             saving={saving}
             choosingLauncher={choosingLauncher}
             onOpenInstallFolder={() => void openInstallFolder()}
+            onOpenPatches={() => selectTab("patches")}
             sectionActions={sectionActions}
+          />
+        ) : null}
+
+        {tab === "patches" ? (
+          <PatchesTab
+            game={game}
+            onGameUpdated={() => void refreshQuietly()}
           />
         ) : null}
 

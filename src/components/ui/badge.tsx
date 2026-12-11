@@ -19,7 +19,7 @@ const VARIANTS: Record<BadgeVariant, string> = {
   outline: "border-border bg-transparent text-foreground",
   status: "border-border bg-muted text-muted-foreground",
   // Cover overlays need their own contrast, independent of theme and artwork.
-  cover: "border-white/30 bg-zinc-950/85 text-white shadow-sm backdrop-blur-md",
+  cover: "border-white/15 bg-zinc-950/80 text-white shadow-sm",
 };
 
 /** Small pill. `color` wins over `variant` backgrounds when provided. */

@@ -2,7 +2,10 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { KeyboardEvent, MouseEvent } from 'react';
 
 import { useInstallationStore } from '@/features/installation/store';
+import { backlogAdd } from '@/features/backlog/api';
+import { applyQueuedGameIdsWrite, refreshQueuedGameIds, useQueuedGameIds } from '@/features/backlog/queue-store';
 import { gameUpdate, gamesStats, ready } from '@/lib/db';
+import { openGameDetail } from '@/lib/game-detail-transition';
 import { invoke } from '@/lib/logging';
 import { useAppStore } from '@/store/app';
 import { GAME_STATUS_LABELS } from '@/types/game';
@@ -156,6 +159,13 @@ export function useLibraryContextMenu({
   const contextIds = useMemo(() => new Set(contextMenu?.gameIds), [contextMenu]);
   const contextGames = contextMenu ? visibleGames.filter((game) => contextIds.has(game.id)) : [];
   const contextGame = contextGames[0];
+  const queuedIds = useQueuedGameIds();
+
+  // 每次打开菜单都刷一次队列快照：队列可能在别的窗口或待玩面板里刚被改过，
+  // 而这份快照只由「加入待玩」的写入回包更新，不刷新就会给出过期的「已在队列中」。
+  useEffect(() => {
+    if (contextMenu) void refreshQueuedGameIds();
+  }, [contextMenu]);
 
   const contextState: GameContextState = {
     loaded: installationLoaded,
@@ -163,6 +173,7 @@ export function useLibraryContextMenu({
     process: contextGame ? processes[contextGame.id]?.status ?? (launchingGames[contextGame.id] ? 'starting' : 'idle') : 'idle',
     backupBlocked: Object.values(processes).some((process) => process.status !== 'idle') || Object.values(launchingGames).some(Boolean),
     busy: contextBusy || batchBusy || deleting || loading,
+    queuedIds,
   };
   const contextActions = gameContextActions(contextGames, contextState);
 
@@ -179,6 +190,7 @@ export function useLibraryContextMenu({
         Object.values(useAppStore.getState().gameProcesses).some((process) => process.status !== 'idle') ||
         Object.values(useAppStore.getState().launching).some(Boolean),
       process: latestProcess ?? (useAppStore.getState().launching[contextGame.id] ? 'starting' : 'idle'),
+      queuedIds,
     };
     const action = gameContextActions(contextGames, latestState).find((entry) => entry.id === id);
     if (!action || action.disabled) return;
@@ -199,7 +211,16 @@ export function useLibraryContextMenu({
           setImportNotice(`状态已更新为「${GAME_STATUS_LABELS[status]}」。`);
         }
       } else if (id === 'launch') await launch(contextGame);
-      else if (id === 'detail') navigate(`/library/${contextGame.id}`);
+      else if (id === 'backlog:add') {
+        // 逐个加而不是并发：后端每次写都在一个事务里重排 position，并发请求
+        // 的插入顺序不定，队列末尾的先后会跟用户选中的顺序对不上。
+        let queue: Awaited<ReturnType<typeof backlogAdd>> = [];
+        for (const game of contextGames) queue = await backlogAdd(game.id);
+        applyQueuedGameIdsWrite(queue);
+        setImportNotice(contextGames.length === 1
+          ? `已把「${contextGame.title}」加入待玩队列。`
+          : `已把 ${contextGames.length} 部游戏加入待玩队列。`);
+      } else if (id === 'detail') openGameDetail(contextGame.id, navigate);
       else if (id === 'files') navigate(`/library/${contextGame.id}?tab=files`);
       else if (id === 'metadata') openMetadataEditor(contextGame);
       else if (id === 'backup') {

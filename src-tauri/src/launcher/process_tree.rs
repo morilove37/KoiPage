@@ -2,6 +2,10 @@
 use std::io;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus};
+use std::time::{Duration, Instant};
+
+#[cfg(windows)]
+const SHELL_HANDOFF_GRACE: Duration = Duration::from_secs(2);
 
 pub(super) struct TrackedChild {
     child: Child,
@@ -13,6 +17,8 @@ pub(super) struct TrackedChild {
     shell_handoff: Option<(std::path::PathBuf, u32)>,
     #[cfg(windows)]
     replacement: Option<windows::GameProcess>,
+    #[cfg(windows)]
+    pending_exit_since: Option<Instant>,
 }
 
 impl TrackedChild {
@@ -46,6 +52,7 @@ impl TrackedChild {
                     .zip(windows::shell_pid())
                     .map(|(path, pid)| (path.to_path_buf(), pid)),
                 replacement: None,
+                pending_exit_since: None,
             });
         }
         #[cfg(not(windows))]
@@ -56,11 +63,19 @@ impl TrackedChild {
     pub fn id(&self) -> u32 {
         self.child.id()
     }
+
+    pub fn elapsed_since(&self, start: Instant) -> Duration {
+        #[cfg(windows)]
+        if let Some(exit) = self.pending_exit_since {
+            return exit.saturating_duration_since(start);
+        }
+        start.elapsed()
+    }
+
     pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
         let status = self.child.try_wait()?;
         #[cfg(windows)]
         {
-            self.follow_shell_handoff(status);
             let active = self.job.active_processes()?;
             if active > 0 {
                 if status.is_some() && !self.reported_handoff {
@@ -76,6 +91,11 @@ impl TrackedChild {
                 }
                 return Ok(None);
             }
+            if let Some(status) = status {
+                if self.follow_shell_handoff(status, true) {
+                    return Ok(None);
+                }
+            }
             if let Some(replacement) = &self.replacement {
                 return replacement.try_wait();
             }
@@ -84,16 +104,18 @@ impl TrackedChild {
     }
 
     #[cfg(windows)]
-    fn follow_shell_handoff(&mut self, status: Option<ExitStatus>) {
+    fn follow_shell_handoff(&mut self, status: ExitStatus, allow_retry: bool) -> bool {
         use std::os::windows::io::AsRawHandle;
-        let Some(status) = status else { return };
-        let Some((path, shell_pid)) = self.shell_handoff.take() else {
-            return;
+        let Some((path, shell_pid)) = &self.shell_handoff else {
+            return false;
         };
-        if status.success() {
-            if let Some(replacement) =
-                windows::find_shell_replacement(self.child.as_raw_handle(), &path, shell_pid)
-            {
+        if !status.success() {
+            self.shell_handoff = None;
+            return false;
+        }
+
+        match windows::find_shell_replacement(self.child.as_raw_handle(), path, *shell_pid) {
+            windows::ShellReplacement::Unique(replacement) => {
                 crate::logging::record(
                     "INFO",
                     "launcher",
@@ -104,8 +126,20 @@ impl TrackedChild {
                     ),
                 );
                 self.replacement = Some(replacement);
+                self.pending_exit_since = None;
             }
+            windows::ShellReplacement::Missing if allow_retry => {
+                // Keep the launch registered while Explorer starts the game.
+                // Use the first empty-job observation for timing if no game arrives.
+                let exit = self.pending_exit_since.get_or_insert_with(Instant::now);
+                if exit.elapsed() < SHELL_HANDOFF_GRACE {
+                    return true;
+                }
+            }
+            _ => {}
         }
+        self.shell_handoff = None;
+        false
     }
 
     pub fn wait(&mut self) -> io::Result<ExitStatus> {
@@ -123,7 +157,7 @@ impl TrackedChild {
             // The launcher may have exited cleanly just before the stop. Check
             // for its replacement before returning to the caller's wait loop.
             let status = self.child.wait()?;
-            self.follow_shell_handoff(Some(status));
+            self.follow_shell_handoff(status, false);
             if let Some(replacement) = &self.replacement {
                 replacement.kill()?;
             }
@@ -238,21 +272,32 @@ mod windows {
         std::fs::canonicalize(path).ok()
     }
 
+    pub(super) enum ShellReplacement {
+        Missing,
+        Unique(GameProcess),
+        Ambiguous,
+    }
+
     pub(super) fn find_shell_replacement(
         root: RawHandle,
         game_exe: &Path,
         shell_pid: u32,
-    ) -> Option<GameProcess> {
-        // Some games relaunch through the desktop shell just before exiting,
-        // leaving the replacement outside the original job. Require a unique
-        // exact-image match from that shell within one second before root exit.
-        const HANDOFF_WINDOW: u64 = 10_000_000; // FILETIME ticks per second
-        let (started, exited) = process_times(root)?;
-        let earliest = started.max(exited.saturating_sub(HANDOFF_WINDOW));
-        let game_exe = std::fs::canonicalize(game_exe).ok()?;
+    ) -> ShellReplacement {
+        // Explorer can create the replacement on either side of the launcher
+        // exit. Require a unique live process with the configured game image.
+        const TICKS_PER_MILLISECOND: u64 = 10_000;
+        let Some((started, exited)) = process_times(root) else {
+            return ShellReplacement::Missing;
+        };
+        let earliest = started.max(exited.saturating_sub(1000 * TICKS_PER_MILLISECOND));
+        let latest = exited
+            .saturating_add(super::SHELL_HANDOFF_GRACE.as_millis() as u64 * TICKS_PER_MILLISECOND);
+        let Ok(game_exe) = std::fs::canonicalize(game_exe) else {
+            return ShellReplacement::Missing;
+        };
         let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
         if snapshot == INVALID_HANDLE_VALUE {
-            return None;
+            return ShellReplacement::Missing;
         }
         let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot) };
         let mut entry = PROCESSENTRY32W {
@@ -268,12 +313,13 @@ mod windows {
                     PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
                 ) {
                     let raw = handle.as_raw_handle();
-                    if process_times(raw)
-                        .is_some_and(|(created, _)| (earliest..=exited).contains(&created))
+                    if unsafe { WaitForSingleObject(raw, 0) } == WAIT_TIMEOUT
+                        && process_times(raw)
+                            .is_some_and(|(created, _)| (earliest..=latest).contains(&created))
                         && process_path(raw).as_deref() == Some(game_exe.as_path())
                     {
                         if replacement.is_some() {
-                            return None;
+                            return ShellReplacement::Ambiguous;
                         }
                         replacement = Some(GameProcess(handle));
                     }
@@ -281,7 +327,7 @@ mod windows {
             }
             present = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) };
         }
-        replacement
+        replacement.map_or(ShellReplacement::Missing, ShellReplacement::Unique)
     }
 
     pub(super) struct ProcessJob(OwnedHandle);
@@ -410,6 +456,20 @@ mod tests {
                 .creation_flags(0x0800_0000);
             command
         }
+        fn shell_exe(&self) -> PathBuf {
+            let exe = self.dir.join("game.exe");
+            std::fs::copy(fixture_exe(), &exe).unwrap();
+            exe
+        }
+        fn shell_launcher(&self, exe: &Path) -> TrackedChild {
+            let mut launcher = Command::new(exe);
+            launcher.arg("shell-launcher").arg(&self.dir);
+            let mut tracked = TrackedChild::spawn(&mut launcher, Some(exe)).unwrap();
+            // The test process plays the role of Explorer. Its game is outside
+            // the job that owns the initial launcher.
+            tracked.shell_handoff = Some((exe.to_path_buf(), std::process::id()));
+            tracked
+        }
         fn wait_until(&self, mut condition: impl FnMut() -> bool) {
             let deadline = Instant::now() + Duration::from_secs(6);
             while !condition() {
@@ -506,7 +566,8 @@ mod tests {
     fn shell_relaunch_tracks_the_exact_new_game_and_stops_only_that_process() {
         let fixture = Fixture::new("shell-relaunch");
         let other = Fixture::new("older-instance");
-        let mut older = Command::new(fixture_exe())
+        let exe = fixture.shell_exe();
+        let mut older = Command::new(&exe)
             .arg("game")
             .arg(&other.dir)
             .creation_flags(0x0800_0000)
@@ -514,13 +575,8 @@ mod tests {
             .unwrap();
         other.wait_until(|| other.dir.join("game-ready").is_file());
 
-        let mut launcher = Command::new(fixture_exe());
-        launcher.arg("shell-launcher").arg(&fixture.dir);
-        let mut tracked = TrackedChild::spawn(&mut launcher, Some(fixture_exe())).unwrap();
-        // This test process plays the role of the desktop shell. Its game is
-        // outside the job that owns the initial launcher.
-        tracked.shell_handoff = Some((fixture_exe().clone(), std::process::id()));
-        let mut game = Command::new(fixture_exe())
+        let mut tracked = fixture.shell_launcher(&exe);
+        let mut game = Command::new(&exe)
             .arg("game")
             .arg(&fixture.dir)
             .creation_flags(0x0800_0000)
@@ -537,5 +593,52 @@ mod tests {
         assert!(older.try_wait().unwrap().is_none());
         std::fs::write(other.dir.join("finish"), "done").unwrap();
         older.wait().unwrap();
+    }
+
+    #[test]
+    fn shell_relaunch_can_start_after_the_launcher_exits_and_the_watcher_polls() {
+        let fixture = Fixture::new("delayed-shell-relaunch");
+        let exe = fixture.shell_exe();
+        let mut tracked = fixture.shell_launcher(&exe);
+        std::fs::write(fixture.dir.join("replaced"), "done").unwrap();
+        fixture.wait_until(|| {
+            tracked.child.try_wait().unwrap().is_some()
+                && tracked.job.active_processes().unwrap() == 0
+        });
+        assert!(
+            tracked.try_wait().unwrap().is_none(),
+            "keep the session open for a shell handoff"
+        );
+
+        let mut game = Command::new(&exe)
+            .arg("game")
+            .arg(&fixture.dir)
+            .creation_flags(0x0800_0000)
+            .spawn()
+            .unwrap();
+        fixture.wait_until(|| fixture.dir.join("game-ready").is_file());
+        assert!(tracked.try_wait().unwrap().is_none());
+        assert_eq!(tracked.replacement.as_ref().unwrap().id(), game.id());
+
+        std::fs::write(fixture.dir.join("finish"), "done").unwrap();
+        assert!(game.wait().unwrap().success());
+        assert!(tracked.wait().unwrap().success());
+    }
+
+    #[test]
+    fn waiting_for_a_missing_shell_replacement_does_not_add_play_time() {
+        let fixture = Fixture::new("no-shell-relaunch");
+        let exe = fixture.shell_exe();
+        let start = Instant::now();
+        let mut tracked = fixture.shell_launcher(&exe);
+        std::fs::write(fixture.dir.join("replaced"), "done").unwrap();
+        fixture.wait_until(|| {
+            tracked.child.try_wait().unwrap().is_some()
+                && tracked.job.active_processes().unwrap() == 0
+        });
+        assert!(tracked.try_wait().unwrap().is_none());
+        let elapsed_at_exit = tracked.elapsed_since(start);
+        fixture.wait_until(|| tracked.try_wait().unwrap().is_some());
+        assert_eq!(tracked.elapsed_since(start), elapsed_at_exit);
     }
 }

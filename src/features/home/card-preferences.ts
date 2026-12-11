@@ -1,6 +1,5 @@
 export const homeCards = [
   { id: 'hero', label: '游戏大封面' },
-  { id: 'filters', label: '常用筛选' },
   { id: 'total', label: '累计游玩' },
   { id: 'playing', label: '游玩中' },
   { id: 'completed', label: '已通关' },

@@ -1,12 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
+import type { Ref } from "react";
 
 import { Button } from "@/components/ui/button";
 import { CoverImage } from "@/components/ui/cover-image";
 import { cn } from "@/lib/utils";
 import { formatPlayTime, GAME_STATUS_LABELS, type GameStatus } from "@/types/game";
 
+import { AddToBacklogDialog, addManyToBacklog } from "./AddToBacklogDialog";
 import { backlogClear, backlogList, backlogMove, backlogRemove, type BacklogEntry } from "./api";
-import { canMoveDown, canMoveUp, dedupeById, moveById, normalizePositions } from "./model";
+import { canMoveDown, canMoveUp, dedupeById, moveById, newBacklogGameIds, normalizePositions } from "./model";
+import { setQueuedGameIds, subscribeQueuedGameWrites } from "./queue-store";
 
 function duration(seconds: number): string {
   return formatPlayTime(Math.max(0, Math.round(seconds)));
@@ -28,46 +31,57 @@ function statusLabel(status: string): string {
  * 列表会退回一位，看起来像「点了没反应」。排队之后第二次请求在第一次的写事务
  * 之后执行，回包顺序与点击顺序一致，最后一次回包就是最终状态。
  *
- * 错误不进 toast：项目里没有全局提示组件，这里在面板内用一行红字说明，出错的
- * 那次操作会保持原样（本地已改的会被回包或下一次加载纠正）。
+ * 面板内显示错误，失败后重读队列以同步已完成的写入。拖放入口还会在队列面板之外
+ * 显示提示，方便从列表底部操作。
  */
-export function BacklogPanel({ className }: { className?: string }) {
+export type AppendBacklogGames = (ids: readonly number[]) => Promise<number>;
+
+let backlogWork: Promise<void> = Promise.resolve();
+
+function runBacklogWork<T>(work: () => Promise<T>): Promise<T> {
+  const run = backlogWork.then(work);
+  backlogWork = run.then(() => undefined, () => undefined);
+  return run;
+}
+
+export function BacklogPanel({ className, appendRef = null }: { className?: string; appendRef?: Ref<AppendBacklogGames> }) {
   const [items, setItems] = useState<BacklogEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   /** 在途写操作数：>0 时所有按钮禁用，避免用户点出一串排队请求。 */
   const [pending, setPending] = useState(0);
-  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const readRevision = useRef(0);
+
+  const updateEntries = useCallback((next: BacklogEntry[]) => {
+    setItems(dedupeById(next));
+    setQueuedGameIds(next);
+    setError(null);
+    setLoading(false);
+  }, []);
 
   const load = useCallback(async () => {
+    const revision = ++readRevision.current;
     try {
-      const next = await backlogList();
-      setItems(dedupeById(next));
-      setError(null);
+      const next = await runBacklogWork(backlogList);
+      if (revision === readRevision.current) updateEntries(next);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setLoading(false);
+      if (revision === readRevision.current) {
+        setError(cause instanceof Error ? cause.message : String(cause));
+        setLoading(false);
+      }
     }
-  }, []);
+  }, [updateEntries]);
 
   useEffect(() => {
-    let active = true;
-    void (async () => {
-      try {
-        const next = await backlogList();
-        if (active) {
-          setItems(dedupeById(next));
-          setError(null);
-        }
-      } catch (cause) {
-        if (active) setError(cause instanceof Error ? cause.message : String(cause));
-      } finally {
-        if (active) setLoading(false);
-      }
-    })();
-    return () => { active = false; };
-  }, []);
+    const revision = readRevision;
+    void load();
+    return () => { revision.current += 1; };
+  }, [load]);
+
+  // 菜单/详情页加入队列后要立刻反映到这里的顺序与序号。它们写的是共享快照，
+  // 面板订阅写入事件重读一次，避免两份队列长期不同步。
+  useEffect(() => subscribeQueuedGameWrites(() => { void load(); }), [load]);
 
   /**
    * 把一个写操作排进队列，返回它自己的 Promise。
@@ -76,18 +90,17 @@ export function BacklogPanel({ className }: { className?: string }) {
    * 异常，而调用方拿到的是原始 Promise，仍然能 catch 到自己的错误。
    */
   const enqueue = useCallback(<T,>(work: () => Promise<T>): Promise<T> => {
+    readRevision.current += 1;
     setPending((count) => count + 1);
-    const run = queue.current.then(work, work);
-    queue.current = run.catch(() => undefined).finally(() => setPending((count) => count - 1));
+    const run = runBacklogWork(work);
+    const done = () => setPending((count) => count - 1);
+    void run.then(done, done);
     return run;
   }, []);
 
   const apply = (work: () => Promise<BacklogEntry[]>) => {
     void enqueue(work).then(
-      (next) => {
-        setItems(dedupeById(next));
-        setError(null);
-      },
+      updateEntries,
       (cause: unknown) => {
         setError(cause instanceof Error ? cause.message : String(cause));
         // 后端拒绝时本地可能已经动过，重新拉一次把顺序摆正。
@@ -110,13 +123,43 @@ export function BacklogPanel({ className }: { className?: string }) {
 
   const clear = () => {
     setItems([]);
+    setQueuedGameIds([]);
     void enqueue(() => backlogClear()).then(
-      () => setError(null),
+      updateEntries,
       (cause: unknown) => {
         setError(cause instanceof Error ? cause.message : String(cause));
         void load();
       },
     );
+  };
+
+  /**
+   * 批量加入。
+   *
+   * 走面板自己的串行队列而不是并发：后端每次写都会重排整条队列的 position，
+   * 并发时回包顺序不定，最后一次回包可能缺了别人的插入，列表会少一部。
+   * 返回 false 让选择框留在原地显示错误，用户不必重新勾一遍。
+   */
+  const appendGames = useCallback<AppendBacklogGames>(async (ids) => {
+    try {
+      return await enqueue(async () => {
+        const current = await backlogList();
+        const additions = newBacklogGameIds(ids, current);
+        const next = additions.length ? await addManyToBacklog(additions) : current;
+        updateEntries(next);
+        return additions.length;
+      });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+      void load();
+      throw cause;
+    }
+  }, [enqueue, load, updateEntries]);
+  useImperativeHandle(appendRef, () => appendGames, [appendGames]);
+
+  const addGames = async (ids: number[]): Promise<boolean> => {
+    try { await appendGames(ids); return true; }
+    catch { return false; }
   };
 
   const busy = pending > 0;
@@ -137,11 +180,16 @@ export function BacklogPanel({ className }: { className?: string }) {
             按你排好的顺序通关。这个顺序和库里的排序互不影响。
           </p>
         </div>
-        {items.length > 0 ? (
-          <Button size="sm" variant="ghost" loading={busy} onClick={() => clear()}>
-            清空
+        <div className="flex shrink-0 items-center gap-1">
+          <Button size="sm" variant="outline" disabled={busy || loading} onClick={() => setPickerOpen(true)}>
+            添加游戏
           </Button>
-        ) : null}
+          {items.length > 0 ? (
+            <Button size="sm" variant="ghost" loading={busy} onClick={() => clear()}>
+              清空
+            </Button>
+          ) : null}
+        </div>
       </header>
 
       {error ? (
@@ -154,7 +202,7 @@ export function BacklogPanel({ className }: { className?: string }) {
         <p className="text-xs text-muted-foreground">正在读取队列…</p>
       ) : items.length === 0 ? (
         <p className="text-xs text-muted-foreground">
-          队列是空的。在游戏详情或库列表里点「加入待玩」，就会出现在这里。
+          队列是空的。可以从游戏库拖入游戏，也可以点上方「添加游戏」。
         </p>
       ) : (
         <ol className="flex flex-col gap-1.5">
@@ -221,6 +269,13 @@ export function BacklogPanel({ className }: { className?: string }) {
           ))}
         </ol>
       )}
+
+      <AddToBacklogDialog
+        open={pickerOpen}
+        queued={items}
+        onClose={() => setPickerOpen(false)}
+        onSubmit={addGames}
+      />
     </section>
   );
 }

@@ -97,18 +97,11 @@ export function SkeletonCardGrid({ count = 8, className }: SkeletonCardGridProps
       )}
     >
       {Array.from({ length: Math.max(1, count) }, (_, index) => (
-        <div
-          key={index}
-          className="flex flex-col overflow-hidden rounded-lg border border-border bg-card"
-        >
-          <Skeleton
-            variant="shimmer"
-            className="aspect-[3/4] w-full rounded-none"
-          />
-          <div className="flex flex-col gap-2 p-2.5">
+        <div key={index} className="flex flex-col overflow-hidden rounded-xl border border-border bg-card">
+          <Skeleton variant="shimmer" className="aspect-[3/4] w-full rounded-none" />
+          <div className="flex flex-col gap-1.5 p-2.5">
             <Skeleton className="h-3.5 w-4/5" />
             <Skeleton className="h-3 w-1/2" />
-            <Skeleton className="mt-1 h-3 w-2/3" />
           </div>
         </div>
       ))}

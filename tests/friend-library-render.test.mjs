@@ -67,6 +67,19 @@ test('a known friend has their snapshot badge on the first profile render',async
   }
 });
 
+test('both own-profile routes identify the signed-in user on the first render',()=>{
+  const status={config,account,connected:true,generation:2};
+  const routes=React.createElement(Routes,null,
+    React.createElement(Route,{path:'/friends/me',element:React.createElement(FriendProfilePage)}),
+    React.createElement(Route,{path:'/friends/:id',element:React.createElement(FriendProfilePage)}),
+  );
+  for(const location of ['/friends/me','/friends/alice','/friends/ALICE']){
+    const html=renderRoute(status,location,routes);
+    assert.match(html,/>Alice<|>@alice</);
+    assert.match(html,/我的主页/);
+  }
+});
+
 test('friend game card preserves hundredths in personal ratings and shows cumulative playtime',()=>{
   const html=renderToStaticMarkup(React.createElement(LibraryCard,{game}));
   assert.match(html,/8\.75 \/ 10/);

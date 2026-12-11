@@ -40,7 +40,11 @@ pub async fn download_file(app: tauri::AppHandle, url: String, destination: Stri
 }
 
 fn download_impl(app: tauri::AppHandle, url: String, destination: PathBuf, connections: usize, download_id: String) -> Result<(), String> {
-    let client = reqwest::blocking::Client::builder().user_agent("KoiPage Downloader/1.0").build().map_err(|e| e.to_string())?;
+    let mut builder = reqwest::blocking::Client::builder().user_agent("KoiPage Downloader/1.0");
+    if let Some(proxy) = crate::net::proxy::current() {
+        builder = builder.proxy(proxy);
+    }
+    let client = builder.build().map_err(|e| e.to_string())?;
     let probe = client.head(&url).send().map_err(|e| format!("连接失败：{e}"))?;
     if !probe.status().is_success() { return Err(format!("服务器返回错误：{}", probe.status())); }
     let total = probe.headers().get(CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);

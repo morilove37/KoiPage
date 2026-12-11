@@ -44,6 +44,49 @@ test('leaving a profile while its cover request is pending prevents further page
   assert.deepEqual(await request,[]);assert.equal(calls,1);
 });
 
+test('overlap collects comparable works from every authorized friend-library page',async()=>{
+  const pages=[['a','b'],['c','d'],['e']];
+  const requests=[];
+  const games=await model.loadOverlapLibrary('friend-a',async request=>{
+    requests.push(request);
+    return {...first,self:false,viewerLibraryShared:true,total:5,pageSize:2,
+      games:pages[request.offset/2].map(key=>({key,title:key,vndbId:`v${key}`,bangumiId:null})),
+    };
+  });
+  assert.deepEqual(requests,[input,{...input,offset:2},{...input,offset:4}]);
+  assert.deepEqual(games.map(({title,vndbId})=>[title,vndbId]),[['a','va'],['b','vb'],['c','vc'],['d','vd'],['e','ve']]);
+});
+
+test('overlap discards matches if sharing is revoked on a later page',async()=>{
+  const matches=await model.loadOverlapLibrary('friend-a',async ({offset})=>({...first,
+    self:false,viewerLibraryShared:offset===0,total:2,pageSize:1,games:[{key:String(offset)}],
+  }));
+  assert.equal(matches,null);
+});
+
+test('overlap declines own profiles even if a public library is returned',async()=>{
+  const matches=await model.loadOverlapLibrary('friend-a',async()=>({...first,self:true,viewerLibraryShared:true}));
+  assert.equal(matches,null);
+});
+
+test('overlap avoids reporting a total if the library is synced during pagination',async()=>{
+  await assert.rejects(model.loadOverlapLibrary('friend-a',async ({offset})=>({...first,
+    self:false,viewerLibraryShared:true,total:2,pageSize:1,syncedAt:first.syncedAt+offset,games:[{key:String(offset)}],
+  })),/changed/i);
+});
+
+test('overlap rejects incomplete scans even if the last sync timestamp did not change',async()=>{
+  for(const changed of [
+    {total:1,games:[]},
+    {total:2,games:[{key:'first'}]},
+  ]){
+    await assert.rejects(model.loadOverlapLibrary('friend-a',async ({offset})=>({
+      ...first,self:false,viewerLibraryShared:true,total:2,pageSize:1,games:[{key:'first'}],
+      ...(offset===0?{}:changed),
+    })),/changed/i);
+  }
+});
+
 test('sharing the library requires a separate explicit boolean opt-in',()=>{
   assert.equal(model.normalizePrivacy({shareGame:true}).shareLibrary,false);
   assert.equal(model.normalizePrivacy({shareLibrary:'true'}).shareLibrary,false);

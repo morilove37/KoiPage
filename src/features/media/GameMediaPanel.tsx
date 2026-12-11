@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
+import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { CoverImage } from "@/components/ui/cover-image";
 import { Dialog } from "@/components/ui/dialog";
 import { GeometryIcon } from "@/components/ui/geometry-icon";
 import { Input } from "@/components/ui/input";
+import { Skeleton } from "@/components/ui/skeleton";
+import { useLibraryDataStore } from "@/features/library/data-store";
 import type { Game } from "@/types/game";
 import {
   addPvLink, importMedia, mediaError, mediaList, notifyMediaListChanged, onMediaListChanged, openMediaSource, relinkMedia,
@@ -13,6 +16,7 @@ import {
 } from "./api";
 import { MediaPreview } from "./MediaPreview";
 import type { GameMedia, MediaKind, OnlineCandidate } from "./model";
+import { playAreaActionLabel, playAreaMode } from "./player-state";
 import { useSoundtrack } from "./soundtrack-store";
 
 const sourceName = {
@@ -46,6 +50,9 @@ export function GameMediaPanel({ game, player }: { game: Pick<Game, "id" | "titl
   const [searchError, setSearchError] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  /** A failed *read* is its own state: the play area must not offer "add media"
+   *  as if the list were merely empty, and an action error must not blank it. */
+  const [listError, setListError] = useState("");
   const [notice, setNotice] = useState("");
   const [preview, setPreview] = useState<GameMedia | null>(null);
   const [linkDraft, setLinkDraft] = useState<{ url: string; title: string } | null>(null);
@@ -60,9 +67,10 @@ export function GameMediaPanel({ game, player }: { game: Pick<Game, "id" | "titl
   useEffect(() => {
     let active = true;
     setLoading(true);
+    setListError("");
     void mediaList(game.id)
       .then((rows) => { if (active) setItems(rows); })
-      .catch((cause) => { if (active) setError(mediaError(cause)); })
+      .catch((cause) => { if (active) setListError(mediaError(cause)); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [game.id, loadRevision]);
@@ -205,7 +213,43 @@ export function GameMediaPanel({ game, player }: { game: Pick<Game, "id" | "titl
   const primaryMedia = player?.kind === "pv"
     ? pv.find((item) => item.source !== "link") ?? pv[0]
     : items.find(nativeAudio);
-  const canPlayPrimary = !!selectedSoundtrack || !!primaryMedia;
+
+  /**
+   * The bottom bar plays one global queue, so the soundtrack of a *different*
+   * game can be running while this panel is on screen. Naming it here keeps
+   * "what am I looking at" and "what am I hearing" from blurring together.
+   */
+  const playingElsewhere = activeTrack && activeTrack.gameId !== game.id ? activeTrack : undefined;
+  const playingElsewhereTitle = useLibraryDataStore((state) => {
+    if (!activeTrack || activeTrack.gameId === game.id) return "";
+    return state.games.find((row) => row.id === activeTrack.gameId)?.title ?? "";
+  });
+
+  /**
+   * The play area's current state. Kept in `player-state.ts` so
+   * the precedence (loading → error → empty → external → local) is testable
+   * without rendering.
+   */
+  const mode = playAreaMode({
+    loading,
+    failed: !!listError,
+    kind: player?.kind ?? "pv",
+    pvTotal: pv.length,
+    pvPlayable: pv.filter((item) => item.source !== "link").length,
+    ostTotal: items.filter((item) => item.kind === "ost").length,
+    ostPlayable: items.filter(nativeAudio).length,
+  });
+  const primaryLabel = playAreaActionLabel(mode, player?.kind ?? "pv", {
+    soundtrackActive: !!selectedSoundtrack,
+    playing: activelyPlaying,
+  });
+  const showMediaList = !player || mode === "local" || mode === "external";
+
+  function retryMediaList() {
+    setLoading(true);
+    setListError("");
+    setLoadRevision((value) => value + 1);
+  }
 
   function playPrimary() {
     if (selectedSoundtrack) {
@@ -215,48 +259,173 @@ export function GameMediaPanel({ game, player }: { game: Pick<Game, "id" | "titl
     }
   }
 
+  /** Cover + title + one primary action, one shape per state. */
+  function playArea() {
+    if (mode === "loading") {
+      return (
+        <section aria-label="播放区域" aria-busy="true" className="flex min-h-44 flex-wrap items-center gap-5 rounded-xl border border-border bg-card p-5 sm:p-6">
+          <Skeleton variant="shimmer" className="h-24 w-20 shrink-0 rounded-lg sm:h-36 sm:w-28" />
+          <div className="min-w-0 flex-[1_1_10rem] space-y-2">
+            <Skeleton variant="shimmer" className="h-5 w-2/3" />
+            <Skeleton variant="shimmer" className="h-3.5 w-1/3" />
+            <Skeleton variant="shimmer" className="mt-3 h-8 w-28 rounded-xl" />
+          </div>
+          <p role="status" className="sr-only">正在读取影音…</p>
+        </section>
+      );
+    }
+
+    /* A failed read is not "no media": offering to add files here would bury the
+       real problem, so the play area states it and offers a retry. */
+    if (mode === "error") {
+      return (
+        <section aria-label="播放区域" className="flex min-h-44 flex-wrap items-center gap-5 rounded-xl border border-border bg-card p-5 sm:p-6">
+          <div className="h-24 w-20 shrink-0 overflow-hidden rounded-lg border border-border/70 bg-background sm:h-36 sm:w-28">
+            {game.coverPath ? (
+              <CoverImage gameId={game.id} path={game.coverPath} alt="" thumbnail className="h-full w-full object-cover opacity-60" />
+            ) : (
+              <div className="flex h-full items-center justify-center bg-gradient-to-br from-primary/20 to-background text-muted-foreground">
+                <GeometryIcon name="music" className="size-10" />
+              </div>
+            )}
+          </div>
+          <div className="min-w-0 flex-[1_1_10rem]">
+            <h2 className="break-words text-lg font-semibold">{game.title}</h2>
+            <p role="alert" className="mt-1 break-words text-sm text-destructive">{listError}</p>
+            <Button className="mt-3" size="sm" variant="outline" onClick={retryMediaList}>重试读取</Button>
+          </div>
+        </section>
+      );
+    }
+
+    return (
+      <section aria-label="播放区域" data-play-mode={mode} className="flex min-h-44 flex-wrap items-center gap-5 overflow-hidden rounded-xl border border-border bg-gradient-to-br from-primary/15 via-card to-card p-5 sm:p-6">
+        <div className="h-24 w-20 shrink-0 overflow-hidden rounded-lg border border-border/70 bg-background shadow-sm sm:h-36 sm:w-28">
+          {game.coverPath ? (
+            <CoverImage gameId={game.id} path={game.coverPath} alt="" thumbnail className="h-full w-full object-cover" />
+          ) : (
+            <div className="flex h-full items-center justify-center bg-gradient-to-br from-primary/20 to-background text-primary">
+              <GeometryIcon name={player?.kind === "pv" ? "play" : "music"} className="size-10" />
+            </div>
+          )}
+        </div>
+        <div className="min-w-0 flex-[1_1_10rem]">
+          {/* The bar above already names the game; this line only has to say what
+              state the play area is in. */}
+          <p className="text-xs text-muted-foreground">
+            {mode === "empty"
+              ? (player?.kind === "ost" ? "原声带 · 暂无素材" : "PV · 暂无素材")
+              : player?.kind === "ost"
+                ? selectedSoundtrack ? "原声带 · " + (activelyPlaying ? "正在播放" : "已暂停") : mode === "local" ? "原声带 · 可播放" : "原声带 · 无本地曲目"
+                : mode === "local" ? "PV · 可播放" : "PV · 仅网页链接"}
+          </p>
+          <h2 className="break-words text-xl font-semibold">{selectedSoundtrack?.title || game.title}</h2>
+          {selectedSoundtrack
+            ? <p className="mt-0.5 truncate text-sm text-muted-foreground">{selectedSoundtrack.album || game.title}</p>
+            : game.originalTitle && game.originalTitle !== game.title ? <p className="mt-0.5 truncate text-sm text-muted-foreground">{game.originalTitle}</p> : null}
+
+          {mode === "empty" ? (
+            /* No media at all: the way to get some *is* the main action. */
+            <>
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <Button size="sm" disabled={busy} onClick={scanGameFolder}>
+                  <GeometryIcon name="folder" className="size-4" />扫描游戏目录
+                </Button>
+                {player?.kind === "ost" ? (
+                  <>
+                    <Button size="sm" variant="outline" disabled={busy} onClick={() => importFiles("ost")}>添加曲目</Button>
+                    <Button size="sm" variant="outline" disabled={busy} onClick={() => importFiles("ost", true)}>导入目录</Button>
+                  </>
+                ) : (
+                  <>
+                    <Button size="sm" variant="outline" disabled={busy} onClick={() => importFiles("pv")}>添加视频</Button>
+                    <Button size="sm" variant="outline" disabled={busy} onClick={() => { setError(""); setLinkDraft({ url: "", title: "" }); }}>添加 PV 链接</Button>
+                  </>
+                )}
+              </div>
+              <p className="mt-2 text-xs text-muted-foreground">
+                {player?.kind === "ost"
+                  ? "扫描游戏目录可自动找到配乐，也可以手动添加曲目。"
+                  : "扫描游戏目录可自动找到视频，也可以添加本地视频或粘贴 PV 链接。"}
+              </p>
+            </>
+          ) : (
+            <>
+              {primaryLabel ? (
+                <Button className="mt-3" size="sm" onClick={playPrimary}>
+                  {mode === "local" ? <GeometryIcon name={selectedSoundtrack && activelyPlaying ? "pause" : "play"} className="size-4" /> : null}
+                  {primaryLabel}
+                </Button>
+              ) : null}
+              {mode === "external" && !selectedSoundtrack ? (
+                <p className="mt-2 text-xs text-muted-foreground">
+                  {player?.kind === "ost"
+                    ? "没有可在应用内播放的本地曲目，可以添加本地文件或导入目录。"
+                    : "这部作品只有网页链接，点开会用浏览器播放；添加本地视频即可在应用内播放。"}
+                </p>
+              ) : null}
+              {selectedSoundtrack ? (
+                <p className="mt-2 text-xs text-muted-foreground">{activelyPlaying ? "正在播放" : "已暂停"} · {selectedSoundtrack.album || "游戏原声带"}</p>
+              ) : null}
+            </>
+          )}
+
+          {playingElsewhere ? (
+            <p className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground" data-playing-elsewhere="true">
+              <GeometryIcon name="music" className="size-3.5" />
+              <span className="min-w-0 truncate">
+                {activelyPlaying ? "正在播放" : "已暂停"}
+                {playingElsewhereTitle ? "《" + playingElsewhereTitle + "》" : "另一部作品"}的原声带
+              </span>
+              <Link
+                to={"/player?game=" + playingElsewhere.gameId + "&kind=ost"}
+                className="text-primary hover:underline"
+              >切到那部作品 →</Link>
+            </p>
+          ) : null}
+        </div>
+      </section>
+    );
+  }
+
   return (
     <div className="space-y-3" data-game-media={game.id}>
-      {player ? (
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div role="group" aria-label="播放器类型" className="flex gap-1 rounded-lg border border-border bg-card p-1">
-            <Button size="sm" variant={player.kind === "pv" ? "secondary" : "ghost"} aria-pressed={player.kind === "pv"} onClick={() => player.selectKind("pv")}>
-              <GeometryIcon name="play" className="size-4" />PV
-            </Button>
-            <Button size="sm" variant={player.kind === "ost" ? "secondary" : "ghost"} aria-pressed={player.kind === "ost"} onClick={() => player.selectKind("ost")}>
-              <GeometryIcon name="music" className="size-4" />原声带
-            </Button>
-          </div>
-          <Button size="sm" variant="outline" disabled={busy} onClick={scanGameFolder}>扫描游戏目录</Button>
+      {/* Which game this panel is showing. On the player page the sidebar is the
+          only other hint, and on narrow windows it is collapsed. */}
+      {player ? <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <p className="mr-auto min-w-0 text-sm" data-browse-game={game.id}>
+          <span className="text-muted-foreground">正在浏览 </span>
+          <span className="font-medium [overflow-wrap:anywhere]">{game.title}</span>
+          <span className="text-muted-foreground"> · {player.kind === "ost" ? "原声带" : "PV"}</span>
+        </p>
+        <div role="group" aria-label="播放器类型" className="flex gap-1 rounded-lg border border-border bg-card p-1">
+          <Button size="sm" variant={player.kind === "pv" ? "secondary" : "ghost"} aria-pressed={player.kind === "pv"} onClick={() => player.selectKind("pv")}>
+            <GeometryIcon name="play" className="size-4" />PV
+          </Button>
+          <Button size="sm" variant={player.kind === "ost" ? "secondary" : "ghost"} aria-pressed={player.kind === "ost"} onClick={() => player.selectKind("ost")}>
+            <GeometryIcon name="music" className="size-4" />原声带
+          </Button>
         </div>
-      ) : null}
+        {/* Hidden unless the play area has something to play: while reading there
+            is nothing to scan for yet, on a failure the retry is the action, and
+            when the game is empty the scan button below *is* the main action —
+            two scan buttons on one screen reads as a bug. */}
+        {mode === "local" || mode === "external" ? (
+          <Button size="sm" variant="outline" disabled={busy} onClick={scanGameFolder}>扫描游戏目录</Button>
+        ) : null}
+      </div> : null}
       <div ref={previewArea}>
         {preview ? <MediaPreview key={preview.source + ":" + preview.value} item={preview} onClose={() => setPreview(null)} /> : null}
-        {player && !preview ? (
-          <section aria-label="播放区域" className="flex min-h-44 flex-wrap items-center gap-5 overflow-hidden rounded-xl border border-border bg-gradient-to-br from-primary/15 via-card to-card p-5 sm:p-6">
-            <div className="h-24 w-20 shrink-0 overflow-hidden rounded-lg border border-border/70 bg-background shadow-sm sm:h-36 sm:w-28">
-              {game.coverPath ? (
-                <CoverImage gameId={game.id} path={game.coverPath} alt="" thumbnail className="h-full w-full object-cover" />
-              ) : (
-                <div className="flex h-full items-center justify-center bg-gradient-to-br from-primary/20 to-background text-primary">
-                  <GeometryIcon name={player.kind === "pv" ? "play" : "music"} className="size-10" />
-                </div>
-              )}
-            </div>
-            <div className="min-w-40 flex-1">
-              <h2 className="break-words text-xl font-semibold">{selectedSoundtrack?.title || game.title}</h2>
-              {selectedSoundtrack ? <p className="mt-0.5 truncate text-sm text-muted-foreground">{selectedSoundtrack.album || game.title}</p>
-                : game.originalTitle && game.originalTitle !== game.title ? <p className="mt-0.5 truncate text-sm text-muted-foreground">{game.originalTitle}</p> : null}
-              <Button className="mt-3" size="sm" disabled={!canPlayPrimary} onClick={playPrimary}>
-                {primaryMedia?.source !== "link" ? <GeometryIcon name={selectedSoundtrack && activelyPlaying ? "pause" : "play"} className="size-4" /> : null}
-                {selectedSoundtrack ? activelyPlaying ? "暂停" : "继续播放" : player.kind === "pv" ? primaryMedia?.source === "link" ? "打开 PV 链接 ↗" : "播放 PV" : "播放原声带"}
-              </Button>
-            </div>
-          </section>
-        ) : null}
+        {player && !preview ? playArea() : null}
       </div>
+      {/* Action failures (import, relink, open) — dismissible, not a read failure. */}
       {error && !linkDraft ? <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-destructive">{error}
-        <Button variant="ghost" size="sm" onClick={() => { setError(""); setLoadRevision((value) => value + 1); }}>重试读取</Button>
+        <Button variant="ghost" size="sm" onClick={() => setError("")}>知道了</Button>
+      </div> : null}
+      {/* Without the player chrome (detail page) there is no play area to carry
+          the read failure, so it is reported here instead. */}
+      {listError && !player ? <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-destructive">{listError}
+        <Button variant="ghost" size="sm" onClick={retryMediaList}>重试读取</Button>
       </div> : null}
       {notice ? <p role="status" className="text-sm text-muted-foreground">{notice}</p> : null}
 
@@ -265,7 +434,7 @@ export function GameMediaPanel({ game, player }: { game: Pick<Game, "id" | "titl
         <Button size="sm" variant="outline" disabled={busy} onClick={scanGameFolder}>扫描游戏目录</Button>
       </div> : null}
 
-      {player?.kind !== "ost" ? <Card>
+      {showMediaList && playerKind !== "ost" ? <Card>
         <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
           <CardTitle>PV 观赏</CardTitle>
           <div className="flex flex-wrap gap-2">
@@ -282,7 +451,7 @@ export function GameMediaPanel({ game, player }: { game: Pick<Game, "id" | "titl
         </CardContent>
       </Card> : null}
 
-      {player?.kind !== "pv" ? <Card>
+      {showMediaList && playerKind !== "pv" ? <Card>
         <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
           <CardTitle>游戏原声带</CardTitle>
           <div className="flex flex-wrap gap-2">
@@ -306,7 +475,7 @@ export function GameMediaPanel({ game, player }: { game: Pick<Game, "id" | "titl
         </CardContent>
       </Card> : null}
 
-      {playerKind !== "ost" ? (
+      {playerKind !== "ost" && (!player || (mode !== "loading" && mode !== "error")) ? (
         <Card>
           <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
             <CardTitle>VNDB 官方 PV</CardTitle>

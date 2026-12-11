@@ -20,7 +20,7 @@ registerHooks({
   },
 });
 
-const { initTheme, applyTheme } = await import('../src/lib/theme.ts');
+const { initTheme, applyTheme, THEMES } = await import('../src/lib/theme.ts');
 const { setAccent, initAccent } = await import('../src/lib/accent.ts');
 const { ACCENT_SETTING_KEY, DEFAULT_ACCENT } = await import('../src/lib/accent-model.ts');
 
@@ -99,6 +99,13 @@ test('startup restores accent, theme changes retain it, and rapid saves persist 
     values.set(ACCENT_SETTING_KEY, '{broken');
     await initAccent();
     assert.equal(properties.has('--primary'), false);
+
+    values.set('theme', 'visual-novel');
+    globalThis.window.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
+    assert.equal(await initTheme(), 'system');
+    assert.ok(classes.has('dark'));
+    assert.equal(classes.has('visual-novel'), false);
+    assert.deepEqual(THEMES, ['light', 'dark', 'system', 'glass']);
   } finally {
     delete globalThis.document;
     delete globalThis.window;

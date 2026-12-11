@@ -12,6 +12,7 @@ import { appearanceApplied } from "@/lib/startup-appearance";
 import { loadLocalizationPreference } from "@/lib/localization";
 import { loadLocale, useTranslate } from "@/lib/i18n";
 import { BRAND } from "@/lib/brand";
+import { isReturningFromGameDetail, returnFromGameDetailLink } from "@/lib/game-detail-transition";
 import { CloseBehaviorDialog } from "@/features/window/CloseBehaviorDialog";
 import type { SyncReport } from "@/features/bangumi-sync/api";
 import type { RefreshState } from "@/features/metadata/metadata-refresh-state";
@@ -112,8 +113,11 @@ function isNavActive(item: NavItem, pathname: string): boolean {
 }
 
 function PageFallback() {
+  // Fast chunk loads should not flash a placeholder: stay blank for 150ms,
+  // then fade in a spinner. `data-route-loading` is kept for the page-slide logic.
   return (
-    <div data-route-loading className="flex h-full items-center justify-center text-muted-foreground">
+    <div data-route-loading className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground opacity-0 animate-fade-in [animation-delay:150ms]">
+      <span aria-hidden="true" className="size-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
       加载中…
     </div>
   );
@@ -181,9 +185,9 @@ export default function App({ onPageReady }: { onPageReady: () => void }) {
     ),
     [closePalette, navigateTo, openPaletteGame, paletteOpen, paletteRows],
   );
-  const [pageMotion, setPageMotion] = useState({ pathname, from: pathname });
+  const [pageMotion, setPageMotion] = useState({ pathname, from: pathname, detailReturn: false });
   if (pageMotion.pathname !== pathname) {
-    setPageMotion({ pathname, from: pageMotion.pathname });
+    setPageMotion({ pathname, from: pageMotion.pathname, detailReturn: isReturningFromGameDetail() });
   }
   const pathnameRef = useRef(pathname);
   pathnameRef.current = pathname;
@@ -203,6 +207,8 @@ export default function App({ onPageReady }: { onPageReady: () => void }) {
         event.preventDefault();
         void toggleFullscreen();
       } else if (event.key === "Escape" && fullscreen) {
+        // Esc first closes an open dialog / the palette; only then leaves fullscreen.
+        if (document.querySelector('[role="dialog"]')) return;
         event.preventDefault();
         void toggleFullscreen();
       }
@@ -210,11 +216,27 @@ export default function App({ onPageReady }: { onPageReady: () => void }) {
     window.addEventListener("keydown", onKeydown);
     return () => window.removeEventListener("keydown", onKeydown);
   }, [fullscreen, toggleFullscreen]);
+  // Alt+1..9 jump straight to the sidebar pages (matches the numbers shown as hints).
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      const index = Number(event.key) - 1;
+      const target = event.target instanceof HTMLElement ? event.target : null;
+      if (!Number.isInteger(index) || index < 0 || index >= NAV_ITEMS.length) return;
+      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+      if (document.querySelector('[role="dialog"]')) return;
+      event.preventDefault();
+      navigate(NAV_ITEMS[index].to);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [navigate]);
   const activeNavIndex = NAV_ITEMS.findIndex(item => isNavActive(item, pathname));
   const previousNavIndex = NAV_ITEMS.findIndex(item => isNavActive(item, pageMotion.from));
   const pageSlide = activeNavIndex < 0 || previousNavIndex < 0 || activeNavIndex === previousNavIndex
     ? undefined
     : activeNavIndex > previousNavIndex ? "up" : "down";
+  const isGameDetail = /^\/library\/[^/]+$/.test(pathname);
 
   useEffect(() => {
     let alive = true;
@@ -303,6 +325,9 @@ export default function App({ onPageReady }: { onPageReady: () => void }) {
             <NavLink
               key={item.to}
               to={item.to}
+              onClick={isGameDetail && (item.to === "/library" || item.to === "/folders")
+                ? event => returnFromGameDetailLink(event, () => navigate(item.to))
+                : undefined}
               className={cn(
                 "relative z-10 flex h-9 shrink-0 items-center gap-2.5 rounded-md px-3 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 isNavActive(item, pathname)
@@ -311,10 +336,21 @@ export default function App({ onPageReady }: { onPageReady: () => void }) {
               )}
             >
               <GeometryIcon name={item.icon} />
-              <span>{t(item.labelKey)}</span>
+              <span className="flex-1">{t(item.labelKey)}</span>
+              <kbd aria-hidden="true" className="nav-hint">Alt+{NAV_ITEMS.indexOf(item) + 1}</kbd>
             </NavLink>
           ))}
         </nav>
+
+        <button
+          type="button"
+          onClick={() => setPaletteOpen(true)}
+          className="mx-2 mb-2 flex h-9 shrink-0 items-center gap-2 rounded-md border border-border bg-background/40 px-3 text-xs text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+          <span className="flex-1 text-left">搜索游戏与功能</span>
+          <kbd className="nav-hint !opacity-100">Ctrl K</kbd>
+        </button>
 
         {/* Reserves the button's exact footprint (h-10 + mb-2) so the sidebar
             footer does not jump while the AI chunk loads. The boundary keeps a
@@ -353,7 +389,7 @@ export default function App({ onPageReady }: { onPageReady: () => void }) {
       <main
         key={pathname}
         data-page-slide={pageSlide}
-        className={cn("min-h-0 flex-1 overflow-y-auto", !/^\/library\/[^/]+$/.test(pathname) && "animate-page")}
+        className={cn("app-page min-h-0 flex-1 overflow-y-auto", !isGameDetail && !pageMotion.detailReturn && "animate-page")}
       >
         {/*
           A render error anywhere in a route is caught here and rendered in

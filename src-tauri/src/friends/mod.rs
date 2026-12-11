@@ -2,6 +2,7 @@ mod client;
 mod consent;
 mod credentials;
 mod deletion;
+mod feedback;
 mod history;
 mod library;
 pub mod model;
@@ -676,4 +677,19 @@ pub async fn friends_verify_cover(
     verified: bool,
 ) -> CmdResult<Value> {
     library::verify_cover(&app, game_id, verified).await
+}
+
+/// 提交「设置 → 反馈」。
+///
+/// `include_logs` 为真时把本机日志（已脱敏）一起上传；`locale` 由前端给出，
+/// 只是为了让维护者知道界面语言，缺失时留空。
+#[tauri::command]
+pub async fn friends_submit_feedback(
+    app: AppHandle,
+    category: String,
+    detail: String,
+    include_logs: bool,
+    locale: Option<String>,
+) -> CmdResult<Value> {
+    feedback::submit(&app, category, detail, include_logs, locale).await
 }

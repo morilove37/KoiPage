@@ -14,6 +14,7 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { invoke } from "@/lib/logging";
+import { returnFromGameDetail } from "@/lib/game-detail-transition";
 
 import { useToast } from "@/components/Toast";
 import { Button } from "@/components/ui/button";
@@ -25,6 +26,8 @@ import { useGameLauncher } from "@/features/launch/useGameLauncher";
 import { useGameProcess } from "@/features/launch/useGameProcess";
 import { errorMessage } from "@/features/io/io";
 import type { GameExitedPayload } from "@/features/io/io";
+import { backlogAdd } from "@/features/backlog/api";
+import { applyQueuedGameIdsWrite, refreshQueuedGameIds, useQueuedGameIds } from "@/features/backlog/queue-store";
 import {
   gameDelete,
   gameGet,
@@ -34,7 +37,6 @@ import {
 import { useAppStore } from "@/store/app";
 import { useLocalizedTags } from "@/lib/localization";
 import { roundRating } from "@/lib/rating";
-import { isGameOpeningTransition, returnFromGameWithTransition } from "@/lib/game-opening";
 import { GAME_STATUS_LABELS, isFavorite } from "@/types/game";
 import type { GameDetail, GamePatch, GameStatus, PlaySession, Tag } from "@/types/game";
 
@@ -47,7 +49,6 @@ import { detailTabs, requestedTab } from "./shared";
 import type { DetailTab } from "./shared";
 
 export function useGameDetailState() {
-  const sharedOpening = useRef<boolean | null>(null);
   const { id } = useParams<{ id: string }>();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
@@ -112,6 +113,12 @@ export function useGameDetailState() {
   const launching = process.status === "starting";
   const [error, setError] = useState<string | null>(null);
   const toast = useToast();
+  const queuedIds = useQueuedGameIds();
+  // 进详情页时对一次队列快照：菜单和详情共用这份 id 集合，「已在待玩队列中」
+  // 的置灰状态才不会是上次会话留下的旧结论。
+  useEffect(() => {
+    void refreshQueuedGameIds();
+  }, [gameId]);
   const loadRequest = useRef(0);
   const quietRequest = useRef(0);
   const loadingGame = useRef(true);
@@ -246,11 +253,9 @@ export function useGameDetailState() {
     // The decision is frozen at mount (`canGoBackRef`) so entries pushed *after*
     // this page opened — a tag link to /tags, say — cannot redirect 返回 to a
     // sibling page instead of the library the user came from.
-    returnFromGameWithTransition(gameId, () => {
-      if (canGoBackRef.current) navigate(-1);
-      else navigate("/library");
-    });
-  }, [gameId, navigate]);
+    if (canGoBackRef.current) returnFromGameDetail(() => navigate(-1), true);
+    else returnFromGameDetail(() => navigate("/library"));
+  }, [navigate]);
 
   const refreshQuietly = useCallback(() => {
     refreshHistory();
@@ -490,6 +495,24 @@ export function useGameDetailState() {
     }
   }
 
+  /**
+   * 加入待玩队列。
+   *
+   * 详情页不渲染队列列表，所以写入后只把回包灌进共享快照（菜单/详情据此变灰），
+   * 待玩面板下次打开会自己读一次。
+   */
+  const addToBacklog = async () => {
+    if (!game) return;
+    setError(null);
+    try {
+      const queue = await backlogAdd(game.id);
+      applyQueuedGameIdsWrite(queue);
+      toast(`已把「${game.title}」加入待玩队列。`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
+  };
+
   const toggleFavorite = async () => {
     if (!game) return;
     const next = isFavorite(game) ? 0 : 1;
@@ -566,7 +589,6 @@ export function useGameDetailState() {
   // 搬进 hook 后不能再早返回（Hook 规则），而 hook 在 `game` 还是 null 的那
   // 几帧照样会跑完——断言成 `game!` 会在载入失败/首次渲染时抛
   // `Cannot read properties of null`，把整页推进错误边界。所以这里一律降级。
-  if (sharedOpening.current === null) sharedOpening.current = isGameOpeningTransition();
   const favorite = game !== null && isFavorite(game);
   const displayCoverPath = game === null ? null : effectiveCoverPath(game.coverPath, coverPreferences);
   const dimensions = coverSize?.path === displayCoverPath ? coverSize : null;
@@ -603,7 +625,7 @@ export function useGameDetailState() {
     gameId, game, setGame, form, setForm, formBaseline, loading, error, setError,
     saving, deleting, launching, choosingLauncher, running, statusSaving, favorite,
     displayCoverPath, dimensions, landscape, setCoverSize, cropEditor, installation,
-    launcher, tab, selectTab, contentRef, tabsRef, moreActions, editButton, sharedOpening,
+    launcher, tab, selectTab, contentRef, tabsRef, moreActions, editButton,
     editingInfo, setEditingInfo, expandedDescription, setExpandedDescription,
     expandedTags, setExpandedTags, description, longDescription, previewTags, visibleTags,
     hiddenTagCount, needsTags, tagCatalog, tagCatalogReady, t, tags, allTags,
@@ -614,5 +636,6 @@ export function useGameDetailState() {
     metadataOpen, setMetadataOpen, setMetadataDirty, chooseLaunchFile, openInstallFolder, openExternal,
     bindTwodfanSubject, navigate, resetDraft, historyResult, historyError, refreshHistory,
     refreshQuietly,
+    addToBacklog, inBacklog: queuedIds.has(gameId),
   };
 }

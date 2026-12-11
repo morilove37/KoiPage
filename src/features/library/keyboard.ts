@@ -27,6 +27,8 @@ export type LibraryKeyIntent =
   | { type: 'selectAll' }
   | { type: 'status'; status: GameStatus }
   | { type: 'help' }
+  | { type: 'search' }
+  | { type: 'filters' }
   | { type: 'escape' };
 
 interface KeyLike {
@@ -80,6 +82,9 @@ export function libraryKeyIntent(event: KeyLike, options: { selectMode: boolean 
     return null;
   }
   if (event.altKey) return null;
+  if (key === '/') return { type: 'search' };
+  // Shift+F 打开筛选面板；F 仍然是收藏，所以必须先把带 Shift 的那种认出来。
+  if ((key === 'F' || key === 'f') && event.shiftKey) return { type: 'filters' };
   if (key === 'ArrowRight') return { type: 'move', delta: 1 };
   if (key === 'ArrowLeft') return { type: 'move', delta: -1 };
   if (key === 'ArrowDown') return { type: 'row', delta: 1 };

@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as model from '../src/features/birthdays/model.ts';
+import * as artwork from '../src/features/birthdays/artwork.ts';
 
 process.env.TZ = 'Asia/Shanghai';
 const date = (year, month, day) => new Date(year, month - 1, day, 12);
@@ -50,4 +51,18 @@ test('February 29 celebrations follow the existing March 1 convention in non-lea
   const plan = model.planBirthdayCelebration({ enabled: true, lastShownDate: null }, [character('leap', 2, 29)], date(2026, 3, 1));
   assert.equal(plan.entries[0].observed, true);
   assert.equal(plan.date, '2026-03-01');
+});
+
+test('celebration artwork retries with cache-busting and alternates 127.0.0.1 on localhost dev sessions', () => {
+  assert.equal(artwork.celebrationArtworkSrc(0, 'http://localhost:1420'), '/birthdays/hotaru-celebrate.png');
+  assert.equal(artwork.celebrationArtworkSrc(1, 'http://localhost:1420'), 'http://127.0.0.1:1420/birthdays/hotaru-celebrate.png?retry=1');
+  assert.equal(artwork.celebrationArtworkSrc(2, 'http://localhost:1420'), '/birthdays/hotaru-celebrate.png?retry=2');
+  assert.equal(artwork.celebrationArtworkSrc(1, 'http://tauri.localhost'), '/birthdays/hotaru-celebrate.png?retry=1');
+  assert.equal(artwork.celebrationArtworkSrc(1, 'https://localhost:1420'), '/birthdays/hotaru-celebrate.png?retry=1');
+  assert.equal(artwork.celebrationArtworkSrc(-1, 'http://localhost:1420'), '/birthdays/hotaru-celebrate.png');
+
+  assert.equal(artwork.celebrationArtworkRetryDelay(0), 250);
+  assert.equal(artwork.celebrationArtworkRetryDelay(3), 3500);
+  assert.equal(artwork.celebrationArtworkRetryDelay(4), null);
+  assert.equal(artwork.celebrationArtworkRetryDelay(-1), null);
 });

@@ -4,8 +4,8 @@ use super::{CmdError, CmdResult, MetadataCandidate, MetadataDetail, Provider, So
 use scraper::{ElementRef, Html, Selector};
 use std::time::Duration;
 
-pub(super) const BASE: &str = "https://2dfan.com";
-pub(super) const VERIFY_HINT: &str = "请点击「2DFan 登录 / 验证」，在恋页打开的站点窗口中完成登录或验证后，返回并点击「已完成，重试」。如仍受限，可使用其他数据源。";
+pub(crate) const BASE: &str = "https://2dfan.com";
+pub(crate) const VERIFY_HINT: &str = "请点击「2DFan 登录 / 验证」，在恋页打开的站点窗口中完成登录或验证后，返回并点击「已完成，重试」。如仍受限，可使用其他数据源。";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const TIMEOUT_MESSAGE: &str = "2DFan 请求超时，请稍后重试";
 
@@ -14,14 +14,14 @@ const TIMEOUT_MESSAGE: &str = "2DFan 请求超时，请稍后重试";
 /// Every call site passes a compile-time constant, and an invalid one is an
 /// authoring error caught by the scraper tests, so this stays a single checked
 /// panic rather than a runtime branch on every parse.
-pub(super) fn selector(css: &str) -> Selector { Selector::parse(css).expect("CSS literals in this module are covered by tests") }
-pub(super) fn text(element: ElementRef<'_>) -> String {
+pub(crate) fn selector(css: &str) -> Selector { Selector::parse(css).expect("CSS literals in this module are covered by tests") }
+pub(crate) fn text(element: ElementRef<'_>) -> String {
     element.text().collect::<Vec<_>>().join(" ").split_whitespace().collect::<Vec<_>>().join(" ")
 }
-pub(super) fn first_text(root: ElementRef<'_>, css: &str) -> Option<String> {
+pub(crate) fn first_text(root: ElementRef<'_>, css: &str) -> Option<String> {
     root.select(&selector(css)).map(text).find(|s| !s.is_empty())
 }
-pub(super) fn absolute_url(value: &str) -> Option<String> {
+pub(crate) fn absolute_url(value: &str) -> Option<String> {
     let url = reqwest::Url::parse(BASE).ok()?.join(value).ok()?;
     matches!(url.scheme(), "http" | "https").then(|| url.to_string())
 }
@@ -137,7 +137,7 @@ fn parse_detail(html: &str, id: &str) -> CmdResult<MetadataDetail> {
     })
 }
 
-pub(super) async fn fetch(url: reqwest::Url) -> CmdResult<String> {
+pub(crate) async fn fetch(url: reqwest::Url) -> CmdResult<String> {
     tokio::time::timeout(REQUEST_TIMEOUT, fetch_page(url)).await
         .map_err(|_| CmdError(TIMEOUT_MESSAGE.into()))?
 }

@@ -94,6 +94,8 @@ const KEYBOARD_HELP: ReadonlyArray<readonly [string, string]> = [
   ['Page Up / Page Down', '上翻 / 下翻十部'],
   ['Home / End', '跳到第一部 / 最后一部'],
   ['Enter', '打开详情'],
+  ['/', '跳到搜索框'],
+  ['Shift + F', '展开或收起筛选面板'],
   ['L', '按已保存的启动配置启动'],
   ['F', '收藏或取消收藏'],
   ['X', '多选这一部（自动进入多选）'],

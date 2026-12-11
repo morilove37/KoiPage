@@ -8,7 +8,7 @@
  *   - 不传 open/onClose：组件自己管开合，lead 只要 `<CommandPalette games=... />` 挂上即可。
  *   - 传 open + onClose：受控模式，由 App 决定开合（Ctrl+K 时回调 onOpen）。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 
 import { mountDialogFocus } from '@/components/ui/dialog-focus';
@@ -16,6 +16,7 @@ import { cn } from '@/lib/utils';
 
 import { moveSelection, rankItems, PALETTE_PAGES, gameToPaletteItem, pageToPaletteItem } from './palette-model';
 import type { PaletteItem } from './palette-model';
+import './command-palette.css';
 
 /** 一次最多显示 12 条结果：再多就得滚，反而挑不出来。 */
 const RESULT_LIMIT = 12;
@@ -47,7 +48,6 @@ export function CommandPalette({ open, onClose, onOpen, games, onOpenGame, onNav
   const [innerOpen, setInnerOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
-  const inputRef = useRef<HTMLInputElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const returnFocus = useRef<Element | null>(null);
 
@@ -67,17 +67,11 @@ export function CommandPalette({ open, onClose, onOpen, games, onOpenGame, onNav
   // 每次打开都清空上次的输入，否则下次唤起会看到上一次的残留结果。
   // 顺带记下「打开前焦点在哪」，关闭时还回去——受控模式下快捷键由 App 监听，
   // 这里没有别的地方能拿到那一刻的 `document.activeElement`。
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!isOpen) return;
     returnFocus.current = document.activeElement;
     setQuery('');
     setActiveIndex(0);
-  }, [isOpen]);
-
-  useEffect(() => {
-    if (!isOpen) return;
-    const timer = window.setTimeout(() => inputRef.current?.focus(), 0);
-    return () => window.clearTimeout(timer);
   }, [isOpen]);
 
   /**
@@ -87,7 +81,7 @@ export function CommandPalette({ open, onClose, onOpen, games, onOpenGame, onNav
    * 后面的库卡片上，用户在「命令面板」里按 Tab 却听见别的页面的按钮。复用
    * 对话框那套栈式焦点管理，Esc 也交给它统一处理。
    */
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!isOpen) return;
     const panel = panelRef.current;
     if (!panel) return;
@@ -96,19 +90,13 @@ export function CommandPalette({ open, onClose, onOpen, games, onOpenGame, onNav
   }, [close, isOpen]);
 
   useEffect(() => {
+    // App handles Ctrl+K in controlled mode, including before this lazy chunk has loaded.
+    if (controlled) return;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      // 受控模式下 Ctrl+K 由 App 负责：面板是懒加载的，chunk 还没下载完时这个
-      // 组件根本没挂载，它自己的监听器也就不存在——用户按 Ctrl+K 会毫无反应。
-      // 所以把「唤起」这一步交给始终在线的 App，这里只留关闭。
-      if (!controlled && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
         if (isOpen) close();
         else openPanel();
-        return;
-      }
-      if (event.key === 'Escape' && isOpen) {
-        event.preventDefault();
-        close();
       }
     };
     document.addEventListener('keydown', onKeyDown);
@@ -174,25 +162,26 @@ export function CommandPalette({ open, onClose, onOpen, games, onOpenGame, onNav
     }
   };
 
-  if (!isOpen) return null;
-
   return (
     <div
-      className="fixed inset-0 z-[70] flex items-start justify-center bg-black/40 px-4 pt-[12vh] backdrop-blur-sm animate-fade-in"
+      data-command-palette
+      data-open={isOpen ? '' : undefined}
+      {...(!isOpen ? { inert: '' } : {})}
+      className="fixed inset-0 z-[70] items-start justify-center bg-black/40 px-4 pt-[12vh] backdrop-blur-sm"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) close();
       }}
     >
       <div
         ref={panelRef}
-        role="dialog"
-        aria-modal="true"
+        role={isOpen ? 'dialog' : undefined}
+        aria-modal={isOpen || undefined}
         aria-label="命令面板"
         tabIndex={-1}
+        data-command-palette-panel
         className="w-full max-w-xl overflow-hidden rounded-xl border border-border bg-card text-card-foreground shadow-2xl outline-none"
       >
         <input
-          ref={inputRef}
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           onKeyDown={handleKeyDown}
@@ -224,7 +213,7 @@ export function CommandPalette({ open, onClose, onOpen, games, onOpenGame, onNav
                 onMouseEnter={() => setActiveIndex(index)}
                 onClick={() => run(item)}
                 className={cn(
-                  'flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm transition-colors duration-120',
+                  'flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm motion-safe:transition-colors motion-safe:duration-120',
                   index === activeIndex ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/60',
                 )}
               >

@@ -1,9 +1,14 @@
-import { Button } from '@/components/ui/button';
+import { Button, buttonClassName } from '@/components/ui/button';
 import { GeometryIcon } from '@/components/ui/geometry-icon';
 import { cn } from '@/lib/utils';
 
-import type { ViewMode } from './preferences';
-
+/**
+ * 库页页头。
+ *
+ * 只放三样东西：标题（含结果数副标题）、添加游戏、以及收进「更多」的
+ * 低频动作。视图切换和筛选都下移到 {@link LibraryFilterBar} 的第二行，
+ * 这样打开库页时第一屏看到的是游戏而不是一整排按钮。
+ */
 export interface LibraryHeaderProps {
   folderPage: boolean;
   /** Overview grids (社团 / 状态 / 纯文件夹) hide every library control. */
@@ -16,8 +21,6 @@ export interface LibraryHeaderProps {
   loading: boolean;
   refreshing: boolean;
   folderBusy: boolean;
-  viewMode: ViewMode;
-  onViewModeChange: (mode: ViewMode) => void;
   selectMode: boolean;
   visibleCount: number;
   onAddGame: () => void;
@@ -38,8 +41,6 @@ export function LibraryHeader({
   loading,
   refreshing,
   folderBusy,
-  viewMode,
-  onViewModeChange,
   selectMode,
   visibleCount,
   onAddGame,
@@ -49,61 +50,25 @@ export function LibraryHeader({
   onKeyboardHelp,
   onReload,
 }: LibraryHeaderProps) {
+  const canAddGame = !customFolderView || customMode === 'games' || customMode === 'mixed';
+  const busy = loading || refreshing;
+
   return (
-    <header className="page-header -mx-4 -mt-3 -mb-2 flex flex-wrap items-center justify-between gap-3 px-4 pt-3 pb-2">
-      <div className={folderPage ? 'min-w-[180px] flex-1' : undefined}>
+    <header className="page-header -mx-6 -mt-4 -mb-1 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-6 pt-4 pb-3">
+      <div className={cn('min-w-0', folderPage ? 'flex-1' : 'flex-1')}>
         <h1
-          className={cn(
-            'flex min-w-0 items-start gap-2 font-semibold tracking-tight',
-            folderPage ? 'text-xl' : 'text-lg',
-          )}
+          className="flex min-w-0 items-start gap-2 text-xl font-bold tracking-tight"
           title={title}
         >
-          {folderPage ? <GeometryIcon name="folder" className="mt-1 size-5 text-primary" /> : null}
+          {folderPage ? <GeometryIcon name="folder" className="mt-1 size-5 shrink-0 text-primary" /> : null}
           <span className="min-w-0 break-words [overflow-wrap:anywhere]">{title}</span>
         </h1>
         <p className="text-xs text-muted-foreground">{subtitle}</p>
       </div>
 
-      <div className="flex items-center gap-2">
+      <div className="flex shrink-0 items-center gap-2">
         {!folderOverview ? (
-          <div role="group" aria-label="游戏库视图" className="inline-grid grid-cols-2 rounded-md bg-muted p-1">
-            <span
-              aria-hidden="true"
-              className={cn(
-                'pointer-events-none col-start-1 row-start-1 rounded bg-background shadow-sm motion-safe:transition-transform motion-safe:duration-200 motion-safe:ease-smooth',
-                viewMode === 'list' && 'translate-x-full',
-              )}
-            />
-            {(['grid', 'list'] as const).map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                onClick={() => onViewModeChange(mode)}
-                aria-pressed={viewMode === mode}
-                className={cn(
-                  'relative row-start-1 whitespace-nowrap rounded px-3 py-1 text-xs font-medium motion-safe:transition-colors',
-                  mode === 'grid' ? 'col-start-1' : 'col-start-2',
-                  viewMode === mode
-                    ? 'text-foreground'
-                    : 'text-muted-foreground hover:text-foreground',
-                )}
-              >
-                {mode === 'grid' ? '网格' : '列表'}
-              </button>
-            ))}
-          </div>
-        ) : null}
-        {!customFolderView || customMode === 'games' || customMode === 'mixed' ? (
-          <Button onClick={onAddGame}>添加游戏</Button>
-        ) : null}
-        {!folderOverview ? (
-          <Button variant="outline" disabled={loading} onClick={onShare}>
-            分享足迹
-          </Button>
-        ) : null}
-        {!folderOverview &&
-          (selectMode ? (
+          selectMode ? (
             <Button variant="outline" onClick={onExitSelectMode}>
               退出多选
             </Button>
@@ -116,15 +81,86 @@ export function LibraryHeader({
             >
               多选
             </Button>
-          ))}
-        {!folderOverview ? (
-          <Button variant="outline" onClick={onKeyboardHelp} title="查看键盘快捷键（也可以按 ? 打开）">
-            键盘
+          )
+        ) : null}
+
+        {canAddGame ? (
+          <Button onClick={onAddGame}>
+            <svg viewBox="0 0 24 24" aria-hidden="true" className="size-4" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round">
+              <path d="M12 5v14M5 12h14" />
+            </svg>
+            添加游戏
           </Button>
         ) : null}
-        <Button variant="outline" disabled={folderBusy} onClick={onReload} loading={loading || refreshing}>
-          刷新
-        </Button>
+
+        <details
+          className="group relative z-20"
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape' && event.currentTarget.open) {
+              event.currentTarget.open = false;
+              event.currentTarget.querySelector('summary')?.focus();
+            }
+          }}
+        >
+          <summary
+            aria-label="更多操作"
+            title="更多操作"
+            className={buttonClassName({
+              variant: 'outline',
+              size: 'icon',
+              className:
+                'w-10 cursor-pointer list-none rounded-xl text-sm font-semibold [&::-webkit-details-marker]:hidden',
+            })}
+          >
+            ···
+          </summary>
+          <div className="absolute right-0 top-full mt-1 grid w-40 gap-1 rounded-lg border border-border bg-background p-1.5 text-foreground shadow-lg [.glass_&]:border-glass-border [.glass_&]:bg-glass-strong [.glass_&]:shadow-glass-lg [.glass_&]:backdrop-blur-[var(--glass-blur)] [.glass_&]:backdrop-saturate-150">
+            {!folderOverview ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                className="justify-start"
+                disabled={loading}
+                onClick={(event) => {
+                  event.currentTarget.closest('details')?.removeAttribute('open');
+                  onShare();
+                }}
+              >
+                分享足迹
+              </Button>
+            ) : null}
+            {!folderOverview ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                className="justify-start"
+                title="查看键盘快捷键（也可以按 ? 打开）"
+                onClick={(event) => {
+                  event.currentTarget.closest('details')?.removeAttribute('open');
+                  onKeyboardHelp();
+                }}
+              >
+                键盘快捷键
+              </Button>
+            ) : null}
+            <Button
+              size="sm"
+              variant="ghost"
+              className="justify-start"
+              disabled={folderBusy}
+              loading={busy}
+              onClick={(event) => {
+                event.currentTarget.closest('details')?.removeAttribute('open');
+                onReload();
+              }}
+            >
+              刷新
+            </Button>
+          </div>
+        </details>
       </div>
     </header>
   );

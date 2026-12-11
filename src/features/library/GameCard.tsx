@@ -1,5 +1,6 @@
+import { memo, useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import type { HTMLAttributes, KeyboardEvent, MouseEvent } from 'react';
+import type { HTMLAttributes, KeyboardEvent, MouseEvent } from "react";
 
 import { useGameInstallation } from "@/features/installation/store";
 import { Badge } from "@/components/ui/badge";
@@ -9,20 +10,30 @@ import { useGameCover } from "@/features/covers/store";
 import { effectiveCoverCrop } from "@/features/covers/model";
 import { cn } from "@/lib/utils";
 import { formatRating } from "@/lib/rating";
-import { openGameWithTransition } from "@/lib/game-opening";
+import { openGameDetailFromLink } from "@/lib/game-detail-transition";
 import { GAME_STATUS_LABELS, isFavorite } from "@/types/game";
 import type { Game, GameStatus, Tag } from "@/types/game";
-import { isContextMenuKey } from './context-menu';
-import { isHighlightedChip, orderTagChips } from './tag-chips';
-import { Highlighted } from '@/features/search/Highlighted';
+import { isContextMenuKey } from "./context-menu";
+import { isHighlightedChip, orderTagChips } from "./tag-chips";
+import { Highlighted } from "@/features/search/Highlighted";
 
 const STATUS_DOTS: Record<GameStatus, string> = {
-  unplayed: "bg-slate-200",
-  wishlist: "bg-pink-300",
-  playing: "bg-sky-300",
-  completed: "bg-emerald-300",
-  on_hold: "bg-amber-300",
-  dropped: "bg-rose-300",
+  unplayed: "bg-slate-300",
+  wishlist: "bg-pink-400",
+  playing: "bg-sky-400",
+  completed: "bg-emerald-400",
+  on_hold: "bg-amber-400",
+  dropped: "bg-rose-400",
+};
+
+/** Delicate bottom accent hairline of the cover: status at a glance without muddying the artwork. */
+const STATUS_BARS: Record<GameStatus, string> = {
+  unplayed: "bg-slate-400/60",
+  wishlist: "bg-pink-400/90",
+  playing: "bg-sky-400/90",
+  completed: "bg-emerald-400/90",
+  on_hold: "bg-amber-400/90",
+  dropped: "bg-rose-400/90",
 };
 
 export interface GameCardProps {
@@ -35,8 +46,8 @@ export interface GameCardProps {
   onToggleSelected?: (gameId: number) => void;
   /** Roving keyboard focus: exactly one card in the grid is tabbable. */
   focused?: boolean;
-  onFocusEntry?: () => void;
-  dragInteraction?:HTMLAttributes<HTMLElement>;
+  onFocusEntry?: (gameId: number) => void;
+  dragInteraction?: HTMLAttributes<HTMLElement>;
   onOpenContextMenu?: (game: Game, event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>) => void;
   /**
    * Filter the library by this tag. Chips are already rendered, so making them
@@ -46,19 +57,15 @@ export interface GameCardProps {
   onTagClick?: (tagId: number) => void;
   /**
    * Tags a search matched. They are painted in the theme colour and move ahead
-   * of the card's other chips, so a 3-chip slice never hides what was searched.
+   * of the card's other chips, so a small slice never hides what was searched.
    */
   highlightTagIds?: readonly number[];
-  /** 正在被拖动：整张卡片降透明度，让"我抓的是它"一眼可见。 */
-  dragging?: boolean;
-  /** 拖动正经过这里：画一条插入提示线。 */
-  dropTarget?: boolean;
   /** 当前搜索词。非空时标题里命中的字符会被标出来，用户一眼能看到为什么这作被搜到。 */
   searchNeedle?: string;
 }
 
-/** Grid tile: cover, title, status/rating, tag chips, favourite toggle. */
-export function GameCard({
+/** Gallery grid tile: unobstructed 3:4 artwork frame + clean editorial metadata footer. */
+export const GameCard = memo(function GameCard({
   game,
   tags,
   onToggleFavorite,
@@ -71,16 +78,20 @@ export function GameCard({
   onOpenContextMenu,
   onTagClick,
   highlightTagIds,
-  dragging = false,
-  dropTarget = false,
   searchNeedle = "",
 }: GameCardProps) {
   const favorite = isFavorite(game);
+  // Plays the star pop only right after the user toggles it, not on every mount.
+  const [starPop, setStarPop] = useState(false);
+  const starPopTimer = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (starPopTimer.current !== null) window.clearTimeout(starPopTimer.current);
+  }, []);
   const { archived } = useGameInstallation(game.id);
   const { preferences: coverPreferences } = useGameCover(game.id);
   const navigate = useNavigate();
-  /** Three visible chips; matched tags take the slots first. */
-  const chipLayout = orderTagChips(tags, highlightTagIds, 3);
+  /** Up to two visible chips on the clean single-row footer; matched tags take slots first. */
+  const chipLayout = orderTagChips(tags, highlightTagIds, 2);
 
   /**
    * In select mode the card must not navigate. `Link` would swallow the click
@@ -88,158 +99,213 @@ export function GameCard({
    * that toggles selection instead.
    */
   const select = () => onToggleSelected?.(game.id);
+  const handleLinkClick = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (!selectable) {
+      openGameDetailFromLink(event, game.id, navigate);
+      return;
+    }
+    event.preventDefault();
+    select();
+  };
 
   return (
     <div
       data-game-entry={game.id}
       {...dragInteraction}
-      data-game-context-trigger={onOpenContextMenu ? '' : undefined}
+      data-game-context-trigger={onOpenContextMenu ? "" : undefined}
       tabIndex={focused ? 0 : -1}
-      onFocus={onFocusEntry}
-      onContextMenu={event => onOpenContextMenu?.(game, event)}
-      onKeyDown={event => { if (isContextMenuKey(event)) onOpenContextMenu?.(game, event); }}
+      onFocus={() => onFocusEntry?.(game.id)}
+      onContextMenu={(event) => onOpenContextMenu?.(game, event)}
+      onKeyDown={(event) => {
+        if (isContextMenuKey(event)) onOpenContextMenu?.(game, event);
+      }}
       className={cn(
-        "lift group relative flex flex-col overflow-hidden rounded-lg border bg-card outline-none focus-visible:ring-2 focus-visible:ring-primary/70",
+        "game-card group relative flex h-full flex-col overflow-hidden rounded-xl border outline-none focus-visible:ring-2 focus-visible:ring-primary/70",
         selected
           ? "border-primary ring-2 ring-primary/60"
-          : "border-border hover:border-primary/60",
-        // While dragging, the source tile dims and the tile under the cursor
-        // gets a left accent bar: at 180px wide a border alone is too subtle.
-        dragging && "opacity-40",
-        dropTarget && "border-primary shadow-[inset_3px_0_0_0_hsl(var(--primary))]",
+          : "border-border hover:border-primary/55",
+        // 文件夹视图允许把卡片拖入文件夹。
+        dragInteraction && !selectable && "cursor-grab active:cursor-grabbing",
       )}
     >
-      {selectable ? (
-        <button
-          type="button"
-          onClick={select}
-          role="checkbox"
-          aria-checked={selected}
-          aria-label={`选择「${game.title}」`}
-          className="absolute left-1.5 top-1.5 z-20 flex h-5 w-5 items-center justify-center rounded border border-white/70 bg-black/60 text-[11px] font-bold text-white shadow backdrop-blur"
-        >
-          {selected ? "✓" : ""}
-        </button>
-      ) : null}
-
-      <Link
-        to={selectable ? "#" : `/library/${game.id}`}
-        onClick={(event) => {
-          if (!selectable) {
-            openGameWithTransition(event, game.id, () => navigate(`/library/${game.id}`));
-            return;
-          }
-          // Intercept navigation entirely while selecting.
-          event.preventDefault();
-          select();
-        }}
-        className="flex flex-1 flex-col"
-      >
-        <div className="relative aspect-[3/4] w-full overflow-hidden bg-muted">
-          <div data-game-cover className="absolute inset-0 overflow-hidden">
+      {/* Clean unobstructed 3:4 artwork frame */}
+      <div className="relative aspect-[3/4] w-full shrink-0 overflow-hidden bg-muted/60">
+        <div data-game-cover className="absolute inset-0 overflow-hidden">
           <CoverImage
             gameId={game.id}
             path={game.coverPath}
             thumbnail
             crop={effectiveCoverCrop(game.coverPath, coverPreferences)}
             alt={game.title}
-            className="h-full w-full object-cover motion-safe:transition-transform motion-safe:duration-200 motion-safe:group-hover:scale-[1.025]"
+            className="h-full w-full object-cover motion-safe:transition-transform motion-safe:duration-300 motion-safe:ease-smooth motion-safe:group-hover:scale-[1.03]"
           />
-          </div>
+        </div>
 
-          <div className={cn("pointer-events-none absolute top-1.5 flex max-w-[calc(100%-4rem)] flex-col items-start gap-1", selectable ? "left-8" : "left-1.5")}>
-            <Badge variant="cover" className="gap-1.5 px-2 py-1 leading-none">
-              <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", STATUS_DOTS[game.status])} />
-              {GAME_STATUS_LABELS[game.status]}
-            </Badge>
-            {archived ? <Badge variant="cover" className="max-w-full px-2 py-1 leading-none"><span className="truncate">已卸载 / 已归档</span></Badge> : null}
-          </div>
+        {/* Whole-frame link sits under corner controls (z-10+) but over the artwork. */}
+        <Link
+          to={selectable ? "#" : `/library/${game.id}`}
+          draggable={false}
+          aria-label={game.title}
+          onClick={handleLinkClick}
+          className="absolute inset-0 z-[1] outline-none"
+        />
 
-          {game.rating !== null ? (
-            <Badge variant="cover" className="absolute right-1.5 top-1.5 px-2 py-1 font-semibold tabular-nums leading-none">
-              {formatRating(game.rating)}
+        <span
+          aria-hidden="true"
+          className={cn("pointer-events-none absolute inset-x-0 bottom-0 z-[2] h-[2px] opacity-85", STATUS_BARS[game.status])}
+        />
+
+        {selectable ? (
+          <button
+            type="button"
+            onClick={select}
+            role="checkbox"
+            aria-checked={selected}
+            aria-label={`选择「${game.title}」`}
+            className="absolute left-2 top-2 z-20 flex h-5 w-5 items-center justify-center rounded border border-white/75 bg-zinc-950/75 text-[11px] font-bold text-white shadow"
+          >
+            {selected ? "✓" : ""}
+          </button>
+        ) : null}
+
+        <div
+          className={cn(
+            "pointer-events-none absolute top-2 z-[3] flex max-w-[calc(100%-4.5rem)] flex-col items-start gap-1",
+            selectable ? "left-9" : "left-2",
+          )}
+        >
+          <Badge variant="cover" className="gap-1 rounded-md px-1.5 py-[3px] text-[10px] leading-none">
+            <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", STATUS_DOTS[game.status])} />
+            {GAME_STATUS_LABELS[game.status]}
+          </Badge>
+          {archived ? (
+            <Badge variant="cover" className="max-w-full rounded-md px-1.5 py-[3px] text-[10px] leading-none">
+              <span className="truncate">已卸载 / 已归档</span>
             </Badge>
           ) : null}
         </div>
 
-        <div className="flex flex-1 flex-col gap-1.5 p-2.5">
-          <p
-            className="line-clamp-2 text-sm font-medium leading-snug"
+        {game.rating !== null ? (
+          <Badge
+            variant="cover"
+            className="pointer-events-none absolute right-2 top-2 z-[3] gap-0.5 rounded-md px-1.5 py-[3px] text-[10.5px] font-semibold tabular-nums leading-none"
+          >
+            <span aria-hidden="true" className="text-amber-300">★</span>
+            {formatRating(game.rating)}
+          </Badge>
+        ) : null}
+
+        {!selectable ? (
+          <CoverCensorButton
+            gameId={game.id}
             title={game.title}
+            className="absolute bottom-2 right-2 z-20 opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover:opacity-100"
+          />
+        ) : null}
+      </div>
+
+      {/* Editorial metadata footer below artwork */}
+      <div className="flex flex-1 flex-col gap-1 p-2.5">
+        <div className="flex items-start gap-1">
+          <Link
+            to={selectable ? "#" : `/library/${game.id}`}
+            tabIndex={-1}
+            draggable={false}
+            onClick={handleLinkClick}
+            title={game.title}
+            className="line-clamp-2 min-w-0 flex-1 text-[13px] font-semibold leading-[1.35] tracking-[-0.01em] text-foreground transition-colors duration-150 group-hover:text-primary"
           >
             <Highlighted text={game.title} needle={searchNeedle} />
-          </p>
-          {game.originalTitle ? (
-            <p className="line-clamp-1 text-xs text-muted-foreground" title={game.originalTitle}>
-              <Highlighted text={game.originalTitle} needle={searchNeedle} />
-            </p>
-          ) : null}
-          <p className="mt-auto line-clamp-1 text-xs text-muted-foreground">
-            {game.developer ?? "未知开发商"}
-            {game.releaseDate ? ` · ${game.releaseDate}` : ""}
-          </p>
+          </Link>
 
-          {tags.length > 0 ? (
-            <div className="flex flex-wrap gap-1">
-              {chipLayout.visible.map((tag) => {
-                const highlighted = isHighlightedChip(tag, highlightTagIds);
-                const chip = (
-                  <Badge
-                    color={highlighted ? null : tag.color}
-                    variant={highlighted ? "default" : "outline"}
-                  >
-                    {tag.name}
-                  </Badge>
-                );
-                if (!onTagClick) return <span key={tag.id}>{chip}</span>;
-                return (
-                  <button
-                    key={tag.id}
-                    type="button"
-                    // The chip lives inside the card's Link: claim the event so
-                    // filtering does not also open the detail page.
-                    onClick={(event) => {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      onTagClick(tag.id);
-                    }}
-                    title={`按标签筛选：${tag.name}`}
-                    className="cursor-pointer rounded-full transition-[filter] duration-120 hover:brightness-110"
-                  >
-                    {chip}
-                  </button>
-                );
-              })}
-              {chipLayout.hidden > 0 ? (
-                <span className="text-xs text-muted-foreground">+{chipLayout.hidden}</span>
-              ) : null}
-            </div>
-          ) : null}
+          <button
+            type="button"
+            title={favorite ? "取消收藏" : "加入收藏"}
+            aria-label={favorite ? `取消收藏「${game.title}」` : `收藏「${game.title}」`}
+            aria-pressed={favorite}
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              if (starPopTimer.current !== null) window.clearTimeout(starPopTimer.current);
+              setStarPop(true);
+              starPopTimer.current = window.setTimeout(() => {
+                starPopTimer.current = null;
+                setStarPop(false);
+              }, 420);
+              onToggleFavorite(game);
+            }}
+            className={cn(
+              "game-card-star -mt-0.5 shrink-0 rounded p-0.5 text-sm leading-none transition-[color,opacity,transform] duration-150",
+              starPop && "game-card-star-pop",
+              favorite
+                ? "text-amber-500 hover:bg-accent"
+                : "text-muted-foreground opacity-0 hover:bg-accent hover:text-amber-500 focus-visible:opacity-100 group-hover:opacity-100",
+            )}
+          >
+            {favorite ? "★" : "☆"}
+          </button>
         </div>
-      </Link>
 
-      {!selectable ? <CoverCensorButton gameId={game.id} title={game.title} className="absolute right-2 top-10 z-20 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100" /> : null}
+        {searchNeedle.trim().length > 0 && game.originalTitle ? (
+          <p className="line-clamp-1 text-[11px] text-muted-foreground" title={game.originalTitle}>
+            <Highlighted text={game.originalTitle} needle={searchNeedle} />
+          </p>
+        ) : null}
 
-      <button
-        type="button"
-        title={favorite ? "取消收藏" : "加入收藏"}
-        aria-pressed={favorite}
-        onClick={(event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          onToggleFavorite(game);
-        }}
-        className={cn(
-          "absolute bottom-2.5 right-2.5 rounded-md px-1.5 py-0.5 text-sm transition-colors",
-          favorite
-            ? "text-amber-500 hover:bg-accent"
-            : "text-muted-foreground opacity-0 hover:bg-accent hover:text-amber-500 group-hover:opacity-100",
-        )}
-      >
-        {favorite ? "★" : "☆"}
-      </button>
+        <p className="line-clamp-1 text-[11.5px] text-muted-foreground/85">
+          {game.developer ?? "未知开发商"}
+          {game.releaseDate ? ` · ${game.releaseDate.slice(0, 4)}` : ""}
+        </p>
+
+        {tags.length > 0 ? (
+          <div className="flex h-5 flex-nowrap items-center gap-1 overflow-hidden">
+            {chipLayout.visible.map((tag) => {
+              const highlighted = isHighlightedChip(tag, highlightTagIds);
+              const chip = (
+                <span
+                  className={cn(
+                    "inline-flex max-w-28 items-center gap-1 truncate rounded-md px-1.5 py-0.5 text-[10.5px] font-medium leading-none",
+                    highlighted
+                      ? "bg-primary/15 text-primary"
+                      : "bg-muted/70 text-muted-foreground",
+                    onTagClick && !highlighted && "hover:bg-muted hover:text-foreground",
+                  )}
+                >
+                  {!highlighted && tag.color ? (
+                    <span
+                      aria-hidden="true"
+                      className="size-1.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: tag.color }}
+                    />
+                  ) : null}
+                  <span className="truncate">{tag.name}</span>
+                </span>
+              );
+              if (!onTagClick) return <span key={tag.id} className="min-w-0 shrink">{chip}</span>;
+              return (
+                <button
+                  key={tag.id}
+                  type="button"
+                  onClick={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    onTagClick(tag.id);
+                  }}
+                  title={`按标签筛选：${tag.name}`}
+                  className="min-w-0 shrink cursor-pointer rounded-md transition-colors duration-150"
+                >
+                  {chip}
+                </button>
+              );
+            })}
+            {chipLayout.hidden > 0 ? (
+              <span className="shrink-0 text-[10.5px] tabular-nums text-muted-foreground">+{chipLayout.hidden}</span>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
     </div>
   );
-}
+});
 
 export default GameCard;

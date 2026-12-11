@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { cn } from '@/lib/utils';
 import { contextMenuPosition, nextMenuIndex, restoreFocusAfterOutsideClick } from './context-menu';
 import type { GameContextAction, GameContextActionId } from './context-menu';
+import './game-context-menu.css';
 
 interface Props {
   title: string;
@@ -14,7 +15,7 @@ interface Props {
 
 export function GameContextMenu({ title, point, actions, onAction, onClose }: Props) {
   const menuRef = useRef<HTMLDivElement>(null);
-  const [position, setPosition] = useState({ left: point.x, top: point.y });
+  const [position, setPosition] = useState<{ left: number; top: number; transformOrigin: string } | null>(null);
   const [active, setActive] = useState(() => nextMenuIndex(actions, -1, 'Home'));
   const activated = useRef(false);
   const focusItem = (index: number) => {
@@ -26,12 +27,20 @@ export function GameContextMenu({ title, point, actions, onAction, onClose }: Pr
   useLayoutEffect(() => {
     const menu = menuRef.current;
     if (!menu) return;
-    const bounds = menu.getBoundingClientRect();
-    setPosition(contextMenuPosition(point, bounds, { width: window.innerWidth, height: window.innerHeight }));
+    const { offsetWidth: width, offsetHeight: height } = menu;
+    const { left, top } = contextMenuPosition(point, { width, height }, { width: window.innerWidth, height: window.innerHeight });
+    const originX = Math.max(0, Math.min(width, point.x - left));
+    const originY = Math.max(0, Math.min(height, point.y - top));
+    setPosition({ left, top, transformOrigin: `${originX}px ${originY}px` });
+    // Each invocation mounts a new menu at its own anchor.
+  }, [point]);
+
+  useLayoutEffect(() => {
+    if (!position) return;
     focusItem(nextMenuIndex(actions, -1, 'Home'));
-    // The menu remounts for each invocation, preserving focus while live process state changes.
+    // Keep the user's current focus when the available actions update.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [position]);
 
   useEffect(() => {
     const outside = (event: MouseEvent) => {
@@ -68,8 +77,9 @@ export function GameContextMenu({ title, point, actions, onAction, onClose }: Pr
     aria-label={title}
     tabIndex={-1}
     data-game-context-menu
+    data-menu-positioned={position ? '' : undefined}
     className="fixed z-[70] w-64 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-lg border border-border bg-card p-1 text-sm text-foreground shadow-2xl outline-none"
-    style={{ ...position, maxHeight: 'calc(100vh - 1rem)' }}
+    style={{ left: point.x, top: point.y, ...position, maxHeight: 'calc(100vh - 1rem)' }}
     onContextMenu={event => { event.preventDefault(); event.stopPropagation(); }}
     onClick={event => event.stopPropagation()}
     onKeyDown={event => {

@@ -1,0 +1,57 @@
+.society-directory {
+  container-type: inline-size;
+}
+
+.society-directory__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 1rem;
+  align-items: center;
+  gap: 0.625rem;
+}
+
+.society-directory__header {
+  display: none;
+}
+
+.society-directory__metrics {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 0.5rem 0.75rem;
+}
+
+.society-directory__arrow {
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: end;
+}
+
+@container (min-width: 22rem) {
+  .society-directory__metrics {
+    grid-template-columns: minmax(0, 0.8fr) minmax(0, 0.9fr) minmax(0, 1.75fr) minmax(0, 0.7fr);
+  }
+}
+
+@container (min-width: 41rem) {
+  .society-directory__row {
+    grid-template-columns: minmax(0, 1fr) clamp(21rem, 55%, 37rem) 1rem;
+    column-gap: 1rem;
+  }
+
+  .society-directory__header {
+    display: grid;
+  }
+
+  .society-directory__metrics {
+    grid-column: 2;
+  }
+
+  .society-directory__metric-label {
+    @apply sr-only;
+  }
+
+  .society-directory__arrow {
+    grid-column: 3;
+  }
+}

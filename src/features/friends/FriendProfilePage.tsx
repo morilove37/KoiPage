@@ -1,12 +1,12 @@
 /**
  * i18n 状态：返回链接、刷新按钮、登录/不可用空态、主页徽标、在线状态、统计三卡、
- * 公开游戏库区块标题与筛选、分页、作品卡片的固定文案、错误分类文案都已接入 `t()`。
+ * 公开游戏库区块标题与筛选、分页、作品卡片的固定文案、区块导航与错误分类文案都已接入 `t()`。
  * 仍保留中文的部分：`formatPlayTime()` 的时长单位（`src/types/game.ts`，不在本次
  * 可改范围）、`syncTime()` 的 `zh-CN` 日期格式、作品标题/开发商/原名等用户数据、
  * 以及后端返回的原始错误消息（`errorMessage()`）。
  */
 import { useToast } from '@/components/Toast';
-import {useEffect,useRef,useState} from 'react';
+import {useEffect,useMemo,useRef,useState} from 'react';
 import {Link,useParams} from 'react-router-dom';
 import {BackLink} from '@/components/ui/back-button';
 import {Button,buttonClassName} from '@/components/ui/button';
@@ -22,16 +22,18 @@ import {errorMessage} from '@/features/io/io';
 import {startVisibilityInterval} from '@/lib/visibility-interval';
 import {FriendAvatar} from './FriendAvatar';
 import {TitleBadges} from './TitleBadge';
-import {createProfileController,elapsedSeconds,libraryCoverSource,loadHistoryLibrary,offlineStatusLabel,profilePlaying,readFriendsSnapshot} from './model';
+import {canCompareProfile,createProfileController,elapsedSeconds,libraryCoverSource,loadHistoryLibrary,offlineStatusLabel,profilePlaying,readFriendsSnapshot} from './model';
 import {useAppStore} from '@/store/app';
 import {ProfilePlayHistory} from './ProfilePlayHistory';
 import {SharedTastePanel} from './SharedTastePanel';
+import {ProfileSectionNav} from './ProfileSectionNav';
+import type {ProfileSectionId,ProfileSectionItem} from './ProfileSectionNav';
 import {friendsHistory,friendsHistoryCovers,friendsProfile,friendsReport,friendsStatus} from './api';
 import type {ReportReason} from './api';
 import {ReportDialog} from './ReportDialog';
 import {startFriendsPolling} from './polling';
 import {useFriendsStore} from './store';
-import type {Friend,FriendHistory,FriendProfileView,SharedLibraryGame} from './types';
+import type {Friend,FriendHistory,FriendProfile,FriendProfileView,SharedLibraryGame} from './types';
 
 type Translate = (key: string, params?: Record<string, string | number>) => string;
 
@@ -75,6 +77,7 @@ function LibraryCard({game,onReport}:{game:SharedLibraryGame;onReport?:(game:Sha
 }
 
 interface ReportTarget {id:string;username:string;nickname:string;gameKey:string|null;defaultReason:ReportReason}
+interface OverlapAccess {syncedAt:number|null;initialPage:FriendProfile|null}
 
 export default function FriendProfilePage(){
   const {id}=useParams<{id?:string}>();
@@ -87,9 +90,9 @@ export default function FriendProfilePage(){
   const accountId=account?.id;
   const runningKey=useAppStore(state=>Object.entries(state.gameProcesses).filter(([,process])=>process.status==='running').map(([gameId,process])=>`${gameId}:${process.sessionId}`).sort().join(','));
   const previousRunningKey=useRef(runningKey);
-  // `/friends/me` is a static route, so `id` is undefined there; also accept a literal "me".
-  const mine=id===undefined||id==='me';
-  const target=mine?account?.id??'':id;
+  // `/friends/me` has no route parameter. A link can also use the account ID.
+  const mine=id===undefined||id==='me'||id.toLowerCase()===accountId?.toLowerCase();
+  const target=mine?accountId??'':id;
   const [search,setSearch]=useState('');
   const [filter,setFilter]=useState<{query:string;status:GameStatus|null;offset:number}>({query:'',status:null,offset:0});
   const identity=`${status?.config.serverUrl??''}:${account?.id??''}:${epoch}:${target}`;
@@ -100,13 +103,18 @@ export default function FriendProfilePage(){
   const [history,setHistory]=useState<{key:string;value:FriendHistory|null;error:string}>({key:'',value:null,error:''});
   const [historyAttempt,setHistoryAttempt]=useState(0);
   const [historyLibrary,setHistoryLibrary]=useState<{key:string;games:SharedLibraryGame[]}>({key:'',games:[]});
-  const [historyAccess,setHistoryAccess]=useState<{key:string;allowed:boolean;self:boolean}>({key:'',allowed:false,self:false});
+  const [profileAccess,setProfileAccess]=useState<{key:string;historyCovers:boolean;self:boolean;overlap:OverlapAccess|null}>({key:'',historyCovers:false,self:false,overlap:null});
   const [reportTarget,setReportTarget]=useState<ReportTarget|null>(null);
   const [reporting,setReporting]=useState(false);
   const toast=useToast();
   const [reportError,setReportError]=useState('');
   const [clock,setClock]=useState(Date.now());
+  const [activeSection,setActiveSection]=useState<ProfileSectionId>('friend-library');
   const controller=useRef<ReturnType<typeof createProfileController>|null>(null);
+  // Manual-refresh feedback: the controller swallows load errors into `onError`,
+  // so the button has to learn about the failure through this flag.
+  const refreshing=useRef(false);
+  const failed=useRef(false);
   const fallbackCovers=useRef<{key:string;games:SharedLibraryGame[]}|null>(null);
   const libraryVersion=useRef<number|null>(null);
   const view=result.key===requestKey?result.value:null;
@@ -121,6 +129,13 @@ export default function FriendProfilePage(){
   const historyError=history.key===identity?history.error:'';
   const isSelf=mine||view?.self===true;
   const gated=view?.viewerLibraryShared===false&&!isSelf;
+  const overlapAccess=profileAccess.key===identity?profileAccess.overlap:null;
+  // The history block only exists once the profile request has answered, so an
+  // entry must never be offered before its target section is in the DOM.
+  const historyReady=profileAccess.key===identity;
+  // Overlap needs both sides to share: `canCompareProfile` already gates the
+  // stored access, and a self profile must never get an overlap entry at all.
+  const overlapReady=Boolean(account)&&!error&&!isSelf&&overlapAccess!==null;
 
   useEffect(()=>{
     const timer=window.setTimeout(()=>setFilter(current=>current.query===search.trim()?current:{...current,query:search.trim(),offset:0}),300);
@@ -137,11 +152,27 @@ export default function FriendProfilePage(){
         if(value){
           libraryVersion.current=value.syncedAt;
           setFailure({key:requestKey,message:''});
-          setHistoryAccess({key:identity,allowed:value.libraryShared&&(value.self||value.viewerLibraryShared),self:value.self});
+          setProfileAccess(current=>{
+            const previous=current.key===identity?current.overlap:null;
+            let overlap:OverlapAccess|null=null;
+            if(canCompareProfile(value)){
+              // Changing the visible library filters must not restart the full comparison.
+              overlap=previous?.syncedAt===value.syncedAt?previous:{
+                syncedAt:value.syncedAt,
+                initialPage:!filter.query&&!filter.status&&filter.offset===0?value:null,
+              };
+            }
+            return {key:identity,historyCovers:value.libraryShared&&(value.self||value.viewerLibraryShared),self:value.self,overlap};
+          });
         }
       }},
       onLoading:value=>{if(alive)setPending({key:requestKey,loading:value});},
-      onError:cause=>{if(alive){setFailure({key:requestKey,message:profileError(cause,currentTranslate)});const state=useFriendsStore.getState(),currentEpoch=state.epoch;void friendsStatus().then(value=>{if(alive)state.apply(value,currentEpoch);}).catch(()=>{});}},
+      onError:cause=>{if(alive){
+        failed.current=true;
+        setFailure({key:requestKey,message:profileError(cause,currentTranslate)});
+        setProfileAccess(current=>current.key===identity&&current.overlap?{...current,overlap:null}:current);
+        const state=useFriendsStore.getState(),currentEpoch=state.epoch;void friendsStatus().then(value=>{if(alive)state.apply(value,currentEpoch);}).catch(()=>{});
+      }},
     });
     controller.current=next;
     const stopPolling=startFriendsPolling(()=>next.refresh({target,query:filter.query,status:filter.status,offset:filter.offset}),60_000);
@@ -185,7 +216,18 @@ export default function FriendProfilePage(){
   const viewShared=view?.libraryShared===true;
   useEffect(()=>{if(viewShared&&filter.offset>0&&filter.offset>=viewTotal)setFilter(current=>({...current,offset:0}));},[viewTotal,viewShared,filter.offset]);
 
-  const refresh=()=>{void controller.current?.refresh({target,...filter});setHistoryAttempt(value=>value+1);};
+  // A manual refresh must say what happened: the button only proves it was
+  // clicked, and a failed reload keeps the previous numbers on screen.
+  const refresh=()=>{
+    const active=controller.current;
+    if(!active||refreshing.current)return;
+    refreshing.current=true;
+    failed.current=false;
+    void active.refresh({target,...filter})
+      .then(()=>{toast(failed.current?t('friends.refreshFailed'):t('friends.refreshDone'));})
+      .finally(()=>{refreshing.current=false;});
+    setHistoryAttempt(value=>value+1);
+  };
   const playing=profilePlaying(view);
   useEffect(()=>{
     if(previousRunningKey.current===runningKey)return;
@@ -193,6 +235,17 @@ export default function FriendProfilePage(){
     if(isSelf&&accountId)void controller.current?.refresh({target,...filter});
   },[runningKey,isSelf,accountId,target,filter]);
   const pageSize=view?.pageSize??24;
+
+  // Entries mirror the blocks that actually render: the library always exists,
+  // history waits for its access answer, and overlap needs both sides sharing.
+  const sections=useMemo<ProfileSectionItem[]>(()=>{
+    const items:ProfileSectionItem[]=[{id:'friend-library',label:t('friends.libraryTitle')}];
+    if(account&&!error&&historyReady)items.push({id:'friend-history',label:t('friends.historyNavLabel')});
+    if(overlapReady)items.push({id:'friend-overlap',label:t('friends.overlapTitle')});
+    return items;
+  },[account,error,historyReady,overlapReady,t]);
+  const activeId=sections.some(item=>item.id===activeSection)?activeSection:sections[0].id;
+
   const submitReport=(input:{reason:ReportReason;detail:string})=>{
     if(!reportTarget||reporting)return;
     const source=reportTarget;setReporting(true);setReportError('');
@@ -201,19 +254,29 @@ export default function FriendProfilePage(){
       setReportTarget(null);
     }).catch(cause=>setReportError(errorMessage(cause))).finally(()=>setReporting(false));
   };
+  const filtered=Boolean(filter.query||filter.status);
   return <div className="mx-auto flex max-w-6xl flex-col gap-5 p-6">
     {/*
-      Sticky toolbar: the way back must not scroll away. `main` (src/App.tsx:236)
+      Sticky toolbar: the way back must not scroll away. `main` (src/App.tsx:358)
       is the only scroll container, so `sticky top-0` pins this bar to the top of
       the viewport while the profile scrolls underneath it. The negative margins
       cancel the page padding so the bar starts flush and spans the full column.
+      The section links stay with the back and refresh controls so users can jump
+      between the library and activity blocks while reading any of them.
     */}
-    <header className="page-header -mx-6 -mt-6 flex flex-wrap items-center justify-between gap-3 border-b border-border px-6 py-3 shadow-sm [.glass_&]:border-[hsl(var(--glass-border))] [.glass_&]:bg-[hsl(var(--glass))] [.glass_&]:backdrop-blur-glass [.glass_&]:backdrop-saturate-150 [.glass_&]:shadow-[inset_0_1px_0_0_hsl(var(--glass-highlight)),0_12px_36px_-14px_var(--glass-shadow)]">
-      <div className="flex min-w-0 flex-wrap items-center gap-3">
-        <BackLink to="/friends" className="h-10 gap-2.5 pl-2 pr-4 text-sm">{t('friends.backToList')}</BackLink>
-        {account && !error && profile ? <h1 className="min-w-0 break-words text-xl font-semibold">{profile.nickname}</h1> : null}
+    <header data-profile-sticky-header className="page-header -mx-6 -mt-6 flex min-w-0 flex-col gap-2 border-b border-border px-6 py-3 shadow-sm [.glass_&]:border-[hsl(var(--glass-border))] [.glass_&]:bg-[hsl(var(--glass))] [.glass_&]:backdrop-blur-glass [.glass_&]:backdrop-saturate-150 [.glass_&]:shadow-[inset_0_1px_0_0_hsl(var(--glass-highlight)),0_12px_36px_-14px_var(--glass-shadow)]">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
+          <BackLink to="/friends" className="h-10 gap-2.5 pl-2 pr-4 text-sm">{t('friends.backToList')}</BackLink>
+          <span aria-hidden="true" className="text-xs text-muted-foreground">/</span>
+          <span className="text-sm font-medium">{isSelf?t('friends.badgeSelf'):t('friends.badgeFriend')}</span>
+          {profile?<span className="min-w-0 truncate text-xs text-muted-foreground">@{profile.username}</span>:null}
+        </div>
+        <Button size="md" variant="outline" className="h-10" disabled={!account||loading} onClick={refresh}>{loading?t('friends.updating'):t('friends.refreshProfile')}</Button>
       </div>
-      <Button size="md" variant="outline" className="h-10" disabled={!account||loading} onClick={refresh}>{loading?t('friends.updating'):t('friends.refreshProfile')}</Button>
+      {account&&!error&&profile&&sections.length>1?<ProfileSectionNav
+        items={sections} activeId={activeId} label={t('friends.sectionNavAria')}
+        onActiveChange={setActiveSection}/>:null}
     </header>
     {reportError?<p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{reportError}</p>:null}
     {!status?<p role="status" className="py-12 text-center text-sm text-muted-foreground">{t('friends.loadingSession')}</p>:!account?<EmptyState title={t('friends.loginRequired')} description={t('friends.loginRequiredBody')} action={<Link to="/friends" className={buttonClassName({variant:'default',size:'sm'})}>{t('friends.loginRequiredAction')}</Link>}/>:error?<div role="alert"><EmptyState title={t('friends.profileUnavailable')} description={error} action={<Button size="sm" variant="outline" disabled={loading} onClick={refresh}>{t('friends.unavailableRetry')}</Button>}/></div>:null}
@@ -237,27 +300,36 @@ export default function FriendProfilePage(){
         </div>
       </Card>
     ):null}
-    {account&&!error&&view?.libraryShared&&view.stats?<div className="grid grid-cols-3 gap-3" aria-label={t('friends.statsAria')}>
-        <Card className="p-4"><p className="text-xs text-muted-foreground">{t('friends.statsPublic')}</p><p className="mt-2 text-xl font-semibold tabular-nums">{view.stats.total}<span className="ml-1 text-xs font-normal text-muted-foreground">{t('friends.gamesUnit')}</span></p></Card>
-        <Card className="p-4"><p className="text-xs text-muted-foreground">{t('friends.statsCompleted')}</p><p className="mt-2 text-xl font-semibold tabular-nums">{view.stats.completed}<span className="ml-1 text-xs font-normal text-muted-foreground">{t('friends.gamesUnit')}</span></p></Card>
-        <Card className="p-4"><p className="text-xs text-muted-foreground">{t('friends.statsPlayTime')}</p><p className="mt-2 break-words text-sm font-semibold tabular-nums sm:text-lg">{formatPlayTime(view.stats.playTimeSeconds)}</p></Card>
-    </div>:null}
-    {account&&!error&&view?.libraryShared&&!gated?<SharedTastePanel isSelf={isSelf} games={historyLibrary.key===identity&&historyAccess.allowed&&historyLibrary.games.length?historyLibrary.games:view.games}/>:null}
-    {account&&!error&&historyAccess.key===identity?<ProfilePlayHistory key={identity} history={historyValue} error={historyError} isSelf={mine||historyAccess.self}
-      games={historyLibrary.key===identity&&historyAccess.allowed?historyLibrary.games:[]}
-      onRetry={()=>setHistoryAttempt(value=>value+1)}/>:null}
-    {account&&!error?<section key="library" aria-labelledby="friend-library-heading" className="space-y-4">
-        <div className="flex flex-wrap items-end justify-between gap-2"><h2 id="friend-library-heading" className="text-lg font-semibold">{t('friends.libraryTitle')}</h2>{view&&view.libraryShared&&!gated?<p className="text-xs text-muted-foreground">{t('friends.lastSync',{time:syncTime(view.syncedAt,t)})}</p>:null}</div>
-        <div className={view&&(!view.libraryShared||gated)?'hidden':'space-y-4'}>
-          <Input aria-label={t('friends.librarySearch')} placeholder={t('friends.librarySearch')} maxLength={100} value={search} onChange={event=>setSearch(event.target.value)}/>
-          <div className="flex flex-wrap gap-2" role="group" aria-label={t('friends.statusFilterAria')}>{[null,...GAME_STATUSES].map(item=><Button key={item??'all'} size="sm" variant={filter.status===item?'default':'outline'} aria-pressed={filter.status===item} onClick={()=>setFilter(current=>({...current,status:item,offset:0}))}>{item===null?t('friends.filterAll'):statusLabel(item)}</Button>)}</div>
+    {account&&!error?<section key="library" id="friend-library" aria-labelledby="friend-library-heading" className="space-y-4">
+        <div className="space-y-3 rounded-lg border border-border bg-card p-4 text-card-foreground sm:p-5">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+            <h2 id="friend-library-heading" className="text-lg font-semibold">{t('friends.libraryTitle')}</h2>
+            {view&&view.libraryShared&&!gated?<p className="text-xs text-muted-foreground">{t('friends.lastSync',{time:syncTime(view.syncedAt,t)})}</p>:null}
+          </div>
+          {view&&view.libraryShared&&!gated&&view.stats?<div className="grid grid-cols-3 gap-3" aria-label={t('friends.statsAria')}>
+            <div className="rounded-lg border border-border/70 bg-background/40 p-3 [.glass_&]:bg-[hsl(var(--glass-soft))]"><p className="text-xs text-muted-foreground">{t('friends.statsPublic')}</p><p className="mt-1 text-lg font-semibold tabular-nums">{view.stats.total}<span className="ml-1 text-xs font-normal text-muted-foreground">{t('friends.gamesUnit')}</span></p></div>
+            <div className="rounded-lg border border-border/70 bg-background/40 p-3 [.glass_&]:bg-[hsl(var(--glass-soft))]"><p className="text-xs text-muted-foreground">{t('friends.statsCompleted')}</p><p className="mt-1 text-lg font-semibold tabular-nums">{view.stats.completed}<span className="ml-1 text-xs font-normal text-muted-foreground">{t('friends.gamesUnit')}</span></p></div>
+            <div className="rounded-lg border border-border/70 bg-background/40 p-3 [.glass_&]:bg-[hsl(var(--glass-soft))]"><p className="text-xs text-muted-foreground">{t('friends.statsPlayTime')}</p><p className="mt-1 break-words text-xs font-semibold tabular-nums sm:text-sm">{formatPlayTime(view.stats.playTimeSeconds)}</p></div>
+          </div>:null}
+          <div className={view&&(!view.libraryShared||gated)?'hidden':'space-y-3'}>
+            <Input aria-label={t('friends.librarySearch')} placeholder={t('friends.librarySearch')} maxLength={100} value={search} onChange={event=>setSearch(event.target.value)}/>
+            <div className="flex flex-wrap gap-2" role="group" aria-label={t('friends.statusFilterAria')}>{[null,...GAME_STATUSES].map(item=><Button key={item??'all'} size="sm" variant={filter.status===item?'default':'outline'} aria-pressed={filter.status===item} onClick={()=>setFilter(current=>({...current,status:item,offset:0}))}>{item===null?t('friends.filterAll'):statusLabel(item)}</Button>)}</div>
+          </div>
+          {view&&view.libraryShared&&!gated?<p className="text-xs text-muted-foreground" role="status" aria-live="polite">{t('friends.worksCount',{label:filtered?t('friends.libraryFiltered'):t('friends.statsPublic'),count:view.total})}{loading?t('friends.libraryUpdatingSuffix'):''}</p>:null}
         </div>
         {!view?<p role="status" className="rounded-lg border border-dashed border-border p-12 text-center text-sm text-muted-foreground">{t('friends.loadingProfile')}</p>:gated?<EmptyState title={t('friends.libraryGated')} description={t('friends.libraryGatedBody')} action={<Link to="/friends?tab=settings" className={buttonClassName({variant:'default',size:'sm'})}>{t('friends.libraryGatedAction')}</Link>}/>:!view.libraryShared?<EmptyState title={isSelf?t('friends.libraryNotSharedSelf'):t('friends.libraryNotShared')} description={isSelf?t('friends.libraryNotSharedSelfBody'):t('friends.libraryNotSharedBody')}/>:<>
-          <p className="text-xs text-muted-foreground" role="status">{t('friends.worksCount',{label:filter.query||filter.status?t('friends.libraryFiltered'):t('friends.statsPublic'),count:view.total})}{loading?t('friends.libraryUpdatingSuffix'):''}</p>
-          {view.games.length?<div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">{view.games.map(game=><LibraryCard key={game.key} game={game} onReport={isSelf?undefined:()=>setReportTarget({id:view.profile.id,username:view.profile.username,nickname:view.profile.nickname,gameKey:game.key,defaultReason:'cover'})}/>)}</div>:<EmptyState title={filter.query||filter.status?t('friends.filterEmptyTitle'):t('friends.libraryEmptyTitle')} description={filter.query||filter.status?t('friends.filterEmptyBody'):t('friends.libraryEmpty')}/>}
-          {view.total>pageSize?<nav aria-label={t('friends.paginationAria')} className="flex flex-wrap items-center justify-center gap-4 pt-2"><Button size="sm" variant="outline" disabled={loading||filter.offset===0} onClick={()=>setFilter(current=>({...current,offset:Math.max(0,current.offset-pageSize)}))}>{t('friends.previousPage')}</Button><span className="text-xs tabular-nums text-muted-foreground">{t('friends.pageOf',{page:Math.floor(filter.offset/pageSize)+1,total:Math.ceil(view.total/pageSize)})}</span><Button size="sm" variant="outline" disabled={loading||filter.offset+pageSize>=view.total} onClick={()=>setFilter(current=>({...current,offset:current.offset+pageSize}))}>{t('friends.nextPage')}</Button></nav>:null}
+          {view.games.length?<div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3" aria-busy={loading}>{view.games.map(game=><LibraryCard key={game.key} game={game} onReport={isSelf?undefined:()=>setReportTarget({id:view.profile.id,username:view.profile.username,nickname:view.profile.nickname,gameKey:game.key,defaultReason:'cover'})}/>)}</div>:<EmptyState title={filtered?t('friends.filterEmptyTitle'):t('friends.libraryEmptyTitle')} description={filtered?t('friends.filterEmptyBody'):t('friends.libraryEmpty')}/>}
+          {view.total>pageSize?<nav aria-label={t('friends.paginationAria')} className="flex flex-wrap items-center justify-center gap-4"><Button size="sm" variant="outline" disabled={loading||filter.offset===0} onClick={()=>setFilter(current=>({...current,offset:Math.max(0,current.offset-pageSize)}))}>{t('friends.previousPage')}</Button><span className="text-xs tabular-nums text-muted-foreground" role="status">{t('friends.pageOf',{page:Math.floor(filter.offset/pageSize)+1,total:Math.ceil(view.total/pageSize)})}</span><Button size="sm" variant="outline" disabled={loading||filter.offset+pageSize>=view.total} onClick={()=>setFilter(current=>({...current,offset:current.offset+pageSize}))}>{t('friends.nextPage')}</Button></nav>:null}
         </>}
       </section>:null}
+    {account&&!error&&historyReady?<div id="friend-history" className="min-w-0">
+      <ProfilePlayHistory key={identity} history={historyValue} error={historyError} isSelf={mine||profileAccess.self}
+        games={historyLibrary.key===identity&&profileAccess.historyCovers?historyLibrary.games:[]}
+        onRetry={()=>setHistoryAttempt(value=>value+1)}/>
+    </div>:null}
+    {overlapReady&&overlapAccess?<div id="friend-overlap" className="min-w-0">
+      <SharedTastePanel key={`${identity}:${overlapAccess.syncedAt}`} target={target} initialPage={overlapAccess.initialPage}/>
+    </div>:null}
     <ReportDialog open={Boolean(reportTarget)} busy={reporting} defaultReason={reportTarget?.defaultReason??'cover'} target={reportTarget?{username:reportTarget.username,nickname:reportTarget.nickname}:null} onClose={()=>setReportTarget(null)} onSubmit={submitReport}/>
   </div>;
 }

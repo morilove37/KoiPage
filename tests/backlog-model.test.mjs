@@ -11,12 +11,19 @@ import {
   moveById,
   moveItem,
   normalizePositions,
+  newBacklogGameIds,
   queueCandidates,
   totalPlayTime,
 } from "../src/features/backlog/model.ts";
 
 const items = [{ id: 1 }, { id: 2 }, { id: 3 }];
 const ids = (list) => list.map((item) => item.id);
+
+test("拖入队列只追加新游戏，并保持拖动批次的顺序", () => {
+  assert.deepEqual(newBacklogGameIds([4, 2, 4, 5, 1, 8], items), [4, 5, 8]);
+  assert.deepEqual(newBacklogGameIds([3, 1, 3], items), []);
+  assert.deepEqual(newBacklogGameIds([], items), []);
+});
 
 test("STEP 是 1，一次只走一格", () => {
   assert.equal(STEP, 1);

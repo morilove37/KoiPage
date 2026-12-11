@@ -63,10 +63,16 @@ pub struct RunningGame {
     clock: std::time::Instant,
 }
 
+impl RunningGame {
+    fn elapsed_seconds(&self) -> i64 {
+        self.child.elapsed_since(self.clock).as_secs() as i64
+    }
+}
+
 enum ProcessState {
     Gone,
-    Alive,
-    Exited(Option<i32>),
+    Alive(i64),
+    Exited(Option<i32>, i64),
 }
 
 impl RunningGames {
@@ -77,19 +83,20 @@ impl RunningGames {
     /// Public social data is selected later; clone only runtime identifiers under this lock.
     pub fn presence_snapshot(&self) -> CmdResult<Vec<(i64,i64,String,i64)>> {
         Ok(self.0.lock().map_err(|_|CmdError("进程表已损坏".into()))?.iter()
-            .map(|(id,g)|(*id,g.session_id,g.started_at.clone(),g.clock.elapsed().as_secs() as i64)).collect())
+            .map(|(id,g)|(*id,g.session_id,g.started_at.clone(),g.elapsed_seconds())).collect())
     }
     fn poll_exit(&self, game_id: i64, session_id: i64) -> CmdResult<ProcessState> {
         let mut map = self.0.lock().map_err(|_| CmdError("进程表已损坏".to_string()))?;
         let Some(entry) = map.get_mut(&game_id) else { return Ok(ProcessState::Gone) };
         if entry.session_id != session_id { return Ok(ProcessState::Gone) }
         let code = match entry.child.try_wait() {
-            Ok(None) => return Ok(ProcessState::Alive),
+            Ok(None) => return Ok(ProcessState::Alive(entry.elapsed_seconds())),
             Ok(Some(status)) => status.code(),
             Err(error) => return Err(CmdError(format!("查询游戏进程失败：{error}"))),
         };
+        let elapsed = entry.elapsed_seconds();
         map.remove(&game_id);
-        Ok(ProcessState::Exited(code))
+        Ok(ProcessState::Exited(code, elapsed))
     }
 }
 
@@ -467,7 +474,6 @@ pub async fn launch_game(app: AppHandle, game_id: i64) -> CmdResult<LaunchResult
     let app_for_wait = app.clone();
     tauri::async_runtime::spawn(async move {
         let mut checkpoint_clock = std::time::Instant::now();
-        let session_clock = std::time::Instant::now();
         loop {
             {
                 // Serialize removal and database settlement with launches, stops
@@ -480,18 +486,20 @@ pub async fn launch_game(app: AppHandle, game_id: i64) -> CmdResult<LaunchResult
                 if let Err(error) = &state {
                     crate::app_warn!("[launcher] process query game_id={game_id}: {error}");
                 }
-                if checkpoint_clock.elapsed().as_secs() >= 30 {
-                    if let Err(error) = sessions::checkpoint(&db, session_id, session_clock.elapsed().as_secs() as i64).await {
+                if let Ok(ProcessState::Alive(elapsed)) = state
+                    && checkpoint_clock.elapsed().as_secs() >= 30
+                {
+                    if let Err(error) = sessions::checkpoint(&db, session_id, elapsed).await {
                         crate::app_warn!("[launcher] checkpoint session_id={session_id}: {error}");
                     }
                     checkpoint_clock = std::time::Instant::now();
                 }
-                if let Ok(ProcessState::Exited(exit_code)) = state {
+                if let Ok(ProcessState::Exited(exit_code, elapsed)) = state {
                     if let Err(error) = finish_session(
                         &app_for_wait,
                         game_id,
                         session_id,
-                        session_clock.elapsed().as_secs() as i64,
+                        elapsed,
                         exit_code,
                     )
                     .await {
@@ -638,7 +646,7 @@ pub async fn stop_game(app: AppHandle, game_id: i64) -> CmdResult<bool> {
 
     // Reap the session here; the wait task in `launch_game` finds the map entry
     // already gone and returns without touching it.
-    finish_session(&app, game_id, entry.session_id, entry.clock.elapsed().as_secs() as i64, exit_code).await?;
+    finish_session(&app, game_id, entry.session_id, entry.elapsed_seconds(), exit_code).await?;
 
     Ok(true)
 }
@@ -1152,14 +1160,14 @@ mod tests {
         let child = TrackedChild::spawn(&mut command, None).unwrap();
         let running = RunningGames::default();
         running.0.lock().unwrap().insert(1, RunningGame { child, session_id: 42, started_at: now_iso8601(), clock: std::time::Instant::now() });
-        let live = matches!(running.poll_exit(1, 42), Ok(ProcessState::Alive));
+        let live = matches!(running.poll_exit(1, 42), Ok(ProcessState::Alive(_)));
         let old_watcher_ignored = matches!(running.poll_exit(1, 41), Ok(ProcessState::Gone));
         // Kill and reap the child even when an assertion below would fail.
         let mut entry = running.0.lock().unwrap().remove(&1).expect("watcher must retain a live child");
         entry.child.kill().unwrap();
         entry.child.wait().unwrap();
         running.0.lock().unwrap().insert(1, entry);
-        let ended = matches!(running.poll_exit(1, 42), Ok(ProcessState::Exited(_)));
+        let ended = matches!(running.poll_exit(1, 42), Ok(ProcessState::Exited(_, _)));
         assert!(live && old_watcher_ignored && ended);
         assert!(running.0.lock().unwrap().is_empty());
     }

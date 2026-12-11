@@ -6,7 +6,7 @@
  * 还给 summary）整块留在同一个文件里，不必在主文件里散落 ref。
  */
 
-import type { ReactNode, RefObject } from 'react';
+import type { MouseEvent, ReactNode, RefObject } from 'react';
 import { Link } from 'react-router-dom';
 import { Button, buttonClassName } from '@/components/ui/button';
 import { BackButton } from '@/components/ui/back-button';
@@ -31,9 +31,13 @@ export interface DetailHeaderProps {
   moreActions: RefObject<HTMLDetailsElement>;
   tabsRef: RefObject<HTMLDivElement>;
   onBack: () => void;
+  onReturnToLibrary: (event: MouseEvent<HTMLAnchorElement>) => void;
   onChangeStatus: (status: GameStatus) => void;
   onToggleFavorite: () => void;
   onOpenMetadata: () => void;
+  onAddToBacklog: () => void;
+  /** 已在待玩队列里时这一项置灰，避免用户点了没有反应。 */
+  inBacklog: boolean;
   onRequestDelete: () => void;
   onLaunch: () => void;
   onSelectTab: (value: string) => void;
@@ -45,6 +49,7 @@ const TAB_ITEMS = [
   { value: 'routes', label: '路线进度' },
   { value: 'history', label: '游玩历史' },
   { value: 'files', label: '路径与启动' },
+  { value: 'patches', label: '补丁' },
   { value: 'saves', label: '存档备份' },
   { value: 'tags', label: '标签' },
   { value: 'media', label: '影音' },
@@ -54,8 +59,8 @@ export function DetailHeader(props: DetailHeaderProps): ReactNode {
   const {
     game, favorite, statusSaving, saving, deleting, launching, choosingLauncher,
     running, needsLauncher, archived, installationLoaded, tab,
-    moreActions, tabsRef, onBack, onChangeStatus, onToggleFavorite,
-    onOpenMetadata, onRequestDelete, onLaunch, onSelectTab,
+    moreActions, tabsRef, onBack, onReturnToLibrary, onChangeStatus, onToggleFavorite,
+    onOpenMetadata, onAddToBacklog, inBacklog, onRequestDelete, onLaunch, onSelectTab,
   } = props;
 
   /** 关闭「更多操作」并把焦点还给 summary，键盘用户不会掉到页面顶部。 */
@@ -70,7 +75,7 @@ export function DetailHeader(props: DetailHeaderProps): ReactNode {
       <div className="relative z-20 flex shrink-0 flex-col gap-2" data-detail-header>
         <div className="flex shrink-0 items-center gap-2">
           <BackButton onClick={onBack} title="返回上一页" aria-label="返回" />
-          <Link to="/library" className="text-xs text-muted-foreground hover:text-foreground">
+          <Link to="/library" onClick={onReturnToLibrary} className="text-xs text-muted-foreground hover:text-foreground">
             游戏库
           </Link>
         </div>
@@ -114,6 +119,17 @@ export function DetailHeader(props: DetailHeaderProps): ReactNode {
                   closeMoreActions();
                   onOpenMetadata();
                 }}>联网获取资料</Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="justify-start"
+                  disabled={inBacklog}
+                  title={inBacklog ? '已在待玩队列中' : undefined}
+                  onClick={() => {
+                    closeMoreActions();
+                    onAddToBacklog();
+                  }}
+                >加入待玩队列</Button>
                 <Button size="sm" variant="ghost" className="justify-start text-destructive hover:text-destructive" onClick={() => {
                   closeMoreActions();
                   onRequestDelete();
@@ -133,9 +149,11 @@ export function DetailHeader(props: DetailHeaderProps): ReactNode {
         </div>
       </div>
 
-      <div className="shrink-0 overflow-x-auto rounded-xl p-0.5" ref={tabsRef}>
+      <div className="detail-tabs-scroll shrink-0 overflow-x-auto rounded-xl p-0.5" ref={tabsRef}>
         <Tabs
-          className="min-w-[26rem]"
+          // w-max + min-w-full：宽窗口下铺满一行，窄窗口下按文字宽度撑开由外层横向滚动，
+          // 不会把「攻略与关联」这类四字标签压成两行。
+          className="w-max min-w-full"
           label="游戏详情分区"
           value={tab}
           onValueChange={onSelectTab}

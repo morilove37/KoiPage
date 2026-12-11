@@ -5,9 +5,13 @@ import { Button } from '@/components/ui/button';
 
 import { GameCard } from './GameCard';
 import { GameRow } from './GameRow';
+import { listColumns, listDensity } from './library-columns';
+import type { ListDensity } from './library-columns';
 import type { ViewMode } from './preferences';
 import { computeWindow, estimateGridRowHeight, type WindowRange } from './virtual-window';
 import type { Game, Tag } from '@/types/game';
+
+import './library-drag.css';
 
 export interface LibraryResultsProps {
   viewMode: ViewMode;
@@ -23,9 +27,8 @@ export interface LibraryResultsProps {
   onFocusEntry: (gameId: number) => void;
   onOpenContextMenu: (game: Game, event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>) => void;
   onTagClick: (tagId: number) => void;
-  draggingId: number | null;
-  dropTargetId: number | null;
-  /** Drag attributes: folder drops on 游戏文件夹, manual reordering in the library. */
+  sortAreaProps?: HTMLAttributes<HTMLDivElement>;
+  /** Game drag attributes for the folder page. */
   dragInteraction: (gameId: number) => HTMLAttributes<HTMLElement> | undefined;
   /** Remaining rows behind the reveal window; `null` hides the footer. */
   remaining: { rendered: number; total: number } | null;
@@ -50,13 +53,16 @@ export interface LibraryResultsProps {
  * 于是滚动条长度会和真实内容有轻微出入。几十张卡片一次性挂载完全撑得住，
  * 用不着为它们引入这份抖动。库超过这个规模才值得换 DOM 数量。
  */
-const VIRTUALIZE_MIN_ITEMS = 80;
+const VIRTUALIZE_MIN_ITEMS = 40;
 
 /** 视口外多渲染几行，快速滚动时不至于看到空白。 */
 const VIRTUAL_OVERSCAN_ROWS = 2;
 
-/** 卡片之间的行间距，与 grid 的 `gap-3` 保持一致，估算行高时要用。 */
-const GRID_GAP_PX = 12;
+/** 卡片之间的行间距，与 grid 的 `gap-4` 保持一致，估算行高时要用。 */
+const GRID_GAP_PX = 16;
+
+/** 画廊式卡片底部信息区（含 p-2.5 内边距与边框）的估算高度。 */
+const GRID_TEXT_BLOCK_HEIGHT = 100;
 
 /**
  * 从网格往上找真正在滚动的祖先。
@@ -115,14 +121,28 @@ function useVirtualGrid(
     topPadding: 0,
     bottomPadding: 0,
   }));
-  // 测量函数放进 ref，避免每次 render 都重新绑定滚动监听。
+  // 测量函数与缓存布局放进 ref，滚动帧内只读几何位置、不触碰 getComputedStyle。
   const measureRef = useRef<() => void>(() => {});
+  const layoutRef = useRef<{ container: HTMLElement | null; columns: number; width: number }>({
+    container: null,
+    columns: 1,
+    width: 0,
+  });
+
+  const syncLayout = useCallback(() => {
+    const grid = gridRef.current;
+    if (!grid) return;
+    layoutRef.current = {
+      container: findScrollParent(grid),
+      columns: countGridColumns(grid),
+      width: grid.clientWidth,
+    };
+  }, [gridRef]);
 
   const measure = useCallback(() => {
     const grid = gridRef.current;
     if (!grid) return;
-    const columns = countGridColumns(grid);
-    const container = findScrollParent(grid);
+    const { container, columns, width } = layoutRef.current;
     const scrollTop = container ? container.scrollTop : window.scrollY;
     const viewportHeight = container ? container.clientHeight : window.innerHeight;
     // 网格在文档中的偏移：先换算成同一个坐标系，再减出「相对网格顶部的滚动量」。
@@ -131,21 +151,28 @@ function useVirtualGrid(
       (container ? container.getBoundingClientRect().top : 0) +
       scrollTop;
     const itemHeight = estimateGridRowHeight({
-      containerWidth: grid.clientWidth,
+      containerWidth: width || grid.clientWidth,
       columns,
       gap: GRID_GAP_PX,
+      textBlockHeight: GRID_TEXT_BLOCK_HEIGHT,
     });
-    setRange(
-      computeWindow({
-        scrollTop: scrollTop - gridOffset,
-        viewportHeight,
-        itemHeight,
-        columns,
-        total,
-        overscan: VIRTUAL_OVERSCAN_ROWS,
-        // 行高里含 gap，最后一行下面没有 gap；不告诉它的话底部会多出一截空白。
-        rowGap: GRID_GAP_PX,
-      }),
+    const next = computeWindow({
+      scrollTop: scrollTop - gridOffset,
+      viewportHeight,
+      itemHeight,
+      columns,
+      total,
+      overscan: VIRTUAL_OVERSCAN_ROWS,
+      // 行高里含 gap，最后一行下面没有 gap；不告诉它的话底部会多出一截空白。
+      rowGap: GRID_GAP_PX,
+    });
+    setRange((prev) =>
+      prev.start === next.start &&
+      prev.end === next.end &&
+      prev.topPadding === next.topPadding &&
+      prev.bottomPadding === next.bottomPadding
+        ? prev
+        : next,
     );
   }, [gridRef, total]);
 
@@ -160,7 +187,8 @@ function useVirtualGrid(
     const grid = gridRef.current;
     if (!grid) return;
 
-    const container = findScrollParent(grid);
+    syncLayout();
+    const container = layoutRef.current.container;
     const target: HTMLElement | Window = container ?? window;
 
     // 滚动事件可能每帧触发多次，用 rAF 合并：一帧最多重算一次区间。
@@ -172,10 +200,14 @@ function useVirtualGrid(
         measureRef.current();
       });
     };
+    const onResize = () => {
+      syncLayout();
+      onScroll();
+    };
 
     measureRef.current();
     target.addEventListener('scroll', onScroll, { passive: true });
-    window.addEventListener('resize', onScroll, { passive: true });
+    window.addEventListener('resize', onResize, { passive: true });
 
     // 列数随容器宽度变化，宽度一变行高和每行条目数都变，必须重算。
     // 只观察宽度：padding 只改高度，观察高度会在 setRange 后自激。
@@ -183,6 +215,7 @@ function useVirtualGrid(
     const observer = new ResizeObserver(() => {
       if (grid.clientWidth === lastWidth) return;
       lastWidth = grid.clientWidth;
+      syncLayout();
       measureRef.current();
     });
     observer.observe(grid);
@@ -190,12 +223,37 @@ function useVirtualGrid(
     return () => {
       if (frame) window.cancelAnimationFrame(frame);
       target.removeEventListener('scroll', onScroll);
-      window.removeEventListener('resize', onScroll);
+      window.removeEventListener('resize', onResize);
       observer.disconnect();
     };
-  }, [enabled, gridRef, total]);
+  }, [enabled, gridRef, syncLayout, total]);
 
   return range;
+}
+
+/**
+ * 按列表容器的**可用宽度**选档位。
+ *
+ * 用容器而不是窗口：侧栏能折叠、页面还有内边距，窗口宽度换算不出真正剩下多少。
+ * 只观察宽度，避免在设置密度后因高度变化自激。首帧用 `clientWidth` 直接量，
+ * 免得挂载瞬间先按窄栏画一次再跳。
+ */
+function useListDensity(ref: RefObject<HTMLDivElement>, enabled: boolean): ListDensity {
+  const [density, setDensity] = useState<ListDensity>('wide');
+  useEffect(() => {
+    if (!enabled) return;
+    const element = ref.current;
+    if (!element) return;
+    const apply = () => setDensity((current) => {
+      const next = listDensity(element.clientWidth);
+      return next === current ? current : next;
+    });
+    apply();
+    const observer = new ResizeObserver(apply);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [enabled, ref]);
+  return density;
 }
 
 export function LibraryResults({
@@ -211,8 +269,7 @@ export function LibraryResults({
   onFocusEntry,
   onOpenContextMenu,
   onTagClick,
-  draggingId,
-  dropTargetId,
+  sortAreaProps,
   dragInteraction,
   remaining,
   pages = null,
@@ -225,6 +282,9 @@ export function LibraryResults({
   const range = useVirtualGrid(gridRef, games.length, virtualEnabled);
   // 未启用虚拟化时 range 就是全量区间，两种模式共用同一段渲染代码。
   const visibleGames = games.slice(range.start, range.end);
+  const listRef = useRef<HTMLDivElement>(null);
+  const density = useListDensity(listRef, viewMode === 'list');
+  const columns = listColumns(density, { selectMode });
 
   /**
    * 恰好一个卡片可 Tab 进入（roving tabindex）。
@@ -266,6 +326,7 @@ export function LibraryResults({
       containerWidth: grid.clientWidth,
       columns,
       gap: GRID_GAP_PX,
+      textBlockHeight: GRID_TEXT_BLOCK_HEIGHT,
     });
     const gridOffset =
       grid.getBoundingClientRect().top -
@@ -287,66 +348,69 @@ export function LibraryResults({
       {viewMode === 'grid' ? (
         <div
           ref={gridRef}
-          className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-3"
+          {...sortAreaProps}
+          data-library-grid=""
+          data-virtualized={virtualEnabled ? 'true' : undefined}
+          data-library-sort-area={sortAreaProps ? 'grid' : undefined}
+          className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-4"
           // 用 padding 占位而不是插入空 div：网格的行高由 padding 直接撑开，
           // 不会多出参与 `gap` 计算的子元素，列宽也就不受影响。
           // 卡片高度是估算的，滚动条长度会有轻微出入——这比一次性挂载几千个
           // 卡片 DOM（每个都带封面图）划算得多。
           style={{ paddingTop: range.topPadding, paddingBottom: range.bottomPadding }}
         >
-          {visibleGames.map((game) => (
-            <GameCard
-              key={game.id}
-              game={game}
-              tags={tagsForGame(game.id)}
-              onToggleFavorite={(target) => onToggleFavorite(target)}
-              selectable={selectMode}
-              selected={selectedIds.has(game.id)}
-              onToggleSelected={onToggleSelected}
-              focused={game.id === focusTarget}
-              onFocusEntry={() => onFocusEntry(game.id)}
-              onOpenContextMenu={onOpenContextMenu}
-              onTagClick={onTagClick}
-              dragging={draggingId === game.id}
-              dropTarget={dropTargetId === game.id}
-              dragInteraction={dragInteraction(game.id)}
-              searchNeedle={searchNeedle}
-            />
-          ))}
-        </div>
-      ) : (
-        <div className="overflow-x-auto rounded-lg border border-border bg-card" role="region" aria-label="游戏列表，可横向滚动" tabIndex={0}>
-          <div className="min-w-[1100px]">
-            <div className="flex items-center gap-3 border-b border-border px-3 py-2 text-xs font-medium text-muted-foreground">
-              {selectMode ? <span className="w-4 shrink-0" /> : null}
-              <span className="w-8 shrink-0" />
-              <span className="min-w-[220px] flex-1">标题</span>
-              <span className="w-32 shrink-0">开发商</span>
-              <span className="w-24 shrink-0">状态</span>
-              <span className="w-14 shrink-0 text-right">评分</span>
-              <span className="w-24 shrink-0 text-right">游玩时长</span>
-              <span className="w-28 shrink-0 text-right">最近游玩</span>
-              {!selectMode ? <span className="w-20 shrink-0 text-center">封面</span> : null}
-              <span className="w-8 shrink-0" />
-            </div>
-            {/* 列表模式不虚拟化：行高固定、单行 DOM 很轻，且这里是横向滚动容器，
-                再套一层纵向虚拟化会让「加载更多」按钮的位置计算复杂化。 */}
-            {games.map((game) => (
-              <GameRow
-                key={game.id}
+          {visibleGames.map((game, index) => (
+            <div className="library-sort-slot" data-library-sort-slot={range.start + index} key={game.id}>
+              <GameCard
                 game={game}
                 tags={tagsForGame(game.id)}
-                onToggleFavorite={(target) => onToggleFavorite(target)}
+                onToggleFavorite={onToggleFavorite}
                 selectable={selectMode}
                 selected={selectedIds.has(game.id)}
                 onToggleSelected={onToggleSelected}
-                focused={game.id === focusedGameId}
-                onFocusEntry={() => onFocusEntry(game.id)}
+                focused={game.id === focusTarget}
+                onFocusEntry={onFocusEntry}
                 onOpenContextMenu={onOpenContextMenu}
                 onTagClick={onTagClick}
                 dragInteraction={dragInteraction(game.id)}
                 searchNeedle={searchNeedle}
               />
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div ref={listRef} className="rounded-lg border border-border bg-card">
+          {/*
+            表头和数据行共用 `listColumns()` 的列定义：宽度与对齐只写在
+            `library-columns.ts` 一处，三档密度各渲染自己的列集，不会再出现
+            「表头 24、单元格 20」这种对不齐。
+          */}
+          <div className="flex items-center gap-3 border-b border-border px-3 py-2 text-xs font-medium text-muted-foreground">
+            {columns.map((column) => (
+              <span key={column.key} className={column.className}>{column.label}</span>
+            ))}
+          </div>
+          {/* 列表模式不虚拟化：行高固定、单行 DOM 很轻，几百行的挂载成本远低于
+              再套一层纵向虚拟化给「加载更多」按钮位置带来的复杂度。 */}
+          <div {...sortAreaProps} data-library-sort-area={sortAreaProps ? 'list' : undefined} className="library-sort-rows">
+            {games.map((game, index) => (
+              <div className="library-sort-slot" data-library-sort-slot={index} key={game.id}>
+                <GameRow
+                  game={game}
+                  tags={tagsForGame(game.id)}
+                  onToggleFavorite={onToggleFavorite}
+                  density={density}
+                  selectable={selectMode}
+                  selected={selectedIds.has(game.id)}
+                  onToggleSelected={onToggleSelected}
+                  focused={game.id === focusedGameId}
+                  onFocusEntry={onFocusEntry}
+                  onOpenContextMenu={onOpenContextMenu}
+                  onTagClick={onTagClick}
+                  dragInteraction={dragInteraction(game.id)}
+                  searchNeedle={searchNeedle}
+                />
+              </div>
             ))}
           </div>
         </div>

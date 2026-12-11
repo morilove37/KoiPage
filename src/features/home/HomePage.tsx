@@ -6,7 +6,7 @@
  * - 仍保留中文：`playedAt()` 的日期格式（`toLocaleString("zh-CN")`，属本地化数据而非界面文案）、
  *   游戏标题/开发商/简介/标签名等用户数据、`launcher.error` 与 `error` 里透出的后端原始消息。
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { isTauri } from "@tauri-apps/api/core";
@@ -18,7 +18,6 @@ import { EmptyState } from "@/components/ui/card";
 import { Dialog } from "@/components/ui/dialog";
 import { CoverImage } from "@/components/ui/cover-image";
 import { GeometryIcon } from "@/components/ui/geometry-icon";
-import LaunchDialog from "@/features/launch/LaunchDialog";
 import { useGameLauncher } from "@/features/launch/useGameLauncher";
 import { useGameProcess } from "@/features/launch/useGameProcess";
 import { ensureLibraryData, refreshLibraryData, useLibraryDataStore } from "@/features/library/data-store";
@@ -37,6 +36,8 @@ import { FriendPicksCard } from "./FriendPicksCard";
 import { homeCards, homeCardPreferencesKey, readHiddenHomeCards } from "./card-preferences";
 import type { HomeCardId } from "./card-preferences";
 
+const LaunchDialog = lazy(() => import("@/features/launch/LaunchDialog"));
+
 const STATUS_COLORS: Record<GameStatus, string> = {
   unplayed: "bg-primary/50", wishlist: "bg-sky-500", playing: "bg-primary",
   completed: "bg-emerald-500", on_hold: "bg-amber-500", dropped: "bg-slate-400",
@@ -48,7 +49,6 @@ const STATUS_COLORS: Record<GameStatus, string> = {
  */
 const HOME_CARD_KEYS: Record<HomeCardId, string> = {
   hero: "home.cardHero",
-  filters: "home.cardFilters",
   total: "home.cardTotal",
   playing: "home.cardPlaying",
   completed: "home.cardCompleted",
@@ -266,7 +266,6 @@ export default function HomePage() {
   const statusLabel = useStatusLabel();
   const navigate = useNavigate();
   const playTimeRevision = useAppStore(state => state.playTimeRevision);
-  const presets = useAppStore(state => state.library.presets);
   // The rows live in a shared store: 首页, 游戏库 and 游戏文件夹 all render the
   // same game/tag rows, so re-entering this page reuses them instead of
   // refetching everything and blanking the hero.
@@ -435,14 +434,6 @@ export default function HomePage() {
         </div>
       </header>
 
-      {visible("filters") && presets.length ? <section aria-label={t("home.filtersAria")} className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-2">
-        <h2 className="mr-1 flex items-center gap-1.5 text-xs font-medium text-muted-foreground"><GeometryIcon name="search" className="size-4" />{t("home.presets")}</h2>
-        {presets.map(preset => <Button key={preset.name} variant="outline" size="sm" className="h-7 max-w-full text-xs" title={preset.name} onClick={() => {
-          useAppStore.getState().setLibraryFilters(preset.filters);
-          navigate('/library');
-        }}><span className="truncate">{preset.name}</span></Button>)}
-      </section> : null}
-
       {dragging ? <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center bg-background/75 p-8 backdrop-blur-sm">
         <div className="grid h-full w-full place-content-center justify-items-center gap-2 rounded-xl border-2 border-dashed border-primary bg-primary/5">
           <GeometryIcon name="folder" className="size-10 text-primary" />
@@ -584,7 +575,11 @@ export default function HomePage() {
         </div>
         {preferenceError ? <p role="alert" className="mt-3 text-xs text-destructive">{t("home.prefError")}</p> : null}
       </Dialog> : null}
-      {launcher.dialogGame ? <LaunchDialog open game={launcher.dialogGame} onClose={launcher.closeDialog} /> : null}
+      {launcher.dialogGame ? (
+        <Suspense fallback={null}>
+          <LaunchDialog open game={launcher.dialogGame} onClose={launcher.closeDialog} />
+        </Suspense>
+      ) : null}
     </div>
   );
 }

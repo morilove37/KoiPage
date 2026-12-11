@@ -12,6 +12,7 @@ pub mod launcher;
 pub mod logging;
 pub mod metadata;
 pub mod net;
+pub mod patches;
 mod rating;
 pub mod scanner;
 
@@ -113,6 +114,7 @@ pub fn run() {
         // Guards the startup 2DFan auto-bind sweep against a second run.
         .manage(commands::twodfan_topics::AutobindSweepJob::default())
         .manage(commands::hotkey::HotkeyState::default())
+        .manage(patches::PatchJobState::default())
         .plugin(commands::backup::restore_plugin())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -207,6 +209,7 @@ pub fn run() {
             friends::friends_title_state,
             friends::friends_title_claim,
             friends::friends_title_save,
+            friends::friends_submit_feedback,
             logging::logs_info,
             logging::logs_write,
             logging::logs_export,
@@ -414,6 +417,22 @@ pub fn run() {
             commands::window::app_quit,
             commands::window::manager_running_count,
             commands::window::app_set_fullscreen,
+            // patches
+            patches::patch_list,
+            patches::patch_files_list,
+            patches::patch_inspect,
+            patches::patch_staging_discard,
+            patches::patch_apply,
+            patches::patch_run_installer,
+            patches::patch_toggle,
+            patches::patch_uninstall,
+            patches::patch_search,
+            patches::patch_download,
+            patches::patch_download_cancel,
+            patches::patch_custom_sources_get,
+            patches::patch_custom_sources_save,
+            patches::patch_settings_get,
+            patches::patch_settings_save,
         ])
         .run(context)
         .unwrap_or_else(|error| {

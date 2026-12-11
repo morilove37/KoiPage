@@ -1,0 +1,85 @@
+.library-sort-slot {
+  position: relative;
+  display: grid;
+  /* Grid tracks default to `auto`, which resolves to the row's max-content
+     width — a long title would then push the row (and the whole list) wider
+     than its container and force a horizontal scrollbar. Pin the track to the
+     container so rows always match the header's width. */
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+
+.library-sort-rows .library-sort-slot:not(:last-child) > [data-game-entry] {
+  border-bottom-width: 1px;
+}
+
+[data-library-sort-area] .library-sort-slot > [data-game-entry] {
+  cursor: grab;
+  translate: var(--library-sort-offset, none);
+}
+
+[data-library-sorting] {
+  cursor: grabbing;
+}
+
+[data-library-sorting] .library-sort-slot > [data-game-entry] {
+  transition: translate 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+[data-library-sorting] [data-game-entry],
+[data-library-sorting] [data-game-entry] * {
+  pointer-events: none;
+}
+
+[data-library-sort-source] > [data-game-entry],
+[data-library-sort-offscreen] > [data-game-entry] {
+  opacity: 0;
+}
+
+[data-library-sort-gap]::before {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border: 1px dashed hsl(var(--primary) / 0.7);
+  border-radius: 0.5rem;
+  background: hsl(var(--primary) / 0.08);
+  content: "";
+}
+
+.library-sort-preview {
+  position: fixed;
+  z-index: 100;
+  inset: 0 auto auto 0;
+  display: grid;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.library-sort-preview > * {
+  overflow: hidden;
+  border-radius: 0.5rem;
+  background: hsl(var(--card));
+  box-shadow: 0 18px 40px -10px rgb(0 0 0 / 0.45), 0 0 0 1px hsl(var(--primary) / 0.65);
+  transform: rotate(-3deg) scale(1.035);
+  animation: library-card-lift 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.library-sort-preview[data-layout="list"] > * {
+  transform: scale(1.015);
+}
+
+@keyframes library-card-lift {
+  from { transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-library-sorting] .library-sort-slot > [data-game-entry] {
+    transition-duration: 0s;
+  }
+
+  .library-sort-preview > *,
+  .library-sort-preview[data-layout="list"] > * {
+    transform: none;
+    animation: none;
+  }
+}

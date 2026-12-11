@@ -12,6 +12,7 @@ pub(crate) const DIRECTORIES: &[&str] = &[
     "society-logos",
     "birthday-avatars",
     "restored-assets",
+    "patches",
 ];
 
 fn is_link(metadata: &fs::Metadata) -> bool {

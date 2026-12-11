@@ -108,6 +108,15 @@ function CoverImageSource({
       src={resolved.src}
       alt={alt}
       loading={loading}
+      decoding="async"
+      /*
+       * 原生图片拖动必须关掉。封面是每张卡片上面积最大的元素，指针按在它上面
+       * 一拖，WebView2 就会启动自己的图片拖拽：`dragstart` 冒泡上来，
+       * `pointermove` 立刻收到 `pointercancel`，卡片的手势当场断掉——表现就是
+       * 「按住封面拖不动」。卡片根节点的 `draggable={false}` 管不到子元素，
+       * 所以要在 `<img>` 上再写一次。
+       */
+      draggable={false}
       onLoad={event => {
         const { naturalWidth: width, naturalHeight: height } = event.currentTarget;
         if (fitLandscape) setLandscape(width > height);

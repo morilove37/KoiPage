@@ -19,6 +19,7 @@ const SECTIONS = [
   { id: 'settings-hotkey', label: '快捷键' },
   { id: 'settings-announcements', label: '公告' },
   { id: 'settings-account', label: '账号注销' },
+  { id: 'settings-feedback', label: '反馈' },
   { id: 'settings-about', label: '关于' },
   { id: 'settings-support', label: '支持恋页' },
 ] as const;

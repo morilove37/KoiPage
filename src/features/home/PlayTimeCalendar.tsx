@@ -86,7 +86,7 @@ export function PlayTimeCalendar({ games, refreshKey, onClose }: { games: Game[]
           { label: "本月累计", value: duration(calendar.totalSeconds), key: "total" },
           { label: "游玩天数", value: `${calendar.activeDays} 天`, key: "days" },
           { label: "游玩作品", value: `${calendar.gameCount} 部`, key: "games" },
-        ].map(item => <div key={item.key} className="min-w-0 rounded-lg border border-border bg-primary/5 px-3 py-2"><dt className="text-[11px] text-muted-foreground">{item.label}</dt><dd data-calendar-stat={item.key} className="mt-1 break-words text-sm font-semibold tabular-nums">{ready ? item.value : "—"}</dd></div>)}
+        ].map(item => <div key={item.key} className="stat-tile min-w-0 rounded-lg border border-border bg-primary/5 px-3 py-2"><dt className="text-[11px] text-muted-foreground">{item.label}</dt><dd data-calendar-stat={item.key} className="mt-1 break-words text-sm font-semibold tabular-nums">{ready ? item.value : "—"}</dd></div>)}
       </dl>
       {error?.month === monthKey ? <div className="flex min-h-64 flex-col items-center justify-center gap-3 text-center">
         <p role="alert" className="text-sm text-destructive">回顾读取失败：{error.message}</p>

@@ -166,7 +166,7 @@ fn group_archives(paths: &[String]) -> Vec<ArchiveGroup> {
 /// Resolve any volume of a set to its first volume.
 ///
 /// Returns `None` for files that are not a supported archive or volume.
-fn first_volume(path: &Path) -> Option<PathBuf> {
+pub(crate) fn first_volume(path: &Path) -> Option<PathBuf> {
     let name = path.file_name()?.to_str()?;
     let lower = name.to_ascii_lowercase();
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
@@ -692,7 +692,7 @@ fn parse_progress(line: &str) -> Option<u8> {
 
 /// Result of probing an archive with `7z l -slt`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Probe {
+pub(crate) enum Probe {
     /// Not encrypted (or metadata is readable).
     Clean,
     /// Files are encrypted; listing without a password still works.
@@ -702,7 +702,7 @@ enum Probe {
     PasswordProblem,
 }
 
-fn probe_archive(seven_zip: &Path, archive: &Path, password: Option<&str>) -> Probe {
+pub(crate) fn probe_archive(seven_zip: &Path, archive: &Path, password: Option<&str>) -> Probe {
     let mut command = Command::new(seven_zip);
     command
         .arg("l")
@@ -746,7 +746,7 @@ fn probe_archive(seven_zip: &Path, archive: &Path, password: Option<&str>) -> Pr
 }
 
 /// Classify a failed 7-Zip run from its textual output.
-fn classify_output(output: &str, used_password: bool) -> ExtractStatus {
+pub(crate) fn classify_output(output: &str, used_password: bool) -> ExtractStatus {
     let lower = output.to_ascii_lowercase();
     let password_related = lower.contains("wrong password")
         || lower.contains("encrypted archive")

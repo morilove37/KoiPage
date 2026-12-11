@@ -93,6 +93,11 @@ export function isQueued(items: readonly QueueItem[], id: number): boolean {
   return items.some((item) => item.id === id);
 }
 
+export function newBacklogGameIds(ids: readonly number[], queue: readonly QueueItem[]): number[] {
+  const queued = new Set(queue.map(item => item.id));
+  return [...new Set(ids)].filter(id => !queued.has(id));
+}
+
 /**
  * 把 `position` 重排成 1..n。
  *
@@ -117,4 +122,30 @@ export function totalPlayTime(items: readonly Pick<BacklogEntry, "playTimeSecond
 export function queueCandidates<T extends QueueItem>(library: readonly T[], queue: readonly QueueItem[]): T[] {
   const queued = new Set(queue.map((item) => item.id));
   return library.filter((game) => !queued.has(game.id));
+}
+
+/** 候选列表里能参与搜索的字段；`Game` 的这三个字段都可空。 */
+export interface SearchableCandidate extends QueueItem {
+  title: string;
+  originalTitle?: string | null;
+  developer?: string | null;
+}
+
+/**
+ * 候选 + 关键词过滤，供「添加游戏」对话框使用。
+ *
+ * 搜索命中标题、原名与开发商三个字段：用户可能记得的是日文原名或社团名，
+ * 只匹配标题会让他以为库里没有这部游戏。空关键词表示不过滤，仍然排除已排队的项。
+ */
+export function filterQueueCandidates<T extends SearchableCandidate>(
+  library: readonly T[],
+  queue: readonly QueueItem[],
+  search: string,
+): T[] {
+  const needle = search.trim().toLowerCase();
+  const candidates = queueCandidates(library, queue);
+  if (!needle) return candidates;
+  return candidates.filter((game) =>
+    [game.title, game.originalTitle, game.developer].some((value) => value?.toLowerCase().includes(needle)),
+  );
 }

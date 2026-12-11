@@ -126,6 +126,11 @@ pub fn migrations() -> Vec<tauri_plugin_sql::Migration> {
         description: "backlog queue",
         sql: include_str!("../../migrations/0010_backlog.sql"),
         kind: MigrationKind::Up,
+    }, tauri_plugin_sql::Migration {
+        version: 11,
+        description: "game patches",
+        sql: include_str!("../../migrations/0011_patches.sql"),
+        kind: MigrationKind::Up,
     }]
 }
 

@@ -1,3 +1,4 @@
+import type { CSSProperties } from "react";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { cn } from "@/lib/utils";
@@ -110,6 +111,9 @@ export function HeatmapCalendar({ days }: { days: readonly CalendarDay[] }) {
 
   return (
     <div ref={containerRef} className="relative">
+      {busiest === 0 ? (
+        <p className="mb-3 text-xs text-muted-foreground">最近 {days.length} 天还没有游玩记录。</p>
+      ) : null}
       <div className="flex gap-1">
         <div className="flex shrink-0 flex-col gap-1" aria-hidden="true">
           {/* Spacer for the month-label row, so the labels sit beside their rows. */}
@@ -148,7 +152,7 @@ export function HeatmapCalendar({ days }: { days: readonly CalendarDay[] }) {
 
               <div className="flex gap-1">
                 {columns.map((week, columnIndex) => (
-                  <div key={columnIndex} className="flex flex-col gap-1">
+                  <div key={columnIndex} className="heat-col flex flex-col gap-1" style={{ "--col": Math.min(columnIndex, 60) } as CSSProperties}>
                     {week.map((day, rowIndex) => {
                       const info = day ? dayTooltip(day) : null;
                       const active = Boolean(day && hover && hover.day.date === day.date);
@@ -164,7 +168,7 @@ export function HeatmapCalendar({ days }: { days: readonly CalendarDay[] }) {
                           onFocus={(event) => { if (day) show(day, event.currentTarget); }}
                           onBlur={clear}
                           className={cn(
-                            "size-3 rounded-[3px]",
+                            "heat-cell size-3 rounded-[3px]",
                             day ? HEAT_CLASS[heatLevel(day.seconds)] : "bg-transparent",
                             active && "ring-1 ring-primary/70 ring-offset-1 ring-offset-card",
                           )}

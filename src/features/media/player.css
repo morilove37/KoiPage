@@ -1,0 +1,80 @@
+/*
+ * Player page: the game list as a collapsible picker on narrow windows.
+ *
+ * Below `lg` the sidebar used to be a full-width block that pushed the media
+ * panel off the first screen — in a 960×600 window the whole play area was
+ * below the fold. It is now one summary row that expands on demand, so the
+ * media panel keeps the viewport. At `lg` and up none of this applies: the
+ * sidebar is a plain sticky column and the summary row is hidden with
+ * `lg:hidden` in the component.
+ */
+
+/* The icon is a left arrow: rotated -90° it points down (closed — the list
+   unfolds below), rotated 90° it points up (open — pressing folds it away). */
+.player-picker-indicator {
+  transform: rotate(-90deg);
+}
+
+.player-picker[data-open='true'] .player-picker-indicator {
+  transform: rotate(90deg);
+}
+
+@media (max-width: 1023.98px) {
+  /* `display: none` rather than a clipped row: collapsed content must leave the
+     tab order, otherwise a 600px-tall window has an invisible focus trap above
+     the media panel. */
+  .player-picker[data-open='false'] .player-picker-body {
+    display: none;
+  }
+
+  /* Expanded, the list may use the screen — but never more than a little over a
+     third of it, so the play area stays in sight on a 960×600 window. The extra
+     `.player-picker` compound wins over the component's own `max-h-36` utility
+     regardless of which stylesheet the bundler emits first. */
+  .player-picker .player-picker-list {
+    max-height: min(42vh, 15rem);
+  }
+
+  /* The reveal animation is scoped to the narrow layout on purpose: above `lg`
+     the picker is a static column, so a state left over from a resized window
+     must not animate it. */
+  @media (prefers-reduced-motion: no-preference) {
+    .player-picker[data-open='true'] .player-picker-body {
+      animation: player-picker-reveal 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
+  }
+
+  /* Reduced motion keeps a short fade — snapping from opacity 0 to 1 in a single
+     frame is itself jarring — but drops the slide. */
+  @media (prefers-reduced-motion: reduce) {
+    .player-picker[data-open='true'] .player-picker-body {
+      animation: player-picker-fade 90ms ease-out both;
+    }
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .player-picker-indicator {
+    transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}
+
+@keyframes player-picker-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes player-picker-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}

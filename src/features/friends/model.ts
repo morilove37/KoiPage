@@ -124,18 +124,45 @@ export function libraryCoverSource(value:unknown):string|null{
   return typeof value==='string'&&value.length<=12288&&/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(value)?value:null;
 }
 
+type LoadProfile=(input:ProfileFilters)=>Promise<FriendProfile>;
+
+export function canCompareProfile(profile:FriendProfile):boolean{
+  return !profile.self&&profile.libraryShared&&profile.viewerLibraryShared;
+}
+
 /** Independent of the visible library's search, filters and current page. */
-export async function loadHistoryLibrary(target:string,load:(input:ProfileFilters)=>Promise<FriendProfile>,active:()=>boolean=()=>true):Promise<SharedLibraryGame[]>{
-  const games=new Map<string,SharedLibraryGame>();
+async function collectSharedLibrary<Game>(target:string,load:LoadProfile,active:()=>boolean,purpose:'history'|'overlap',select:(game:SharedLibraryGame)=>Game):Promise<Game[]|null>{
+  const games=new Map<string,Game>();
   let offset=0;
+  let overlapSnapshot:Pick<FriendProfile,'syncedAt'|'total'|'pageSize'>|null=null;
   while(active()){
     const page=await load({target,query:'',status:null,offset});
-    if(!active()||!page.libraryShared||(!page.self&&!page.viewerLibraryShared))return [];
-    for(const game of page.games)games.set(game.key,game);
+    if(!active()||!page.libraryShared)return null;
+    if(purpose==='overlap'){
+      if(!canCompareProfile(page))return null;
+      overlapSnapshot??={syncedAt:page.syncedAt,total:page.total,pageSize:page.pageSize};
+      const expectedRows=Math.min(page.pageSize,page.total-offset);
+      if(overlapSnapshot.syncedAt!==page.syncedAt||overlapSnapshot.total!==page.total||
+        overlapSnapshot.pageSize!==page.pageSize||page.games.length!==expectedRows){
+        throw new Error('Shared library changed during overlap calculation');
+      }
+    }else if(!page.self&&!page.viewerLibraryShared)return null;
+    for(const game of page.games)games.set(game.key,select(game));
     if(!page.games.length||page.pageSize<=0||offset+page.pageSize>=page.total)break;
     offset+=page.pageSize;
   }
-  return active()?[...games.values()]:[];
+  if(!active())return null;
+  if(overlapSnapshot&&games.size!==overlapSnapshot.total)throw new Error('Shared library changed during overlap calculation');
+  return [...games.values()];
+}
+
+export async function loadHistoryLibrary(target:string,load:LoadProfile,active:()=>boolean=()=>true):Promise<SharedLibraryGame[]>{
+  return await collectSharedLibrary(target,load,active,'history',game=>game)??[];
+}
+
+/** Collect only the fields needed for local matching, without keeping thumbnails. */
+export function loadOverlapLibrary(target:string,load:LoadProfile,active:()=>boolean=()=>true){
+  return collectSharedLibrary(target,load,active,'overlap',({title,vndbId,bangumiId})=>({title,vndbId,bangumiId}));
 }
 
 /** Prefer stable provider IDs over titles, which may collide or be renamed. */

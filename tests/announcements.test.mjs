@@ -62,3 +62,21 @@ test("the v0.7.9 announcement puts the bundled comic between its introduction an
   const image = readFileSync(new URL(comic[1], notesFile));
   assert.equal(image.toString("ascii", 8, 12), "WEBP");
 });
+
+test("the v0.8.2 announcement bundles all five comic pages in reading order", () => {
+  const notesFile = new URL("../docs/releases/v0.8.2.md", import.meta.url);
+  const notes = readFileSync(notesFile, "utf8");
+  const [, introduction, comic, firstHeading] = notes.trim().split(/\r?\n\s*\r?\n/);
+  assert.match(introduction, /^本次更新/);
+  assert.equal(firstHeading, "### 游戏库界面与性能");
+  const imagePaths = comic.split(/\r?\n/).map(line => {
+    const match = /^!\[[^\]]+\]\((\.\/media\/v0\.8\.2-comic(?:-\d{2})?\.webp)\)$/.exec(line);
+    assert.ok(match, `Invalid comic image line: ${line}`);
+    return match[1];
+  });
+  assert.deepEqual(imagePaths, ["", "-02", "-03", "-04", "-05"].map(suffix => `./media/v0.8.2-comic${suffix}.webp`));
+  for (const imagePath of imagePaths) {
+    const image = readFileSync(new URL(imagePath, notesFile));
+    assert.equal(image.toString("ascii", 8, 12), "WEBP");
+  }
+});

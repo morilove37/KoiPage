@@ -1,8 +1,8 @@
 {
   "name": "galgame-manager",
   "private": true,
-  "version": "0.8.1",
-  "releaseVersion": "0.8.1",
+  "version": "0.8.2",
+  "releaseVersion": "0.8.2",
   "license": "GPL-3.0-only",
   "packageManager": "pnpm@12.11.2",
   "type": "module",
@@ -28,7 +28,8 @@
     "admin:stop": "node server/koipage-admin/admin.mjs --stop",
     "admin:status": "node server/koipage-admin/admin.mjs --status",
     "admin:reset-password": "node server/koipage-admin/admin.mjs --reset-password",
-    "test:admin": "node --test tests/koipage-admin-*.test.mjs"
+    "test:admin": "node --test tests/koipage-admin-*.test.mjs",
+    "check:public": "node scripts/check-public-source.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "2.12.3",

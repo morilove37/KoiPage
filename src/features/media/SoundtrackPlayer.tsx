@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { GeometryIcon } from "@/components/ui/geometry-icon";
+import { useLibraryDataStore } from "@/features/library/data-store";
 import { cn } from "@/lib/utils";
 import {
   mediaError,
@@ -41,6 +42,27 @@ export default function SoundtrackPlayer() {
   const soundtrack = useSoundtrack();
   const track = soundtrack.tracks[soundtrack.index];
   const { request, pauseVersion, playPauseVersion, toggleVersion } = soundtrack;
+  /**
+   * Which game this track belongs to.
+   *
+   * The bar is global: it keeps playing while the user browses another title, so
+   * "what I'm hearing" has to name its own game or the track title alone reads as
+   * belonging to whatever page is open. The selector returns a plain string, so a
+   * library refresh that changes unrelated rows does not re-render this bar.
+   */
+  const trackGameTitle = useLibraryDataStore((state) => {
+    const playing = state.games.find((game) => game.id === track?.gameId);
+    return playing?.title ?? "";
+  });
+  /** On the player page, the game being browsed — used to flag a mismatch. */
+  const location = useLocation();
+  const browsedGameId = useLibraryDataStore((state) => {
+    if (location.pathname !== "/player") return null;
+    const fromUrl = Number(new URLSearchParams(location.search).get("game"));
+    // Same fallback as PlayerPage: no `game` in the URL means the first game.
+    return Number.isFinite(fromUrl) && fromUrl > 0 ? fromUrl : state.games[0]?.id ?? null;
+  });
+  const playingOtherGame = !!track && browsedGameId !== null && browsedGameId !== track.gameId;
   const audioRef = useRef<HTMLAudioElement>(null);
   const lastToggle = useRef(toggleVersion);
   const volumeRef = useRef(0.8);
@@ -223,7 +245,12 @@ export default function SoundtrackPlayer() {
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <div className="mr-auto min-w-24 flex-1">
           <Link to={"/player?game=" + track.gameId + "&kind=ost"} className="block truncate text-sm font-medium hover:underline" title={track.title}>{track.title}</Link>
-          <p className="truncate text-xs text-muted-foreground">{track.album || "游戏原声带"}</p>
+          {/* The bar outlives the page: name the game *and* the album so a track
+              from another title is never mistaken for the one on screen. */}
+          <p className="truncate text-xs text-muted-foreground" data-playing-game={track.gameId} title={[trackGameTitle, track.album].filter(Boolean).join(" · ")}>
+            {[trackGameTitle, track.album].filter(Boolean).join(" · ") || "游戏原声带"}
+            {playingOtherGame ? <span className="text-primary"> · 正在播放另一部作品</span> : null}
+          </p>
         </div>
         <div className="flex items-center gap-1">
           <Button size="sm" variant="ghost" disabled={!canStep(-1)} onClick={() => soundtrack.step(-1)}>

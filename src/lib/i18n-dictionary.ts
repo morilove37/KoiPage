@@ -459,6 +459,9 @@ export const DICTIONARY: Record<string, DictionaryEntry> = {
   "friends.unavailableRetry": { "zh-CN": "重新读取", en: "Try again" },
   "friends.badgeSelf": { "zh-CN": "我的主页", en: "My profile" },
   "friends.badgeFriend": { "zh-CN": "好友主页", en: "Friend's profile" },
+  "friends.sectionNavAria": { "zh-CN": "主页区块导航", en: "Profile sections" },
+  "friends.historyNavLabel": { "zh-CN": "游玩记录", en: "Play history" },
+  "friends.overlapTitle": { "zh-CN": "重合作品", en: "Games in common" },
   "friends.currentGamePrivate": {
     "zh-CN": "当前作品仅自己可见，分享仍遵循你的隐私设置。",
     en: "Only you can see this right now — sharing still follows your privacy settings.",
@@ -550,6 +553,8 @@ export const DICTIONARY: Record<string, DictionaryEntry> = {
   "friends.backToList": { "zh-CN": "返回好友列表", en: "Back to friends" },
   "friends.refreshProfile": { "zh-CN": "刷新主页", en: "Refresh" },
   "friends.updating": { "zh-CN": "更新中…", en: "Updating…" },
+  "friends.refreshDone": { "zh-CN": "主页已刷新", en: "Profile refreshed" },
+  "friends.refreshFailed": { "zh-CN": "刷新失败，页面仍显示上一次的结果。", en: "Refresh failed — this page still shows the previous result." },
   "friends.lastSync": { "zh-CN": "最后同步：{time}", en: "Last synced {time}" },
   "friends.notSynced": { "zh-CN": "尚未同步", en: "Not synced yet" },
   "friends.loadingProfile": { "zh-CN": "正在读取好友主页…", en: "Loading profile…" },

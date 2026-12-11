@@ -433,15 +433,18 @@ mod tests {
             "CREATE TABLE games(id INTEGER PRIMARY KEY,title TEXT,vndb_id TEXT,bangumi_id TEXT);\
              CREATE TABLE play_sessions(id INTEGER PRIMARY KEY,game_id INTEGER,started_at TEXT,ended_at TEXT,duration_seconds INTEGER);\
              INSERT INTO games VALUES(1,'old','v1',NULL);\
-             INSERT INTO play_sessions VALUES(1,1,'2020-01-01T00:00:00Z',NULL,10),(2,1,'2026-11-09T00:00:00Z',NULL,20);",
+             INSERT INTO play_sessions VALUES\
+                 (1,1,'2026-10-31T23:59:59Z',NULL,10),\
+                 (2,1,'2026-11-01T00:00:00Z',NULL,20),\
+                 (3,1,'2026-11-01T00:00:01Z',NULL,30);",
         )
         .execute(&db)
         .await
         .unwrap();
-        let cutoff = iso(now() - WINDOW_SECONDS);
+        let reference = parse_epoch("2026-12-01T00:00:00Z").unwrap();
+        let cutoff = iso(reference - WINDOW_SECONDS);
         let sessions = local_sessions(&db, &cutoff).await.unwrap();
-        assert_eq!(sessions.len(), 1);
-        assert_eq!(sessions[0].id, 2);
+        assert_eq!(sessions.iter().map(|session| session.id).collect::<Vec<_>>(), [3, 2]);
         db.close().await;
     }
 }

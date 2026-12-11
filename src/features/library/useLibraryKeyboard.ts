@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import type { RefObject } from 'react';
+import { openGameDetail } from '@/lib/game-detail-transition';
 
-import { acceptsLibraryShortcut, libraryKeyIntent, libraryNavigationIndex } from './keyboard';
+import { acceptsLibraryShortcut, isTypingTarget, libraryKeyIntent, libraryNavigationIndex } from './keyboard';
 import type { Game, GameStatus } from '@/types/game';
 import type { LibraryBatchPatch } from './api';
 
@@ -29,6 +30,10 @@ export interface LibraryKeyboardOptions {
   applyBatch: (patch: LibraryBatchPatch, requestedIds?: readonly number[]) => Promise<void>;
   revealThrough: (index: number) => void;
   openKeyboardHelp: () => void;
+  /** `/` 聚焦搜索框。没有工具栏（概览页）时不传，按键就什么都不做。 */
+  focusSearch?: () => void;
+  /** `Shift+F` 开关筛选面板。 */
+  toggleFilters?: () => void;
 }
 
 /**
@@ -63,6 +68,8 @@ export function useLibraryKeyboard({
   applyBatch,
   revealThrough,
   openKeyboardHelp,
+  focusSearch,
+  toggleFilters,
 }: LibraryKeyboardOptions): void {
   const pendingKeyboardFocus = useRef<{ scope: string; gameId: number } | null>(null);
   /**
@@ -111,6 +118,8 @@ export function useLibraryKeyboard({
     status: (_game: Game, _status: GameStatus) => {},
     focusAt: (_index: number, _game: Game) => {},
     help: () => {},
+    search: () => {},
+    filters: () => {},
     columnsOf: (): number => 1,
   });
 
@@ -119,7 +128,7 @@ export function useLibraryKeyboard({
     focus: focusIndex,
     selectMode,
     blocked,
-    open: (game) => navigate(`/library/${game.id}`),
+    open: (game) => openGameDetail(game.id, navigate),
     favorite: (game) => void toggleFavorite(game),
     launch: (game) => void launch(game),
     toggle: (id) => {
@@ -153,6 +162,8 @@ export function useLibraryKeyboard({
       }
     },
     help: openKeyboardHelp,
+    search: () => focusSearch?.(),
+    filters: () => toggleFilters?.(),
     columnsOf,
   };
 
@@ -164,7 +175,21 @@ export function useLibraryKeyboard({
       // Escape already exits full screen at the app level; do not fight it.
       if (event.key === 'Escape' && document.fullscreenElement) return;
       const intent = libraryKeyIntent(event, { selectMode: state.selectMode });
-      if (!intent || !acceptsLibraryShortcut(event.target, intent.type !== 'open')) return;
+      if (!intent) return;
+      /**
+       * `/` 与 `Shift+F` 是「去用工具栏」，不是「操作焦点所在的游戏」。
+       *
+       * 所以它们只拒绝输入框（在搜索框里打 `/` 应该照常输入斜杠），而焦点停在
+       * 按钮或链接上也照样生效——用户常常刚从工具栏按完 Tab 就想切到搜索框。
+       */
+      if (intent.type === 'search' || intent.type === 'filters') {
+        if (isTypingTarget(event.target)) return;
+        event.preventDefault();
+        if (intent.type === 'search') state.search();
+        else state.filters();
+        return;
+      }
+      if (!acceptsLibraryShortcut(event.target, intent.type !== 'open')) return;
       if (intent.type === 'selectAll') {
         event.preventDefault();
         state.selectAll();

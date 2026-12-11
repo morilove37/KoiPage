@@ -13,11 +13,7 @@
  * The *user's choice* — which may be `system` — is persisted to the `settings`
  * table under the `theme` key so it survives a restart.
  *
- * Backwards compatibility: the stored values `light` / `dark` / `system` keep
- * their exact previous meaning and rendering. `glass` is purely additive — an
- * older build reading a stored `glass` would fall back to {@link DEFAULT_THEME}
- * through {@link isTheme}, and nothing here ever writes a value the old code
- * could not read.
+ * An unrecognised stored value falls back to {@link DEFAULT_THEME}.
  */
 
 import { settingsGet, settingsSet } from './db';
@@ -97,10 +93,8 @@ export function systemPrefersDark(): boolean {
 /**
  * Resolve the effective light/dark value for a choice.
  *
- * `system` consults `prefers-color-scheme`. `glass` resolves the same way —
- * it is always glass, but whether it renders as bright glass or the dimmed
- * "midnight glass" variant follows the OS — so native widgets and `dark:`
- * utilities stay consistent in both cases.
+ * `system` consults `prefers-color-scheme`. `glass` resolves the same way so
+ * native widgets and `dark:` utilities stay consistent in both cases.
  */
 export function resolveTheme(theme: Theme): 'light' | 'dark' {
   if (theme === 'system' || theme === 'glass') {
@@ -155,8 +149,6 @@ export function watchSystemTheme(theme: Theme): () => void {
     disposeSystemListener();
     disposeSystemListener = null;
   }
-  // Both `system` and `glass` follow the OS light/dark setting — glass only
-  // changes *how* it is rendered, never *whether* it tracks the OS.
   if (theme !== 'system' && theme !== 'glass') {
     return () => {};
   }

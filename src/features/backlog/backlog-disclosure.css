@@ -1,0 +1,45 @@
+.backlog-disclosure > summary {
+  list-style: none;
+}
+
+.backlog-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+.backlog-disclosure-indicator {
+  display: inline-block;
+  margin-inline-end: 0.3em;
+}
+
+.backlog-disclosure[open] .backlog-disclosure-indicator {
+  transform: rotate(90deg);
+}
+
+/* A closing transition leaves the content visible briefly. Exclude it from keyboard navigation immediately. */
+.backlog-disclosure:not([open]) > .backlog-disclosure-body {
+  interactivity: inert;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .backlog-disclosure-indicator {
+    transition: transform 160ms cubic-bezier(0.2, 0.7, 0.25, 1);
+  }
+
+  @supports selector(::details-content) and (interpolate-size: allow-keywords) and (transition-behavior: allow-discrete) {
+    .backlog-disclosure::details-content {
+      interpolate-size: allow-keywords;
+      block-size: 0;
+      overflow: clip;
+      opacity: 0;
+      transition:
+        block-size 160ms cubic-bezier(0.2, 0.7, 0.25, 1),
+        opacity 140ms ease-out,
+        content-visibility 160ms allow-discrete;
+    }
+
+    .backlog-disclosure[open]::details-content {
+      block-size: auto;
+      opacity: 1;
+    }
+  }
+}

@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { HTMLAttributes } from 'react';
+import type { BacklogDropTarget } from '@/features/backlog/useBacklogDrop';
 import { assignFolder, getFolderMode } from './folders';
 import type { LibraryFolder } from './folders';
 import { moveFolder } from './folder-operations';
@@ -8,28 +9,40 @@ type DragItem = {kind:'folder';id:string} | {kind:'games';ids:number[]};
 export interface FolderDropProps extends HTMLAttributes<HTMLElement> { 'data-folder-drop'?: string; 'data-drop-position'?: string }
 
 /** Pointer capture keeps internal dragging independent of native archive/file drops. */
-export function useFolderDrag({folders,available,busy,scopeKey,commit,onError}: {
+export function useFolderDrag({folders,available,busy,scopeKey,commit,onError,backlogDrop,onGameDragStart}: {
   folders:LibraryFolder[];available:ReadonlySet<number>;busy:boolean;
-  scopeKey:string;
+  scopeKey:string;backlogDrop:BacklogDropTarget;
+  onGameDragStart: () => void;
   commit:(next:LibraryFolder[],message:string)=>Promise<boolean>;onError:(message:string)=>void;
 }) {
   const [dragged,setDragged] = useState<DragItem|null>(null);
   const [hint,setHint] = useState<{id:string;position:string;valid:boolean;text:string}|null>(null);
   const pointer=useRef<{item:DragItem;id:number;x:number;y:number;started:boolean;capture:Element;selection:string;cursor:string}|null>(null);
   const suppressClick=useRef(false);
-  const releasePointer=()=>{
+  const cancelBacklog=backlogDrop.cancel;
+  const releasePointer=useCallback(()=>{
     const value=pointer.current;
     if(!value)return;
     pointer.current=null;
-    if(value.capture.hasPointerCapture(value.id))value.capture.releasePointerCapture(value.id);
+    if(value.item.kind==='games')cancelBacklog();
+    try{
+      if(value.capture.hasPointerCapture(value.id))value.capture.releasePointerCapture(value.id);
+    }catch{/* 元素已卸载 */}
     document.body.style.userSelect=value.selection;document.body.style.cursor=value.cursor;
-  };
+  },[cancelBacklog]);
   useEffect(()=>{
     const cancel=()=>{releasePointer();setDragged(null);setHint(null);suppressClick.current=false;};
+    const onKeyDown=(event:KeyboardEvent)=>{
+      if(event.key!=='Escape'||!pointer.current?.started)return;
+      event.preventDefault();
+      event.stopPropagation();
+      cancel();
+    };
     window.addEventListener('blur',cancel);
-    return()=>{window.removeEventListener('blur',cancel);releasePointer();};
-  },[]);
-  useEffect(()=>{releasePointer();setDragged(null);setHint(null);suppressClick.current=false;},[scopeKey]);
+    window.addEventListener('keydown',onKeyDown,true);
+    return()=>{window.removeEventListener('blur',cancel);window.removeEventListener('keydown',onKeyDown,true);releasePointer();};
+  },[releasePointer]);
+  useEffect(()=>{releasePointer();setDragged(null);setHint(null);suppressClick.current=false;},[releasePointer,scopeKey]);
   // Runs on every render on purpose: the pointer capture node can be detached by
   // a folder re-render, and a dependency list would only check it after the
   // specific values in the list changed. The guards inside make it a no-op.
@@ -67,14 +80,26 @@ export function useFolderDrag({folders,available,busy,scopeKey,commit,onError}: 
       if(item.kind==='games'&&(event.target as Element).closest('button,input,select,textarea'))return;
       const capture=event.target as Element;
       pointer.current={item,id:event.pointerId,x:event.clientX,y:event.clientY,started:false,capture,selection:document.body.style.userSelect,cursor:document.body.style.cursor};
-      capture.setPointerCapture(event.pointerId);
+      // 这里不能立刻 setPointerCapture：捕获会把随后的 click 重定向到捕获元素，
+      // 卡片里的 `<Link>` 就再也收不到点击，表现为「点卡片打不开详情」。改到
+      // 越过 6px 阈值、确认是拖动之后再捕获。
     },
     onPointerMove:event=>{
       const value=pointer.current;
       if(!value||value.id!==event.pointerId)return;
       if(!value.started&&Math.hypot(event.clientX-value.x,event.clientY-value.y)<6)return;
       event.preventDefault();
-      if(!value.started){value.started=true;suppressClick.current=true;document.body.style.userSelect='none';document.body.style.cursor='grabbing';setDragged(value.item);}
+      if(!value.started){
+        value.started=true;
+        suppressClick.current=true;
+        try{value.capture.setPointerCapture(value.id);}catch{/* 指针已抬起 */}
+        document.body.style.userSelect='none';document.body.style.cursor='grabbing';setDragged(value.item);
+        if(value.item.kind==='games'){
+          onGameDragStart();
+          backlogDrop.begin(value.item.ids);
+        }
+      }
+      if(value.item.kind==='games'&&backlogDrop.move(event.clientX,event.clientY)){setHint(null);return;}
       const target=pointerTarget(event.clientX,event.clientY,value.item);
       if(!target){setHint(null);return;}
       try{const next=proposal(value.item,target.id,target.position);setHint({...target,valid:true,text:next.hint});}
@@ -83,7 +108,8 @@ export function useFolderDrag({folders,available,busy,scopeKey,commit,onError}: 
     onPointerUp:event=>{
       const value=pointer.current;
       if(!value||value.id!==event.pointerId)return;
-      const target=value.started?pointerTarget(event.clientX,event.clientY,value.item):null;
+      const dropped=value.started&&!busy&&value.item.kind==='games'&&backlogDrop.drop(event.clientX,event.clientY);
+      const target=value.started&&!dropped?pointerTarget(event.clientX,event.clientY,value.item):null;
       clear();
       if(value.started){event.preventDefault();window.setTimeout(()=>{suppressClick.current=false;},0);}
       if(!target||busy)return;

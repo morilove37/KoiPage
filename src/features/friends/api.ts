@@ -98,6 +98,18 @@ export async function friendsResumeDeletion(password:string,expectedAccount:stri
   const value=await call<unknown>('friends_resume_deletion',{password,expectedAccount});
   if(!isRecord(value)||value.ok!==true||value.authDeleted!==true)throw Error('账号注销尚未确认完成，请保留登录状态并重试。');
 }
+export type FeedbackCategory='bug'|'idea'|'other';
+export interface FeedbackInput{category:FeedbackCategory;detail:string;includeLogs:boolean;locale?:string|null}
+export interface FeedbackResult{duplicate:boolean;id:string|null}
+/**
+ * 提交「设置 → 反馈」。服务端按会话身份记录提交者，客户端不上报账号信息。
+ * 重复提交时服务端返回 `{ok:true,duplicate:true}`，不当作失败。
+ */
+export async function friendsSubmitFeedback(input:FeedbackInput):Promise<FeedbackResult>{
+  const value=await call<unknown>('friends_submit_feedback',{category:input.category,detail:input.detail,includeLogs:input.includeLogs,locale:input.locale??null});
+  const record=isRecord(value)?value:{};
+  return{duplicate:record.duplicate===true,id:text(record.id)};
+}
 export async function friendsCoverStatus():Promise<CoverStatus[]>{
   const value=await call<unknown>('friends_cover_status');
   const list=Array.isArray(value)?value:isRecord(value)&&Array.isArray(value.games)?value.games:[];

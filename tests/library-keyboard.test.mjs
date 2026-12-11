@@ -68,6 +68,17 @@ test('letters map to favourite, launch and multi-select', () => {
   assert.deepEqual(libraryKeyIntent(press('x'), { selectMode: false }), { type: 'toggleSelect' });
 });
 
+test('slash reaches the search box and Shift+F toggles the filter panel', () => {
+  assert.deepEqual(libraryKeyIntent(press('/'), { selectMode: false }), { type: 'search' });
+  assert.deepEqual(libraryKeyIntent(press('F', { shiftKey: true }), { selectMode: false }), { type: 'filters' });
+  assert.deepEqual(libraryKeyIntent(press('f', { shiftKey: true }), { selectMode: true }), { type: 'filters' });
+  // Plain F still favourites: the panel needs the modifier, otherwise every
+  // favourite toggle would also open a panel.
+  assert.deepEqual(libraryKeyIntent(press('F'), { selectMode: false }), { type: 'favorite' });
+  assert.equal(libraryKeyIntent(press('/', { ctrlKey: true }), { selectMode: false }), null);
+  assert.equal(libraryKeyIntent(press('/', { altKey: true }), { selectMode: false }), null);
+});
+
 test('digits set the six game statuses and out-of-range digits are ignored', () => {
   assert.deepEqual(libraryKeyIntent(press('1'), { selectMode: false }), { type: 'status', status: 'unplayed' });
   assert.deepEqual(libraryKeyIntent(press('3'), { selectMode: false }), { type: 'status', status: 'playing' });

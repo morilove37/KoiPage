@@ -62,9 +62,9 @@ test('backup respects the existing server rule requiring every tracked game to h
   assert.equal(actions.find(a => a.id === 'launch').disabled, false);
 });
 
-test('multi-selection exposes only batch-safe favourites and statuses and disables them while writing', () => {
+test('multi-selection exposes only batch-safe favourites, queueing and statuses and disables them while writing', () => {
   const actions = gameContextActions([game(1), game(2, { favorite: 1 })], ready);
-  assert.deepEqual(actions.filter(a => !a.id.startsWith('status:')).map(a => a.id), ['favorite:on', 'favorite:off']);
+  assert.deepEqual(actions.filter(a => !a.id.startsWith('status:')).map(a => a.id), ['backlog:add', 'favorite:on', 'favorite:off']);
   assert.equal(actions.filter(a => a.id.startsWith('status:')).length, 6);
   assert.equal(gameContextActions([game(1), game(2)], { ...ready, busy: true }).every(a => a.disabled), true);
   assert.deepEqual(gameContextActions([], ready), []);

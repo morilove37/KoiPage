@@ -26,6 +26,7 @@ import { DataSection } from './sections/DataSection';
 import { WindowSection } from './sections/WindowSection';
 import { MetadataSection } from './sections/MetadataSection';
 import { AccountDeletionSection } from './sections/AccountDeletionSection';
+import { FeedbackSection } from './sections/FeedbackSection';
 import { AboutSection } from './sections/AboutSection';
 import {
   AiSection,
@@ -70,6 +71,7 @@ export default function SettingsPage() {
         <HotkeySection />
         <AnnouncementsSection />
         <AccountDeletionSection />
+        <FeedbackSection />
         <AboutSection />
         <SupportCard />
       </div>

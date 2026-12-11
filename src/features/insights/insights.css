@@ -1,0 +1,55 @@
+/**
+ * 游玩回顾页专用样式。
+ *
+ * `src/index.css` 由主线单独维护，这里只补本页需要的东西：把共享的
+ * `.section-nav`（竖排 + 左侧指示条）在页头下方排成横排，指示条改成横向滑动。
+ * 其余视觉一律走 Tailwind 与主题变量，浅色 / 深色 / 玻璃三套主题都继承。
+ */
+
+.insights-nav {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+/* Equal columns keep the indicator aligned. Once a label would be cropped,
+   the navigation scrolls inside its own row. */
+.insights-nav .section-nav {
+  --insights-step: calc(100% / var(--insights-section-count));
+  display: flex;
+  gap: 0;
+  min-width: calc(4.5rem * var(--insights-section-count));
+}
+
+.insights-nav .section-nav > a {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: var(--section-row);
+  justify-content: center;
+  padding-inline: 0.5rem;
+  white-space: nowrap;
+}
+
+/*
+ * 指示条：宽度固定为一列，位置靠 `margin-inline-start` 推。
+ * 百分比在 margin 上解析的是包含块（导航）宽度，正好等于「第 n 项」的左边界。
+ * `scaleX(.4)` 让它比整列窄，看起来像一条短线而不是整块高亮。
+ */
+.insights-nav .section-nav::after {
+  top: auto;
+  bottom: 0;
+  inset-inline-start: 0;
+  margin-inline-start: calc(var(--section-index) * var(--insights-step, 20%));
+  width: var(--insights-step, 20%);
+  height: 2px;
+  border-radius: 999px;
+  transform: scaleX(0.4);
+  transform-origin: center;
+}
+
+/* 指示条靠 margin 移动，所以给 margin 单独加过渡；减少动效时整段不生效，
+   直接跳到目标位置。 */
+@media (prefers-reduced-motion: no-preference) {
+  .insights-nav .section-nav::after {
+    transition: margin-inline-start 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}

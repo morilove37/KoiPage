@@ -6,7 +6,7 @@
  * 语言是两套机制），以及后端抛出的错误消息（`cause.message` 原样透出）。
  */
 import { useToast } from '@/components/Toast';
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 
 import { Badge } from "@/components/ui/badge";
@@ -48,6 +48,7 @@ import {
 } from "@/features/tags/tag-game-results";
 import { BackToTop } from "@/components/ui/back-to-top";
 import TagAliasDialog from "./TagAliasDialog";
+import "./tag-games-disclosure.css";
 
 /**
  * Join tag names for a one-line notice, capping the list so a cleanup of 80
@@ -65,6 +66,41 @@ function summariseNames(
 ): string {
   const shown = names.slice(0, limit).join(joiner);
   return names.length > limit && more ? `${shown}${more(names.length)}` : shown;
+}
+
+function TagGamesDisclosure({ id, expanded, children }: { id: string; expanded: boolean; children: () => ReactNode }) {
+  const panelRef = useRef<HTMLDivElement>(null);
+  const [keepContent, setKeepContent] = useState(expanded);
+
+  useLayoutEffect(() => {
+    const panel = panelRef.current!;
+    panel.inert = !expanded;
+
+    if (expanded) {
+      setKeepContent(true);
+      return;
+    }
+    if (!keepContent) return;
+
+    // Closed panels keep their game cards only while a closing transition draws them.
+    const transitions = panel.getAnimations();
+    if (transitions.length === 0) {
+      setKeepContent(false);
+      return;
+    }
+
+    let active = true;
+    void Promise.allSettled(transitions.map(transition => transition.finished)).then(() => {
+      if (active) setKeepContent(false);
+    });
+    return () => { active = false; };
+  }, [expanded, keepContent]);
+
+  return (
+    <div id={id} ref={panelRef} className="tag-games-disclosure" hidden={!expanded} aria-hidden={!expanded}>
+      {expanded || keepContent ? children() : null}
+    </div>
+  );
 }
 
 export default function TagsPage() {
@@ -631,7 +667,7 @@ export default function TagsPage() {
               {t("tags.gameModeResults", { count: matchedGames.length })}
             </p>
             {viewMode === "grid" ? (
-              <div className="grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-3">
+              <div data-tag-game-grid="" className="grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-4">
                 {matchedGames.map((game) => (
                   <GameCard
                     key={game.id}
@@ -776,10 +812,8 @@ export default function TagsPage() {
                         {targetTagId === tag.id ? <span className="shrink-0 text-xs text-primary">{t("tags.located")}</span> : null}
                         <span
                           aria-hidden="true"
-                          className="text-[9px] leading-none text-muted-foreground"
-                        >
-                          {expanded ? "▲" : "▼"}
-                        </span>
+                          className="tag-games-indicator text-[9px] leading-none text-muted-foreground"
+                        >▼</span>
                       </div>
                       <span className="text-xs text-muted-foreground sm:w-20 sm:text-right">
                         {used > 0 ? t("tags.usedCount", { count: used }) : t("tags.unused")}
@@ -825,11 +859,8 @@ export default function TagsPage() {
                   )}
                 </div>
 
-                {expanded ? (
-                  <div
-                    id={panelId}
-                    className="flex flex-col gap-2 border-t border-border/60 bg-accent/20 px-3 py-3"
-                  >
+                <TagGamesDisclosure id={panelId} expanded={expanded}>
+                  {() => <div className="flex flex-col gap-2 border-t border-border/60 bg-accent/20 px-3 py-3">
                     {taggedGames.length === 0 ? (
                       <p className="text-xs text-muted-foreground">
                         {t("tags.noGames")}
@@ -840,7 +871,7 @@ export default function TagsPage() {
                           {t("tags.taggedGames", { count: taggedGames.length })}
                         </p>
                         {viewMode === "grid" ? (
-                          <div className="grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-3">
+                          <div data-tag-game-grid="" className="grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-4">
                             {taggedGames.map((game) => (
                               <GameCard
                                 key={game.id}
@@ -864,8 +895,8 @@ export default function TagsPage() {
                         )}
                       </>
                     )}
-                  </div>
-                ) : null}
+                  </div>}
+                </TagGamesDisclosure>
               </div>
             );
           })}

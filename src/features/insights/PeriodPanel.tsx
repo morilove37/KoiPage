@@ -77,7 +77,7 @@ export function PeriodPanel({ days }: { days: readonly CalendarDay[] }) {
   return (
     <div className="grid gap-3 sm:grid-cols-3">
       {rows.map((row) => (
-        <div key={row.scope} className="rounded-md border border-border/60 px-3 py-2.5">
+        <div key={row.scope} className="stat-tile rounded-md border border-border/60 px-3 py-2.5">
           <p className="text-[11px] text-muted-foreground">
             {row.names.current}对比{row.names.previous}
           </p>

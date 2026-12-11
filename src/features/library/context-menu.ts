@@ -2,11 +2,11 @@ import { GAME_STATUSES, GAME_STATUS_LABELS, isFavorite } from '../../types/game.
 import type { Game, GameStatus } from '../../types/game.ts';
 
 export type GameContextActionId = 'detail' | 'files' | 'launch' | 'metadata' | 'backup'
-  | 'favorite:on' | 'favorite:off' | `status:${GameStatus}`;
+  | 'backlog:add' | 'favorite:on' | 'favorite:off' | `status:${GameStatus}`;
 export interface GameContextAction {
   id: GameContextActionId;
   label: string;
-  group: 'game' | 'favorite' | 'status' | 'tools';
+  group: 'game' | 'favorite' | 'queue' | 'status' | 'tools';
   disabled: boolean;
   checked?: boolean;
   hint?: string;
@@ -18,7 +18,17 @@ export interface GameContextState {
   process: string;
   busy: boolean;
   backupBlocked?: boolean;
+  /**
+   * 已在待玩队列里的游戏 id。
+   *
+   * 可选：菜单只关心「能不能再点一次」，拿不到队列时（待玩面板还没读过）就按
+   * 「都不在队列里」处理，后端 `backlog_add` 本身幂等，最坏结果只是多一次点击。
+   */
+  queuedIds?: ReadonlySet<number>;
 }
+
+/** 没有队列信息时的空集合，避免每次调用都新建一个。 */
+const NO_QUEUED_IDS: ReadonlySet<number> = new Set();
 
 /** Right-click preserves selection; only an already selected target addresses the visible selection. */
 export function contextMenuTargets<T extends { id: number }>(targetId: number, selected: ReadonlySet<number>, visible: readonly T[]): T[] {
@@ -30,6 +40,28 @@ export function isContextMenuCurrent(snapshot: { scope: string; gameIds: readonl
   if (snapshot.scope !== scope || !snapshot.gameIds.length) return false;
   const available = new Set(visible.map(game => game.id));
   return snapshot.gameIds.every(id => available.has(id));
+}
+
+/**
+ * 「加入待玩队列」这一条。
+ *
+ * 抽成纯函数是为了让「已在队列中就不给再点」这条判定能被 `node --test` 直接
+ * 覆盖：菜单只在打开时算一次动作表，用户很难在界面上复现「一部在队列、一部不在」
+ * 的多选组合。
+ *
+ * 多选时只要有还能加的就不禁用——后端 `backlog_add` 对已在队列里的 id 是幂等的，
+ * 为了部分已在队列而整条禁掉，用户得先手动剔掉那几部才能继续。
+ */
+export function backlogAddAction(games: readonly { id: number }[], state: GameContextState): GameContextAction {
+  const queued = state.queuedIds ?? NO_QUEUED_IDS;
+  const allQueued = games.length > 0 && games.every(game => queued.has(game.id));
+  return {
+    id: 'backlog:add',
+    label: games.length === 1 ? '加入待玩队列' : `把选中的 ${games.length} 部加入待玩`,
+    group: 'queue',
+    disabled: state.busy || allQueued,
+    hint: allQueued ? '已在待玩队列中' : undefined,
+  };
 }
 
 export function gameContextActions(games: readonly Game[], state: GameContextState): GameContextAction[] {
@@ -49,7 +81,7 @@ export function gameContextActions(games: readonly Game[], state: GameContextSta
     { id: 'favorite:on', label: '收藏选中的游戏', group: 'favorite', disabled: busy },
     { id: 'favorite:off', label: '取消选中游戏的收藏', group: 'favorite', disabled: busy },
   ];
-  if (!single) return [...favorites, ...statuses];
+  if (!single) return [backlogAddAction(games, state), ...favorites, ...statuses];
   const starting = state.process === 'starting';
   const running = state.process === 'running' || state.process === 'stopping';
   const launchHint = !state.loaded ? '正在读取安装状态' : state.archived ? '请在路径与启动中恢复为已安装'
@@ -61,6 +93,7 @@ export function gameContextActions(games: readonly Game[], state: GameContextSta
       disabled: busy || Boolean(launchHint), hint: launchHint, destination: 'launch' },
     { id: 'detail', label: '查看游戏详情', group: 'game', disabled: busy },
     { id: 'files', label: '路径与启动设置…', group: 'game', disabled: busy },
+    backlogAddAction(games, state),
     ...favorites, ...statuses,
     { id: 'metadata', label: '联网获取资料…', group: 'tools', disabled: busy },
     { id: 'backup', label: hasSave ? '立即备份存档' : '设置存档与备份…', group: 'tools',

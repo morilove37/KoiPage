@@ -15,19 +15,29 @@ import { AnnouncementCommunity } from './AnnouncementCommunity';
 const releases = import.meta.glob<string>("/docs/releases/v*.md", { query: "?raw", import: "default" });
 const releaseImages = import.meta.glob<string>("/docs/releases/media/*.webp", { eager: true, query: "?url", import: "default" });
 const releaseFile = `/docs/releases/v${BRAND.version}.md`;
+const releaseImagePattern = /^!\[([^\]\r\n]+)\]\(\.\/(media\/[a-z0-9.-]+\.webp)\)$/i;
 const plainText = (value: string) => value.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1");
 
-function ReleaseComic({ title, src }: { title: string; src: string }) {
+interface ReleaseComicPage {
+  title: string;
+  src: string;
+}
+
+function ReleaseComic({ cover, pages }: { cover: ReleaseComicPage; pages: ReleaseComicPage[] }) {
   return <details className="group overflow-hidden rounded-lg border border-border">
     <summary className="block cursor-pointer list-none bg-muted/25 hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
       <span className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 px-3 py-2.5">
-        <span className="font-medium">{title}</span>
+        <span className="font-medium">{cover.title}</span>
         <span className="text-xs text-muted-foreground group-open:hidden">展开漫画</span>
         <span className="hidden text-xs text-muted-foreground group-open:inline">收起漫画</span>
       </span>
-      <img src={src} alt="" decoding="async" className="block aspect-[3/1] w-full object-cover object-top group-open:hidden" />
+      <img src={cover.src} alt="" decoding="async" className="block aspect-[3/1] w-full object-cover object-top group-open:hidden" />
     </summary>
-    <img src={src} alt={title} decoding="async" className="mx-auto block h-auto w-full max-w-xl" />
+    <div className="space-y-2">
+      {[cover, ...pages].map(page => (
+        <img key={page.src} src={page.src} alt={page.title} width={1024} height={1536} loading="lazy" decoding="async" className="mx-auto block h-auto w-full max-w-xl" />
+      ))}
+    </div>
   </details>;
 }
 
@@ -49,10 +59,13 @@ function VersionContent() {
     {blocks.map((block, index) => {
       if (index === 0 && /^#{1,2}\s/.test(block)) return null;
       if (block.startsWith(`QQ 群：${BRAND.communityGroup}`)) return null;
-      const image = /^!\[([^\]\r\n]+)\]\(\.\/(media\/[a-z0-9.-]+\.webp)\)$/i.exec(block);
-      if (image) {
-        const src = releaseImages[`/docs/releases/${image[2]}`];
-        return src ? <ReleaseComic key={index} title={image[1]} src={src} /> : null;
+      const images = block.split(/\r?\n/).map(line => releaseImagePattern.exec(line));
+      if (images.every(image => image !== null)) {
+        const [cover, ...pages] = images.flatMap(([, title, path]) => {
+          const src = releaseImages[`/docs/releases/${path}`];
+          return src ? [{ title, src }] : [];
+        });
+        return cover ? <ReleaseComic key={index} cover={cover} pages={pages} /> : null;
       }
       if (/^#{1,6}\s/.test(block)) return <h3 key={index} className="font-semibold">{plainText(block.replace(/^#{1,6}\s+/, ""))}</h3>;
       if (/^- /.test(block)) return <ul key={index} className="list-disc space-y-1.5 pl-5 text-muted-foreground">{block.split(/\r?\n/).map((line, item) => <li key={item}>{plainText(line.replace(/^- /, ""))}</li>)}</ul>;

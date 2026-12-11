@@ -134,6 +134,44 @@ pub(super) fn delete(endpoint: &str) -> CmdResult<()> {
     delete_target(&target(endpoint))
 }
 
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::Foundation::ERROR_NO_SUCH_LOGON_SESSION;
+
+    #[test]
+    fn credentials_roundtrip_isolated_endpoints_without_database_storage() {
+        let endpoint = format!(
+            "https://koipage-ai-test.invalid/{}-{}",
+            std::process::id(),
+            time::OffsetDateTime::now_utc().unix_timestamp_nanos()
+        );
+        let other = format!("{endpoint}/other");
+        const TEST_KEY: &str = "FAKE-TEST-API-KEY";
+
+        struct Cleanup<'a>(&'a str);
+        impl Drop for Cleanup<'_> {
+            fn drop(&mut self) {
+                let _ = delete(self.0);
+            }
+        }
+        let _cleanup = Cleanup(&endpoint);
+
+        match save(&endpoint, TEST_KEY) {
+            Err(error) if error.0 == os_error("WRITE", ERROR_NO_SUCH_LOGON_SESSION).0 => {
+                // Restricted or network logons can lack a credential set for persistent writes.
+                eprintln!("Credential roundtrip skipped: Windows logon has no credential set (1312)");
+                return;
+            }
+            result => result.unwrap(),
+        }
+        assert_eq!(load(&endpoint).unwrap().as_deref(), Some(TEST_KEY));
+        assert!(load(&other).unwrap().is_none());
+        delete(&endpoint).unwrap();
+        assert!(load(&endpoint).unwrap().is_none());
+    }
+}
+
 #[cfg(not(windows))]
 fn unsupported<T>() -> CmdResult<T> {
     Err(CmdError(
