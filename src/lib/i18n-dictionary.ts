@@ -206,6 +206,13 @@ export const DICTIONARY: Record<string, DictionaryEntry> = {
     en: "No tags yet. Group games by things like translation status, genre or age rating.",
   },
   "tags.search": { "zh-CN": "搜索标签", en: "Search tags" },
+  "tags.sort": { "zh-CN": "标签排序", en: "Sort tags" },
+  "tags.mostUsed": { "zh-CN": "常用标签", en: "Top tags" },
+  "tags.sortDefault": { "zh-CN": "默认排序", en: "Default order" },
+  "tags.sortMost": { "zh-CN": "使用最多", en: "Most used" },
+  "tags.sortLeast": { "zh-CN": "使用最少", en: "Least used" },
+  "tags.sortName": { "zh-CN": "按名称", en: "By name" },
+  "tags.collapseAll": { "zh-CN": "全部收起", en: "Collapse all" },
   "tags.searchPlaceholder": {
     "zh-CN": "搜索标签名称，多个关键词用空格分隔",
     en: "Search tag names; separate several keywords with spaces",

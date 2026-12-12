@@ -1,116 +1,95 @@
-/**
- * 详情页左栏：封面 + 游玩统计 + 元信息。
- *
- * 从 `GameDetailPage.tsx` 原样搬出，行为不变。`onDimensions` 必须原样上抛：
- * 页面靠它算封面宽高比来决定左栏布局是横版还是竖版，塞在子组件里就没法
- * 参与 `data-detail-layout` 的计算。
- *
- * 窄栏（内容区 < 620px）先给一行紧凑概览：小封面 + 时长 + 评分 + 「展开」。
- * 封面和完整统计折在这行后面，当前标签的内容因此能更早出现在视野里；
- * 宽栏则直接铺开，不需要用户多点一次。
- */
-
-import { useId, useState } from 'react';
-import type { ReactNode } from 'react';
-import { Card, CardContent } from '@/components/ui/card';
+import type { CSSProperties, ReactNode } from 'react';
 import { CoverImage } from '@/components/ui/cover-image';
+import { GeometryIcon } from '@/components/ui/geometry-icon';
 import { CoverControls } from '@/features/covers/CoverControls';
 import { formatRating } from '@/lib/rating';
-import { formatPlayTime } from '@/types/game';
-import type { GameDetail } from '@/types/game';
+import { formatPlayTime, type GameDetail } from '@/types/game';
 import { formatDateTime } from './form-state';
 
-export interface DetailSummaryProps {
-  game: GameDetail;
-  /** 裁切编辑器浮层，由页面通过 `useCoverCropEditor` 提供。 */
+export interface DetailCoverProps {
   cropOverlay: ReactNode;
-  /** 裁切相关按钮组，同上。 */
   cropControls: ReactNode;
+  landscape: boolean;
+  ratio: number;
   onDimensions: (size: { width: number; height: number } | null) => void;
 }
 
-export function DetailSummary({ game, cropOverlay, cropControls, onDimensions }: DetailSummaryProps) {
-  const [expanded, setExpanded] = useState(false);
-  const contentId = useId();
+interface DetailSummaryProps extends DetailCoverProps {
+  game: GameDetail;
+  reading: boolean;
+  onHistory: () => void;
+  children: ReactNode;
+}
 
+// Decorative scenery is independent of the cover and its visibility preferences.
+function Horizon() {
+  return <svg aria-hidden="true" className="detail-horizon" viewBox="0 0 520 320" preserveAspectRatio="xMaxYMax slice">
+    <circle cx="403" cy="116" r="72" fill="currentColor" opacity=".09"/>
+    <circle cx="403" cy="116" r="59" fill="currentColor" opacity=".12"/>
+    <circle cx="403" cy="116" r="44" fill="currentColor" opacity=".32"/>
+    <g stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" fill="none" opacity=".55">
+      <path d="M281 83q7-1 12 5 3-9 13-11M316 62q5 0 8 4 2-6 9-8M264 109q5 0 8 3 2-5 8-6"/>
+    </g>
+    <g fill="currentColor">
+      <path opacity=".12" d="M0 228 126 175 181 187 264 144 329 174 387 137 439 162 519 105 520 320H0Z"/>
+      <path opacity=".23" d="M0 283 122 215 159 227 283 168 353 202 409 177 452 184 520 147V320H0Z"/>
+      <path opacity=".28" d="M0 280Q99 183 214 227T424 203L520 189V320H0Z"/>
+      <path opacity=".42" d="M0 300Q75 319 263 251T520 237V320H0Z"/>
+      <path opacity=".58" d="M160 320Q243 258 326 270T520 235V320Z"/>
+    </g>
+    <g fill="currentColor" opacity=".72">
+      {[300, 325, 352, 376, 392, 422, 439, 469, 490, 510].map((x, i) =>
+        <path key={x} transform={`translate(${x} ${300 - (x - 300) * .18}) scale(${.5 + (i % 3) * .22})`} d="M0-65 -10-39H-5L-16-19H-8L-21 1H-2V13H2V1H21L8-19H16L5-39H10Z"/>)}
+      <path d="M200 320Q310 276 389 279T520 238V320Z"/>
+    </g>
+  </svg>;
+}
+
+export function DetailSummary({ game, reading, landscape, ratio, cropOverlay, cropControls, onDimensions, onHistory, children }: DetailSummaryProps) {
   return (
-    <Card className="detail-summary h-fit min-w-0 rounded-xl" data-expanded={expanded}>
-      {/* 窄栏专用的一行概览：不占高度，点开才铺封面和完整统计。 */}
-      <div className="detail-summary-compact items-center gap-3 p-3">
-        <div className="h-14 w-10 shrink-0 overflow-hidden rounded bg-muted">
-          <CoverImage
-            gameId={game.id}
-            thumbnail
-            path={game.coverPath}
-            alt=""
-            className="h-full w-full object-cover"
-            fallbackText=""
-          />
+    <section className="detail-hero bg-card" data-detail-toolbar data-reading={reading} data-detail-layout={landscape ? 'landscape' : 'portrait'}
+      style={{ '--detail-cover-ratio': ratio } as CSSProperties}>
+      <Horizon />
+      <div className="detail-summary">
+        <div data-detail-cover className="detail-cover-frame">
+          <CoverImage gameId={game.id} loading="eager" path={game.coverPath} alt={game.title}
+            fallbackClassName="detail-cover-empty" fallbackText={Array.from(game.title).slice(0, 20).join('')}
+            className="h-full w-full object-contain" onDimensions={onDimensions} />
+          {cropOverlay}
         </div>
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-xs text-muted-foreground" title={game.developer ?? undefined}>
-            {game.developer || '未填写开发商'}
-          </p>
-          <p className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs">
-            <span className="tabular-nums">{formatPlayTime(game.playTimeSeconds)}</span>
-            <span className={game.rating === null ? 'text-muted-foreground' : 'font-semibold text-primary'}>
-              {game.rating === null ? '未评分' : formatRating(game.rating)}
-            </span>
-          </p>
-        </div>
-        <button
-          type="button"
-          aria-expanded={expanded}
-          aria-controls={contentId}
-          onClick={() => setExpanded((current) => !current)}
-          className="min-h-8 shrink-0 rounded-lg border border-border px-2 py-1 text-xs text-muted-foreground hover:border-primary/40 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          {expanded ? '收起' : '封面与统计'}
-        </button>
       </div>
-
-      <CardContent id={contentId} className="detail-summary-content p-3 sm:p-4">
-        <div className="min-w-0">
-          <div data-detail-cover className="detail-cover-frame relative w-full overflow-hidden rounded-lg bg-muted">
-            <CoverImage
-              gameId={game.id}
-              loading="eager"
-              path={game.coverPath}
-              alt={game.title}
-              className="h-full w-full object-contain"
-              onDimensions={onDimensions}
-            />
-            {cropOverlay}
-          </div>
+      <div className="detail-heading">
+        <p className="detail-byline">
+          {game.developer && <span title={game.developer} className="truncate">{game.developer}</span>}
+          {game.releaseDate && <span><GeometryIcon name="calendar" className="size-3.5"/>{game.releaseDate}</span>}
+        </p>
+        <h1 title={game.title}>{game.title}</h1>
+        {game.originalTitle && game.originalTitle !== game.title &&
+          <p className="truncate text-sm text-muted-foreground" title={game.originalTitle}>{game.originalTitle}</p>}
+      </div>
+      <dl data-detail-records className="detail-stats">
+        <div>
+          <dt><GeometryIcon name="clock"/>游玩时长</dt>
+          <dd>{formatPlayTime(game.playTimeSeconds)}</dd>
+        </div>
+        <div>
+          <dt><GeometryIcon name="heart"/>评分</dt>
+          <dd>{game.rating === null ? '未评分' : formatRating(game.rating)}</dd>
+        </div>
+        <div>
+          <dt><GeometryIcon name="history"/>最近游玩</dt>
+          <dd><button type="button" onClick={onHistory} title="查看游玩历史">
+            {formatDateTime(game.lastPlayedAt)} <GeometryIcon name="arrow-left" className="rotate-180"/>
+          </button></dd>
+        </div>
+      </dl>
+      <div className="detail-actions">
+        {children}
+        <details className="detail-cover-menu">
+          <summary><GeometryIcon name="settings" className="size-4"/>封面设置</summary>
           <CoverControls gameId={game.id} sourcePath={game.coverPath} title={game.title} cropControls={cropControls} />
-        </div>
-        <div className="min-w-0 space-y-3">
-          <dl data-detail-records className="detail-stats grid gap-2">
-            <div>
-              <dt>游玩时长</dt>
-              <dd>{formatPlayTime(game.playTimeSeconds)}</dd>
-            </div>
-            <div>
-              <dt>评分</dt>
-              <dd className={game.rating === null ? undefined : 'text-primary'}>{game.rating === null ? '未评分' : formatRating(game.rating)}</dd>
-            </div>
-            <div>
-              <dt>最近游玩</dt>
-              <dd>{formatDateTime(game.lastPlayedAt)}</dd>
-            </div>
-          </dl>
-          <dl data-detail-metadata className="detail-metadata grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-2 border-t border-border pt-3 text-xs">
-            <dt>开发商</dt>
-            <dd>{game.developer || '未填写'}</dd>
-            <dt>发售日</dt>
-            <dd>{game.releaseDate || '未填写'}</dd>
-            <dt>创建于</dt>
-            <dd>{formatDateTime(game.createdAt)}</dd>
-            <dt>更新于</dt>
-            <dd>{formatDateTime(game.updatedAt)}</dd>
-          </dl>
-        </div>
-      </CardContent>
-    </Card>
+        </details>
+      </div>
+    </section>
   );
 }

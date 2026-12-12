@@ -619,7 +619,7 @@ pub(crate) async fn storage_root(app: &AppHandle) -> CmdResult<PathBuf> {
         let allowed = super::resource_storage::root(app)?.join("restored-assets");
         return verified_storage_root(&root, &allowed);
     }
-    Ok(app.path().app_local_data_dir()?.join("save-backups"))
+    Ok(super::data_storage::default_local_data_dir(app)?.join("save-backups"))
 }
 
 pub(crate) fn verified_storage_root(root: &Path, allowed: &Path) -> CmdResult<PathBuf> {
@@ -703,9 +703,12 @@ async fn game_paths(app: &AppHandle, game_id: i64, missing: bool) -> CmdResult<(
     }
     for root in [
         app.path().app_data_dir()?,
+        super::data_storage::default_data_dir(app)?,
         super::resource_storage::root(app)?,
         app.path().app_local_data_dir()?,
+        super::data_storage::default_local_data_dir(app)?,
         app.path().app_config_dir()?,
+        super::data_storage::default_config_dir(app)?,
         super::data_storage::database_directory(app)?,
     ] {
         let root = future_path(&root)?;

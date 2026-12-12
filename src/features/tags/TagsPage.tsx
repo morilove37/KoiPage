@@ -6,15 +6,14 @@
  * 语言是两套机制），以及后端抛出的错误消息（`cause.message` 原样透出）。
  */
 import { useToast } from '@/components/Toast';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, memo, useMemo, useRef, useState, type ReactNode } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 
-import { Badge } from "@/components/ui/badge";
+import { GeometryIcon } from "@/components/ui/geometry-icon";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/dialog";
 import { EmptyState } from "@/components/ui/card";
-import { Field, Input } from "@/components/ui/input";
+import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { useTranslate } from "@/lib/i18n";
 import { useLocalizedTags } from "@/lib/localization";
@@ -68,40 +67,168 @@ function summariseNames(
   return names.length > limit && more ? `${shown}${more(names.length)}` : shown;
 }
 
-function TagGamesDisclosure({ id, expanded, children }: { id: string; expanded: boolean; children: () => ReactNode }) {
-  const panelRef = useRef<HTMLDivElement>(null);
-  const [keepContent, setKeepContent] = useState(expanded);
+type ResultProps = {
+  games: Game[];
+  grid: boolean;
+  gameTags: (id: number) => Tag[];
+  toggleFavorite: (game: Game) => void;
+  highlightTagIds?: readonly number[];
+};
 
-  useLayoutEffect(() => {
-    const panel = panelRef.current!;
-    panel.inert = !expanded;
+const RESULT_BATCH = 18;
 
-    if (expanded) {
-      setKeepContent(true);
-      return;
-    }
-    if (!keepContent) return;
+function TagResults({ games, grid, gameTags, toggleFavorite, highlightTagIds }: ResultProps) {
+  const [limit, setLimit] = useState(RESULT_BATCH);
+  const t = useTranslate();
+  const Item = grid ? GameCard : GameRow;
+  return <>
+    <div data-tag-game-grid={grid ? "" : undefined} className={grid
+      ? "grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-4"
+      : "overflow-hidden rounded-lg border border-border bg-card"}>
+      {games.slice(0, limit).map(game => (
+        <Item key={game.id} game={game} tags={gameTags(game.id)}
+          highlightTagIds={highlightTagIds} onToggleFavorite={toggleFavorite} />
+      ))}
+    </div>
+    {games.length > limit && <Button variant="outline" className="self-center" onClick={() => setLimit(value => value + RESULT_BATCH)}>
+      {t("player.showMore")} · {limit} / {games.length}
+    </Button>}
+  </>;
+}
 
-    // Closed panels keep their game cards only while a closing transition draws them.
-    const transitions = panel.getAnimations();
-    if (transitions.length === 0) {
-      setKeepContent(false);
-      return;
-    }
+type TagEntryProps = Omit<ResultProps, "games"> & {
+  tag: Tag;
+  label: string;
+  hue: number;
+  used: number;
+  maxUsage: number;
+  expanded: boolean;
+  selecting: boolean;
+  selected: boolean;
+  deleting: boolean;
+  located: boolean;
+  editor: ReactNode;
+  toggleExpanded: (id: number) => void;
+  toggleSelected: (id: number) => void;
+  startEdit: (tag: Tag) => void;
+  setAliasTag: (tag: Tag) => void;
+  requestDelete: (tag: Tag) => void;
+  games?: Game[];
+};
 
-    let active = true;
-    void Promise.allSettled(transitions.map(transition => transition.finished)).then(() => {
-      if (active) setKeepContent(false);
-    });
-    return () => { active = false; };
-  }, [expanded, keepContent]);
-
+const TagEntry = memo(function TagEntry({
+  tag, label, hue, used, maxUsage, expanded, selecting, selected, deleting, located, editor,
+  toggleExpanded, toggleSelected, startEdit, setAliasTag, requestDelete, games, grid, gameTags, toggleFavorite,
+}: TagEntryProps) {
+  const t = useTranslate();
+  const editing = Boolean(editor);
+  const panelId = `tag-games-${tag.id}`;
   return (
-    <div id={id} ref={panelRef} className="tag-games-disclosure" hidden={!expanded} aria-hidden={!expanded}>
-      {expanded || keepContent ? children() : null}
+    <div className="border-b border-border last:border-b-0">
+      {/*
+        The whole row is the toggle. It is a real focusable element with
+        `aria-expanded`/`aria-controls`, while its inner buttons stop the
+        click from bubbling so 编辑/删除 never also flips the panel. The
+        keyboard check ignores events from those buttons and from the
+        rename input.
+      */}
+      <div
+        id={`tag-${tag.id}`}
+        data-hue={hue}
+        role={editing ? undefined : "button"}
+        tabIndex={editing ? undefined : 0}
+        aria-current={located ? "location" : undefined}
+        aria-expanded={editing || selecting ? undefined : expanded}
+        aria-pressed={selecting ? selected : undefined}
+        aria-controls={expanded ? panelId : undefined}
+        title={
+          editing
+            ? undefined
+            : selecting ? t("tags.selectTag", { name: label }) : t(expanded ? "tags.collapseTag" : "tags.expandTag", { name: label })
+        }
+        onClick={() => {
+          if (!editing && !deleting) { if (selecting) toggleSelected(tag.id); else toggleExpanded(tag.id); }
+        }}
+        onKeyDown={(event) => {
+          if (editing || event.target !== event.currentTarget) return;
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            if (!deleting) { if (selecting) toggleSelected(tag.id); else toggleExpanded(tag.id); }
+          }
+        }}
+        className={cn(
+          "tag-entry scroll-mt-4 transition-colors",
+          editing
+            ? ""
+            : "cursor-pointer hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+          expanded ? "bg-accent/30" : "",
+          selecting && selected ? "bg-primary/10 ring-1 ring-inset ring-primary/50" : "",
+          located ? "bg-primary/10 ring-2 ring-inset ring-primary" : "",
+        )}
+      >
+        {selecting && <input type="checkbox" className="size-4 shrink-0 accent-primary" checked={selected} disabled={deleting}
+          aria-label={t("tags.selectTagAria", { name: label })} onClick={event => event.stopPropagation()} onChange={() => toggleSelected(tag.id)} />}
+        {editor ?? (
+          <>
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              {!selecting && <span className="tag-games-indicator" aria-hidden="true"><GeometryIcon name="arrow-left" className="size-4 rotate-180" /></span>}
+              <span className="tag-name" title={tag.name}>{label}</span>
+              {located ? <span className="shrink-0 text-xs text-primary">{t("tags.located")}</span> : null}
+            </div>
+            <span className="tags-usage">
+              <span className="tag-meter" aria-hidden="true"><span style={{ width: `${used / maxUsage * 100}%` }} /></span>
+              <span>{used > 0 ? t("tags.usedCount", { count: used }) : t("tags.unused")}</span>
+            </span>
+            <div className="tags-actions">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={selecting || deleting}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  startEdit(tag);
+                }}
+              >
+                {t("common.edit")}
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                title={t("tags.aliasHint")}
+                disabled={selecting || deleting}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setAliasTag(tag);
+                }}
+              >
+                {t("tags.alias")}
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="text-destructive hover:bg-destructive/10"
+                disabled={selecting || deleting}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  requestDelete(tag);
+                }}
+              >
+                {t("common.delete")}
+              </Button>
+            </div>
+          </>
+        )}
+      </div>
+
+      {expanded && <div id={panelId} className="tag-games-disclosure flex flex-col gap-2 border-t border-border/60 bg-accent/20 px-3 py-3">
+        <p className="text-xs text-muted-foreground">
+          {games?.length ? t("tags.taggedGames", { count: games.length }) : t("tags.noGames")}
+        </p>
+        {games?.length ? <TagResults games={games} grid={grid} gameTags={gameTags} toggleFavorite={toggleFavorite} /> : null}
+      </div>}
     </div>
   );
-}
+});
 
 export default function TagsPage() {
   const location = useLocation();
@@ -117,12 +244,8 @@ export default function TagsPage() {
   const loading = useLibraryDataStore(state => state.loading);
   const loadError = useLibraryDataStore(state => state.error);
   const [actionError, setError] = useState<string | null>(null);
-  const [cleanupDone, setCleanupDone] = useState(false);
-  const tags = useMemo(() => {
-    if (cleanupDone) return allTags;
-    const used = new Set(links.map(([, tagId]) => tagId));
-    return allTags.filter(tag => used.has(tag.id));
-  }, [allTags, cleanupDone, links]);
+  // Keep the catalogue visible while unused links are verified against the database.
+  const tags = allTags;
   const error = actionError ?? loadError;
   const toast = useToast();
   // 标签名翻译（离线词典）和界面文案翻译是两套机制，前者叫 tagLabel，
@@ -141,6 +264,10 @@ export default function TagsPage() {
    * both the displayed and the stored name, so it works the same with
    * translation on or off; the rules live in ./tag-search.
    */
+  const searchRef = useRef<HTMLInputElement>(null);
+  const createButton = useRef<HTMLButtonElement>(null);
+  const [showCreate, setShowCreate] = useState(false);
+  const [sort, setSort] = useState("default");
   const [search, setSearch] = useState("");
   /**
    * Several keywords combine as a union by default: tag names are short, so an
@@ -167,11 +294,11 @@ export default function TagsPage() {
   const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const selectedTags = tags.filter(tag => selectedIds.has(tag.id));
-  const toggleSelected = (id: number) => setSelectedIds(current => {
+  const toggleSelected = useCallback((id: number) => setSelectedIds(current => {
     const next = new Set(current);
     if (next.has(id)) next.delete(id); else next.add(id);
     return next;
-  });
+  }), []);
 
   /**
    * Multi-select only covers rows on screen: narrowing the search drops the
@@ -256,7 +383,7 @@ export default function TagsPage() {
     const cached = useLibraryDataStore.getState();
     const used = new Set(cached.links.map(([, tagId]) => tagId));
     const candidates = cached.tags.filter(tag => !used.has(tag.id));
-    if (!candidates.length) { setCleanupDone(true); return; }
+    if (!candidates.length) return;
     void (async () => {
       try {
         // Confirm the cached candidates are still unused before deleting them.
@@ -287,8 +414,6 @@ export default function TagsPage() {
         }
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : String(cause));
-      } finally {
-        setCleanupDone(true);
       }
     })();
     // `t` 变化只会在切换语言时发生，而 `bootstrapped` 保证清理不会因此重跑；
@@ -303,6 +428,35 @@ export default function TagsPage() {
     }
     return counts;
   }, [links]);
+
+  const sortedTags = useMemo(() => {
+    if (sort === "default") return visibleTags;
+    const names = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+    return [...visibleTags].sort((a, b) => {
+      const difference = (usageCount.get(a.id) ?? 0) - (usageCount.get(b.id) ?? 0);
+      if (sort !== "name" && difference) return sort === "most" ? -difference : difference;
+      return names.compare(tagLabel(a.name), tagLabel(b.name)) || a.id - b.id;
+    });
+  }, [visibleTags, sort, usageCount, tagLabel]);
+  const maxUsage = useMemo(() => tags.reduce((max, tag) => Math.max(max, usageCount.get(tag.id) ?? 0), 1), [tags, usageCount]);
+  const popular = useMemo(() => tags.filter(tag => usageCount.has(tag.id))
+    .sort((a, b) => (usageCount.get(b.id) ?? 0) - (usageCount.get(a.id) ?? 0))
+    .slice(0, 4), [tags, usageCount]);
+
+  function revealTag(id: number) {
+    setExpandedTagIds(current => new Set([...current, id]));
+    requestAnimationFrame(() => {
+      const row = document.getElementById(`tag-${id}`);
+      const header = headerRef.current;
+      const main = header?.closest("main");
+      if (!main || !header || !row) return;
+      row.focus({ preventScroll: true });
+      main.scrollBy({
+        top: row.getBoundingClientRect().top - header.getBoundingClientRect().bottom - 12,
+        behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+      });
+    });
+  }
 
   /** tagId -> the games carrying it, alphabetical, for the expanded panel. */
   const gamesByTag = useMemo(() => {
@@ -413,6 +567,7 @@ export default function TagsPage() {
   }, []);
 
   const create = async () => {
+    if (creating) return;
     const name = newName.trim();
     if (name === "") {
       setError(t("tags.nameRequired"));
@@ -437,15 +592,14 @@ export default function TagsPage() {
     }
   };
 
-  const startEdit = (tag: Tag) => {
+  const startEdit = useCallback((tag: Tag) => {
     setEditingId(tag.id);
     setEditName(tag.name);
     setError(null);
-    void 0;
-  };
+  }, []);
 
   const saveEdit = async () => {
-    if (editingId === null) return;
+    if (editingId === null || savingEdit) return;
     const name = editName.trim();
     if (name === "") {
       setError(t("tags.nameRequired"));
@@ -497,7 +651,7 @@ export default function TagsPage() {
     }
   };
 
-  const toggleFavorite = async (game: Game) => {
+  const toggleFavorite = useCallback(async (game: Game) => {
     const next = isFavorite(game) ? 0 : 1;
     // Optimistic, exactly like the library: the star must react instantly.
     setLibraryGames((current) =>
@@ -513,13 +667,19 @@ export default function TagsPage() {
       );
       setError(cause instanceof Error ? cause.message : String(cause));
     }
-  };
+  }, []);
+  const requestDelete = useCallback((tag: Tag) => {
+    setDeleteError(null);
+    setPendingDelete([tag]);
+  }, []);
 
   return (
-    <div className="flex flex-col gap-4 p-5">
+    <div className="tags-page flex flex-col gap-4 p-5">
       <header ref={headerRef} className="page-header -mx-5 -mt-5 -mb-2 space-y-4 px-5 pt-5 pb-2">
-        <div>
-          <h1 className="text-lg font-semibold tracking-tight">{t("page.tags.title")}</h1>
+        <div className="tags-heading">
+          <span className="tags-symbol"><GeometryIcon name="tags" className="size-6" /></span>
+          <div className="min-w-0 flex-1">
+          <h1 className="text-xl font-semibold tracking-tight">{t("page.tags.title")}</h1>
           <p role="status" className="text-xs text-muted-foreground">
             {loading
               ? t("common.loading")
@@ -531,12 +691,18 @@ export default function TagsPage() {
                   ? t("tags.summaryFiltered", { total: tags.length, matched: visibleTags.length })
                   : t("tags.summary", { count: tags.length })}
           </p>
+          </div>
+          {!gameMode && !selecting && <Button ref={createButton} aria-expanded={showCreate} aria-controls="tag-create"
+            onClick={() => setShowCreate(!showCreate)}>
+            <span aria-hidden="true">{showCreate ? "−" : "＋"}</span>{t("tags.create")}
+          </Button>}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card p-3" data-tag-selection>
+        <div className="tags-tools flex flex-wrap items-center gap-2 border border-border bg-card p-3" data-tag-selection>
           {/* Search -------------------------------------------------------- */}
-          <div role="search" className="flex min-w-56 flex-1 items-center gap-2">
-            <Input
+          <div role="search" className="relative flex min-w-0 flex-1 items-center gap-2">
+            <GeometryIcon name="search" className="pointer-events-none absolute left-3 text-muted-foreground" />
+            <Input ref={searchRef}
               type="search"
               aria-label={t("tags.search")}
               placeholder={t("tags.searchPlaceholder")}
@@ -544,15 +710,15 @@ export default function TagsPage() {
               value={search}
               onChange={(event) => setSearch(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === "Escape" && search !== "") {
+                if (!event.nativeEvent.isComposing && event.key === "Escape" && search !== "") {
                   event.preventDefault();
                   setSearch("");
                 }
               }}
-              className="h-8"
+              className="h-9 min-w-0 rounded-xl pl-9"
             />
             {search !== "" ? (
-              <Button size="sm" variant="ghost" onClick={() => setSearch("")}>{t("common.clear")}</Button>
+              <Button size="sm" variant="ghost" onClick={() => { setSearch(""); searchRef.current?.focus(); }}>{t("common.clear")}</Button>
             ) : null}
             {keywords.length >= 2 ? (
               <Button
@@ -577,6 +743,13 @@ export default function TagsPage() {
 
           {!gameMode ? (
             <>
+              <select className="tags-sort" aria-label={t("tags.sort")} value={sort} onChange={event => setSort(event.target.value)}>
+                <option value="default">{t("tags.sortDefault")}</option>
+                <option value="most">{t("tags.sortMost")}</option>
+                <option value="least">{t("tags.sortLeast")}</option>
+                <option value="name">{t("tags.sortName")}</option>
+              </select>
+              {!selecting && expandedTagIds.size > 0 && <Button size="sm" variant="ghost" onClick={() => setExpandedTagIds(new Set())}>{t("tags.collapseAll")}</Button>}
               <Button size="sm" variant="outline" disabled={loading || deleting || !tags.length || creating || savingEdit} aria-pressed={selecting} onClick={() => {
                 setSelecting(!selecting); setSelectedIds(new Set()); setEditingId(null);
               }}>{selecting ? t("tags.cancelSelect") : t("tags.multiSelect")}</Button>
@@ -603,28 +776,38 @@ export default function TagsPage() {
       ) : null}
 
       {/* Create ---------------------------------------------------------- */}
-      {!gameMode ? (
-        <Card>
-          <CardContent className="flex flex-col gap-3 p-4">
-            <p className="text-sm font-medium">{t("tags.create")}</p>
-            <div className="flex flex-wrap items-end gap-3">
-              <Field label={t("tags.name")} className="min-w-48 flex-1">
-                <Input
-                  value={newName}
-                  onChange={(event) => setNewName(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") void create();
-                  }}
-                  placeholder={t("tags.namePlaceholder")}
-                />
-              </Field>
-              <Button loading={creating} onClick={() => void create()}>
-                {t("tags.createAction")}
-              </Button>
-            </div>
-          </CardContent>
-        </Card>
-      ) : null}
+      {!gameMode && !selecting && showCreate && (
+        <div className="tags-create" id="tag-create">
+          <Input autoFocus aria-label={t("tags.name")} value={newName} disabled={creating}
+            onChange={event => setNewName(event.target.value)}
+            onKeyDown={event => {
+              if (event.nativeEvent.isComposing) return;
+              if (event.key === "Enter") void create();
+              if (event.key === "Escape") { setShowCreate(false); createButton.current?.focus(); }
+            }}
+            placeholder={t("tags.namePlaceholder")}
+          />
+          <Button loading={creating} disabled={!newName.trim()} onClick={() => void create()}>{t("tags.createAction")}</Button>
+          <Button variant="ghost" onClick={() => { setShowCreate(false); createButton.current?.focus(); }}>{t("common.cancel")}</Button>
+        </div>
+      )}
+
+      {!loading && !searching && !selecting && popular.length > 0 && (
+        <section className="tag-favorites" aria-label={t("tags.mostUsed")}>
+          <h2><GeometryIcon name="chart" className="size-4"/>{t("tags.mostUsed")}</h2>
+          <div>
+            {popular.map((tag, index) => (
+              <button type="button" key={tag.id} data-hue={index} disabled={editingId !== null}
+                onClick={() => revealTag(tag.id)} title={t("tags.expandTag", { name: tagLabel(tag.name) })}>
+                <span className="tag-rank" aria-hidden="true">0{index + 1}</span>
+                <strong className="truncate">{tagLabel(tag.name)}</strong>
+                <span>{t("tags.usedCount", { count: usageCount.get(tag.id) ?? 0 })}</span>
+                <GeometryIcon name="tags" />
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* List ------------------------------------------------------------ */}
       {!loading && tags.length === 0 ? (
@@ -666,31 +849,8 @@ export default function TagsPage() {
             <p className="text-xs text-muted-foreground">
               {t("tags.gameModeResults", { count: matchedGames.length })}
             </p>
-            {viewMode === "grid" ? (
-              <div data-tag-game-grid="" className="grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-4">
-                {matchedGames.map((game) => (
-                  <GameCard
-                    key={game.id}
-                    game={game}
-                    tags={gameTags(game.id)}
-                    highlightTagIds={highlightTagIds}
-                    onToggleFavorite={(target) => void toggleFavorite(target)}
-                  />
-                ))}
-              </div>
-            ) : (
-              <div className="overflow-hidden rounded-lg border border-border bg-card">
-                {matchedGames.map((game) => (
-                  <GameRow
-                    key={game.id}
-                    game={game}
-                    tags={gameTags(game.id)}
-                    highlightTagIds={highlightTagIds}
-                    onToggleFavorite={(target) => void toggleFavorite(target)}
-                  />
-                ))}
-              </div>
-            )}
+            <TagResults key={JSON.stringify([keywords, searchMode])} games={matchedGames} grid={viewMode === "grid"}
+              gameTags={gameTags} highlightTagIds={highlightTagIds} toggleFavorite={toggleFavorite} />
           </div>
         )
       ) : !loading && visibleTags.length === 0 ? (
@@ -715,191 +875,56 @@ export default function TagsPage() {
           }
         />
       ) : (
-        <div className="overflow-hidden rounded-lg border border-border bg-card">
-          <div className="hidden items-center gap-3 border-b border-border px-3 py-2 text-xs font-medium text-muted-foreground sm:flex">
+        <div className="tags-table overflow-hidden border border-border bg-card">
+          <div className="tags-columns">
             <span className="flex-1">{t("tags.headerTag")}</span>
-            <span className="w-20 text-right">{t("tags.headerUsage")}</span>
-            <span className="w-40 text-right">{t("tags.headerActions")}</span>
+            <span className="tags-usage">{t("tags.headerUsage")}</span>
+            <span className="tags-actions">{t("tags.headerActions")}</span>
           </div>
 
-          {visibleTags.map((tag) => {
-            const editing = editingId === tag.id;
-            const used = usageCount.get(tag.id) ?? 0;
-            const expanded = expandedTagIds.has(tag.id) && !editing && !selecting;
-            const taggedGames = gamesByTag.get(tag.id) ?? [];
-            const panelId = `tag-games-${tag.id}`;
-
-            return (
-              <div key={tag.id} className="border-b border-border last:border-b-0">
-                {/*
-                  The whole row is the toggle. It is a real focusable element with
-                  `aria-expanded`/`aria-controls`, while its inner buttons stop the
-                  click from bubbling so 编辑/删除 never also flips the panel. The
-                  keyboard check ignores events from those buttons and from the
-                  rename input.
-                */}
-                <div
-                  id={`tag-${tag.id}`}
-                  role={editing ? undefined : "button"}
-                  tabIndex={editing ? undefined : 0}
-                  aria-current={targetTagId === tag.id ? "location" : undefined}
-                  aria-expanded={editing || selecting ? undefined : expanded}
-                  aria-pressed={selecting ? selectedIds.has(tag.id) : undefined}
-                  aria-controls={expanded ? panelId : undefined}
-                  title={
-                    editing
-                      ? undefined
-                      : selecting ? t("tags.selectTag", { name: tagLabel(tag.name) }) : t(expanded ? "tags.collapseTag" : "tags.expandTag", { name: tagLabel(tag.name) })
-                  }
-                  onClick={() => {
-                    if (!editing && !deleting) { if (selecting) toggleSelected(tag.id); else toggleExpanded(tag.id); }
-                  }}
-                  onKeyDown={(event) => {
-                    if (editing || event.target !== event.currentTarget) return;
-                    if (event.key === "Enter" || event.key === " ") {
-                      event.preventDefault();
-                      if (!deleting) { if (selecting) toggleSelected(tag.id); else toggleExpanded(tag.id); }
-                    }
-                  }}
-                  className={cn(
-                    "flex scroll-mt-4 flex-col gap-3 px-3 py-3 transition-colors sm:flex-row sm:items-center",
-                    editing
-                      ? ""
-                      : "cursor-pointer hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                    expanded ? "bg-accent/30" : "",
-                    selecting && selectedIds.has(tag.id) ? "bg-primary/10 ring-1 ring-inset ring-primary/50" : "",
-                    targetTagId === tag.id ? "bg-primary/10 ring-2 ring-inset ring-primary" : "",
-                  )}
-                >
-                  {selecting && <input type="checkbox" className="size-4 shrink-0 accent-primary" checked={selectedIds.has(tag.id)} disabled={deleting}
-                    aria-label={t("tags.selectTagAria", { name: tagLabel(tag.name) })} onClick={event => event.stopPropagation()} onChange={() => toggleSelected(tag.id)} />}
-                  {editing ? (
-                    <>
-                      <div className="flex flex-1 flex-col gap-2">
-                        <Input
-                          value={editName}
-                          onChange={(event) => setEditName(event.target.value)}
-                          onKeyDown={(event) => {
-                            if (event.key === "Enter") void saveEdit();
-                            if (event.key === "Escape") setEditingId(null);
-                          }}
-                          autoFocus
-                        />
-                      </div>
-                      <div className="flex items-center gap-2 sm:w-40 sm:justify-end">
-                        <Button
-                          size="sm"
-                          loading={savingEdit}
-                          onClick={() => void saveEdit()}
-                        >
-                          {t("common.save")}
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => setEditingId(null)}
-                        >
-                          {t("common.cancel")}
-                        </Button>
-                      </div>
-                    </>
-                  ) : (
-                    <>
-                      <div className="flex min-w-0 flex-1 items-center gap-2">
-                        <Badge variant="outline" className="max-w-full">
-                          <span className="truncate">{tagLabel(tag.name)}</span>
-                        </Badge>
-                        {targetTagId === tag.id ? <span className="shrink-0 text-xs text-primary">{t("tags.located")}</span> : null}
-                        <span
-                          aria-hidden="true"
-                          className="tag-games-indicator text-[9px] leading-none text-muted-foreground"
-                        >▼</span>
-                      </div>
-                      <span className="text-xs text-muted-foreground sm:w-20 sm:text-right">
-                        {used > 0 ? t("tags.usedCount", { count: used }) : t("tags.unused")}
-                      </span>
-                      <div className="flex items-center gap-2 sm:w-40 sm:justify-end">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={selecting || deleting}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            startEdit(tag);
-                          }}
-                        >
-                          {t("common.edit")}
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          title={t("tags.aliasHint")}
-                          disabled={selecting || deleting}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            setAliasTag(tag);
-                          }}
-                        >
-                          {t("tags.alias")}
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          className="text-destructive hover:bg-destructive/10"
-                          disabled={selecting || deleting}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            setDeleteError(null); setPendingDelete([tag]);
-                          }}
-                        >
-                          {t("common.delete")}
-                        </Button>
-                      </div>
-                    </>
-                  )}
-                </div>
-
-                <TagGamesDisclosure id={panelId} expanded={expanded}>
-                  {() => <div className="flex flex-col gap-2 border-t border-border/60 bg-accent/20 px-3 py-3">
-                    {taggedGames.length === 0 ? (
-                      <p className="text-xs text-muted-foreground">
-                        {t("tags.noGames")}
-                      </p>
-                    ) : (
-                      <>
-                        <p className="text-xs text-muted-foreground">
-                          {t("tags.taggedGames", { count: taggedGames.length })}
-                        </p>
-                        {viewMode === "grid" ? (
-                          <div data-tag-game-grid="" className="grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-4">
-                            {taggedGames.map((game) => (
-                              <GameCard
-                                key={game.id}
-                                game={game}
-                                tags={gameTags(game.id)}
-                                onToggleFavorite={(target) => void toggleFavorite(target)}
-                              />
-                            ))}
-                          </div>
-                        ) : (
-                          <div className="overflow-hidden rounded-lg border border-border bg-card">
-                            {taggedGames.map((game) => (
-                              <GameRow
-                                key={game.id}
-                                game={game}
-                                tags={gameTags(game.id)}
-                                onToggleFavorite={(target) => void toggleFavorite(target)}
-                              />
-                            ))}
-                          </div>
-                        )}
-                      </>
-                    )}
-                  </div>}
-                </TagGamesDisclosure>
-              </div>
-            );
-          })}
+          {sortedTags.map(tag => (
+            <TagEntry key={tag.id} tag={tag} label={tagLabel(tag.name)}
+              hue={popular.some(item => item.id === tag.id) ? popular.findIndex(item => item.id === tag.id) : tag.id % 6}
+              used={usageCount.get(tag.id) ?? 0} maxUsage={maxUsage} located={targetTagId === tag.id}
+              selecting={selecting} selected={selectedIds.has(tag.id)} deleting={deleting}
+              expanded={expandedTagIds.has(tag.id) && editingId !== tag.id && !selecting}
+              toggleSelected={toggleSelected} toggleExpanded={toggleExpanded} startEdit={startEdit}
+              setAliasTag={setAliasTag} requestDelete={requestDelete}
+              games={gamesByTag.get(tag.id)} grid={viewMode === "grid"} gameTags={gameTags} toggleFavorite={toggleFavorite}
+              editor={editingId === tag.id ? (
+                <>
+                  <div className="flex flex-1 flex-col gap-2">
+                    <Input
+                      value={editName}
+                      onChange={(event) => setEditName(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.nativeEvent.isComposing) return;
+                        if (event.key === "Enter") void saveEdit();
+                        if (event.key === "Escape") setEditingId(null);
+                      }}
+                      autoFocus
+                    />
+                  </div>
+                  <div className="tags-actions">
+                    <Button
+                      size="sm"
+                      loading={savingEdit}
+                      onClick={() => void saveEdit()}
+                    >
+                      {t("common.save")}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setEditingId(null)}
+                    >
+                      {t("common.cancel")}
+                    </Button>
+                  </div>
+                </>
+              ) : null}
+            />
+          ))}
         </div>
       )}
 

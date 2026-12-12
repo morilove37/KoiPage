@@ -1,5 +1,5 @@
-import { useCallback, useLayoutEffect, useRef } from "react";
-import type { CSSProperties, MouseEvent } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import type { MouseEvent } from "react";
 import { Link } from "react-router-dom";
 
 import { BackButton } from "@/components/ui/back-button";
@@ -10,7 +10,6 @@ import MetadataDialog from "@/features/metadata/MetadataDialog";
 import { isEnteringGameDetail, returnFromGameDetailLink } from "@/lib/game-detail-transition";
 
 import { DetailHeader } from "./tabs/DetailHeader";
-import { DetailSummary } from "./tabs/DetailSummary";
 import { FilesTab } from "./tabs/FilesTab";
 import { GuideTab } from "./tabs/GuideTab";
 import { HistoryTab } from "./tabs/HistoryTab";
@@ -48,6 +47,7 @@ export default function GameDetailPage() {
     refreshQuietly, addToBacklog, inBacklog,
   } = useGameDetailState();
 
+  const [reading, setReading] = useState(false);
   const panelRef = useRef<HTMLDivElement>(null);
   const previousPanel = useRef<{ gameId: number; tab: DetailTab } | null>(null);
   const visibleGameId = !loading && game?.id === gameId && form ? gameId : undefined;
@@ -113,7 +113,15 @@ export default function GameDetailPage() {
 
   return (
     <div ref={enterDetailPage} className="flex h-full min-h-0 flex-col gap-3 px-3 py-4 sm:px-5" data-game-detail data-game-id={game.id}>
+      <div ref={contentRef} className="flex min-h-0 flex-1 flex-col gap-3 overflow-x-hidden overflow-y-auto pb-3 [scrollbar-gutter:stable]" data-detail-scroll>
       <DetailHeader
+        cover={{
+          cropOverlay: cropEditor.overlay,
+          cropControls: cropEditor.controls,
+          landscape,
+          ratio: dimensions ? dimensions.width / dimensions.height : 3 / 4,
+          onDimensions: size => setCoverSize(size ? { path: displayCoverPath, ...size } : null),
+        }}
         game={game}
         favorite={favorite}
         statusSaving={statusSaving}
@@ -129,6 +137,8 @@ export default function GameDetailPage() {
         moreActions={moreActions}
         tabsRef={tabsRef}
         onBack={goBack}
+        reading={reading}
+        onToggleReading={() => setReading(value => !value)}
         onReturnToLibrary={returnToLibrary}
         onChangeStatus={status => void changeStatus(status)}
         onToggleFavorite={() => void toggleFavorite()}
@@ -140,7 +150,6 @@ export default function GameDetailPage() {
         onSelectTab={selectTab}
       />
 
-      <div ref={contentRef} className="flex min-h-0 flex-1 flex-col gap-3 overflow-x-hidden overflow-y-auto pb-3 [scrollbar-gutter:stable]" data-detail-scroll>
       {installation.archived ? <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs">
         <span>已卸载并归档 · 游戏资料、游玩历史和存档备份保留。</span>
         <Button size="sm" variant="outline" onClick={() => selectTab("files")}>重新指定路径与安装状态</Button>
@@ -157,16 +166,7 @@ export default function GameDetailPage() {
         </div>
       ) : null}
 
-      <div className="detail-layout grid items-start gap-3"
-        data-detail-layout={landscape ? "landscape" : "portrait"}
-        style={{ "--detail-cover-ratio": dimensions ? dimensions.width / dimensions.height : 3 / 4 } as CSSProperties}>
-        <DetailSummary
-          game={game}
-          cropOverlay={cropEditor.overlay}
-          cropControls={cropEditor.controls}
-          onDimensions={size => setCoverSize(size ? { path: displayCoverPath, ...size } : null)}
-        />
-
+      <div className="detail-layout" data-reading={reading}>
         {/* Panels -------------------------------------------------------- */}
         <div ref={panelRef} className="min-w-0 space-y-3" data-detail-panel>
         {tab === "info" ? (
@@ -192,6 +192,7 @@ export default function GameDetailPage() {
             visibleTags={visibleTags}
             hiddenTagCount={hiddenTagCount}
             expandedTags={expandedTags}
+            onManageTags={() => selectTab("tags")}
             onToggleTags={() => setExpandedTags(value => !value)}
             needsTags={needsTags}
             tagCatalogReady={tagCatalogReady}

@@ -55,7 +55,7 @@ pub(crate) fn root(app: &AppHandle) -> CmdResult<PathBuf> {
             return Ok(path.clone());
         }
     }
-    Ok(app.path().app_data_dir()?)
+    super::data_storage::default_data_dir(app)
 }
 
 #[derive(Serialize)]
@@ -281,7 +281,10 @@ pub async fn resource_storage_change(
     db.close().await;
     let result = async {
         prepare_database_copy(&source_database, &source, &target, &paths).await?;
-        super::data_storage::publish_location(&app.path().app_config_dir()?, &target)?;
+        super::data_storage::publish_location(
+            &super::data_storage::default_config_dir(&app)?,
+            &target,
+        )?;
         Ok::<_, CmdError>(())
     }
     .await;

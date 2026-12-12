@@ -50,7 +50,11 @@ fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
 
     TrayIconBuilder::with_id("koipage-tray")
         .icon(icon)
-        .tooltip("恋页 KoiPage")
+        .tooltip(if cfg!(debug_assertions) {
+            "恋页 KoiPage（开发版）"
+        } else {
+            "恋页 KoiPage"
+        })
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
@@ -79,6 +83,16 @@ fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let mut context = tauri::generate_context!();
+    #[cfg(debug_assertions)]
+    if let Some(main) = context
+        .config_mut()
+        .app
+        .windows
+        .iter_mut()
+        .find(|window| window.label == "main")
+    {
+        main.title = "恋页 KoiPage（开发版）· Galgame 管理器".to_string();
+    }
     // WebView2's environment override otherwise replaces every window's
     // requested profile, including the separate 2DFan session. Consume it
     // before app-created threads start and apply it only to the main window.

@@ -33,11 +33,13 @@ const VARIANTS: Record<ButtonVariant, string> = {
  * "an ancestor carries `.glass`" — so they are inert under light/dark.
  */
 const GLASS_VARIANTS: Record<ButtonVariant, string> = {
-  default: "[.glass_&]:bg-primary/85 [.glass_&]:backdrop-blur-md",
-  secondary: "[.glass_&]:bg-white/10 [.glass_&]:backdrop-blur-md",
-  outline: "[.glass_&]:bg-white/5 [.glass_&]:backdrop-blur-md",
-  ghost: "[.glass_&]:backdrop-blur-sm",
-  destructive: "[.glass_&]:bg-destructive/85 [.glass_&]:backdrop-blur-md",
+  // The pane behind a button already blurs the backdrop. Keep dense rows
+  // inexpensive and avoid a second halo around each transparent action.
+  default: "[.glass_&]:bg-primary/95 [.glass_&]:hover:bg-primary",
+  secondary: "[.glass_&]:bg-white/10 [.glass_&]:hover:bg-white/15",
+  outline: "[.glass_&]:bg-white/5 [.glass_&]:hover:bg-white/10",
+  ghost: "[.glass_&]:shadow-none [.glass_&]:hover:bg-white/10",
+  destructive: "[.glass_&]:bg-destructive/95 [.glass_&]:hover:bg-destructive",
 };
 
 const SIZES: Record<ButtonSize, string> = {
@@ -89,6 +91,21 @@ export function buttonClassName({
   );
 }
 
+// Animate only the decorative layer, leaving button positioning and focus rings intact.
+function showPress(button: HTMLButtonElement, point?: { clientX: number; clientY: number }) {
+  if (!button.animate || !matchMedia("(prefers-reduced-motion: no-preference)").matches) return;
+  const rect = button.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  const x = point ? point.clientX - rect.left : rect.width / 2;
+  const y = point ? point.clientY - rect.top : rect.height / 2;
+  const radius = Math.hypot(Math.max(x, rect.width - x), Math.max(y, rect.height - y));
+  const at = `at ${x}px ${y}px`;
+  button.animate([
+    { clipPath: `circle(0px ${at})`, opacity: 0.21 },
+    { clipPath: `circle(${radius}px ${at})`, opacity: 0 },
+  ], { pseudoElement: "::after", duration: 380, easing: "cubic-bezier(.2,.65,.25,1)" });
+}
+
 /**
  * Themed button. Forwards every native `<button>` prop, so `title`, `type`,
  * `disabled` and event handlers behave as usual.
@@ -102,8 +119,16 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
       <button
         ref={ref}
         disabled={disabled || loading}
-        className={buttonClassName({ variant, size, className })}
+        className={buttonClassName({ variant, size, className: cn("relative press-wave", className) })}
         {...props}
+        onPointerDown={event => {
+          props.onPointerDown?.(event);
+          if (event.isPrimary && event.button === 0 && !event.defaultPrevented) showPress(event.currentTarget, event);
+        }}
+        onClick={event => {
+          if (!event.detail) showPress(event.currentTarget);
+          props.onClick?.(event);
+        }}
       >
         {loading ? (
           <span

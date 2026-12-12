@@ -13,7 +13,7 @@ interface SectionNavProps<Id extends string> {
 export function SectionNav<Id extends string>({ navRef, label, items, activeId, onSelect }: SectionNavProps<Id>) {
   const index = items.findIndex(item => item.id === activeId);
   return (
-    <nav ref={navRef} aria-label={label} className="section-nav" style={{ "--section-index": index } as CSSProperties}>
+    <nav ref={navRef} aria-label={label} className={cn("section-nav", index < 0 && "after:hidden")} style={{ "--section-index": index } as CSSProperties}>
       {items.map(({ id, label: text }) => (
         <a key={id} href={`#${id}`} aria-current={activeId === id ? "location" : undefined}
           onClick={event => { event.preventDefault(); onSelect(id); }}

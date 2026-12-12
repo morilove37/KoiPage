@@ -1,0 +1,226 @@
+/* Friends uses the width left by the desktop sidebar. */
+.app-page:has(> .friends-page) { scrollbar-gutter: stable; }
+.friends-content[data-friends-section="friends"] { overflow-anchor: none; }
+.friends-hub {
+  container-type: inline-size;
+  --friends-accent: hsl(var(--primary-text, var(--primary)));
+  --friends-line: color-mix(in srgb, hsl(var(--border)) 80%, transparent);
+  --friends-soft: color-mix(in srgb, var(--friends-accent) 9%, transparent);
+  --friends-green: #08785b;
+}
+:is(.dark,.glass) .friends-hub {
+  --friends-accent: color-mix(in srgb, hsl(var(--primary-text, var(--primary))) 72%, white);
+  --friends-green: #69dbb8;
+}
+.friends-page :is(.friends-auth,.friends-banner,.friends-tabs,.friend-tile),
+.friends-content[data-friends-section="discover"] > .bg-card,
+.friends-content[data-friends-section="settings"] > div > .bg-card {
+  border: 1px solid var(--friends-line,hsl(var(--border)));
+  border-radius: 20px;
+  box-shadow: 0 5px 18px -12px hsl(var(--foreground) / .14);
+}
+.friends-banner, .friends-id, .friends-code, .friends-tools, .friends-filters,
+.friend-actions, .friend-actions > a, .friend-activity > p, .friend-game {
+  display: flex;
+  align-items: center;
+}
+.friends-banner {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  gap: 22px;
+  padding: 20px 24px;
+}
+.friends-banner::before, .friends-banner::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+}
+.friends-banner::before {
+  inset: 0;
+  background: radial-gradient(ellipse 55% 165% at 0% 85%, hsl(var(--primary) / .17), transparent),
+              linear-gradient(120deg, transparent 40%, var(--friends-soft));
+}
+.friends-banner::after {
+  left: 34%;
+  width: 210px;
+  height: 210px;
+  border-radius: 50%;
+  border: 1px solid var(--friends-soft);
+  box-shadow: 0 0 0 26px var(--friends-soft), 0 0 0 54px var(--friends-soft);
+  opacity: .48;
+}
+.friends-id { gap: 13px; min-width: 0; }
+.friends-id p { margin-top: 3px; }
+.friends-banner .friends-id { flex: 1; }
+.friends-portrait { display: flex; flex: none; border-radius: 35%; }
+.friends-portrait > span { border-radius: inherit; width: 50px; height: 50px; }
+.friends-banner .friends-portrait > span { width: 62px; height: 62px; box-shadow: 0 0 0 3px hsl(var(--background) / .75); }
+.friends-code { gap: 16px; min-width: 0; }
+.friends-code code { overflow-wrap: anywhere; }
+.friends-page :is(.friends-hub,.friends-auth) :is(button,a,summary):focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: 2px;
+}
+.friends-page .friends-tabs {
+  position: relative;
+  margin: 14px 0 24px;
+  display: grid;
+  grid-template-columns: repeat(4,minmax(0,1fr));
+  padding: 5px;
+  border-radius: 16px;
+}
+.friends-tabs button {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 4px;
+  color: hsl(var(--muted-foreground));
+  font-size: 14px;
+  border-radius: 12px;
+}
+.friends-slider {
+  position: absolute;
+  inset: 5px auto 5px 5px;
+  width: calc((100% - 10px) / 4);
+  border-radius: 12px;
+  background: var(--friends-soft);
+  box-shadow: inset 0 0 0 1px hsl(var(--primary) / .16);
+  pointer-events: none;
+}
+.friends-tabs button[aria-current] { color: var(--friends-accent); font-weight: 600; }
+.friends-tabs button:not([aria-current]):hover { color: hsl(var(--foreground)); background: hsl(var(--muted)); }
+.friends-badge {
+  padding: 1px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: 20px;
+  background: hsl(var(--primary));
+  color: hsl(var(--primary-foreground));
+}
+.friends-tools { flex-wrap: wrap; gap: 10px; }
+.friends-tools h2 { margin-right: auto; }
+.friends-search { position: relative; width: min(34%,320px); }
+.friends-search input { border-radius: 12px; padding: 8px 34px; }
+.friends-search > svg, .friends-search button { position: absolute; top: 50%; transform: translateY(-50%); color: hsl(var(--muted-foreground)); }
+.friends-search > svg { left: 10px; pointer-events: none; }
+.friends-search button { right: 4px; padding: 5px; border-radius: 8px; }
+.friends-search button:hover { background: hsl(var(--muted)); }
+.friends-filters { flex-wrap: wrap; gap: 6px; }
+.friends-filters button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 24px;
+  color: hsl(var(--muted-foreground));
+  padding: 7px 12px;
+  font-weight: 500;
+  font-size: 13px;
+}
+.friends-filters button span { font-variant-numeric: tabular-nums; font-size: 12px; }
+.friends-filters button:hover:not(:disabled) { background: hsl(var(--muted)); }
+.friends-filters button[aria-pressed="true"]:not(:disabled) { background: var(--friends-soft); color: var(--friends-accent); }
+.friends-filters button:disabled { opacity: .6; }
+.friends-empty {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  gap: 14px;
+  padding: 46px 20px;
+  color: hsl(var(--muted-foreground));
+  font-size: 14px;
+  border-radius: 18px;
+  background: hsl(var(--card));
+  border: 1px dashed hsl(var(--border));
+}
+.friends-empty > svg { color: var(--friends-accent); width: 46px; height: 46px; padding: 10px; background: var(--friends-soft); border-radius: 15px; }
+.friend-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 16px; }
+.friend-tile {
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  min-width: 0;
+  padding: 18px 18px 10px;
+  gap: 14px;
+  --presence: hsl(var(--muted-foreground));
+}
+.friend-tile[data-presence="online"] { --presence: var(--friends-green); }
+.friend-tile[data-presence="playing"] { --presence: var(--friends-accent); }
+.friend-tile:not([data-presence="offline"])::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  background: radial-gradient(ellipse 68% 65% at 95% 0%,color-mix(in srgb,var(--presence) 10%,transparent),transparent);
+}
+.friend-activity { flex: 1; display: flex; flex-direction: column; justify-content: center; gap: 10px; }
+.friend-activity > p { gap: 8px; font-size: 12px; color: var(--presence); }
+.friend-dot { width: 7px; height: 7px; margin-left: 3px; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 4px color-mix(in srgb,currentColor 11%,transparent); }
+.friend-game { gap: 10px; background: var(--friends-soft); padding: 10px 12px; border-radius: 12px; }
+.friend-equalizer { display: flex; gap: 2px; align-items: center; height: 22px; color: var(--presence); }
+.friend-equalizer i { width: 3px; height: 16px; background: currentColor; border-radius: 2px; }
+.friend-equalizer i:nth-child(odd) { height: 9px; }
+.friend-equalizer i:last-child { height: 13px; }
+.friend-actions { justify-content: space-between; gap: 8px; border-top: 1px solid var(--friends-line); padding-top: 8px; }
+.friend-actions > a { gap: 6px; min-height: 32px; font-size: 13px; font-weight: 500; color: var(--friends-accent); }
+.friend-tile:has(details[open]) { z-index: 3; }
+.friend-actions details[open] summary { color: var(--friends-accent); background: var(--friends-soft); }
+.friends-page .friends-auth { width: min(100%,560px); margin: 12px auto; }
+.friends-auth > div:first-child, .friends-content[data-friends-section="discover"] > .bg-card > div:first-child,
+.friends-content[data-friends-section="settings"] > div > .bg-card > div:first-child {
+  border-radius: 20px 20px 0 0;
+  background: linear-gradient(125deg,hsl(var(--primary) / .09),transparent 78%);
+  padding: 20px 24px;
+}
+.friends-auth h3, .friends-content[data-friends-section="settings"] h3 { font-size: 16px; }
+.friends-content .mailroom-list-pane, .friends-content .mailroom-reader { border-radius: 18px; }
+@container (width < 920px) { .friend-grid { grid-template-columns: repeat(2,minmax(0,1fr)); } }
+@container (width < 700px) {
+  .friends-banner { flex-wrap: wrap; padding: 16px; gap: 12px; }
+  .friends-code { order: 3; width: 100%; justify-content: space-between; }
+  .friends-search { order: 4; width: 100%; }
+  .friends-tabs button { flex-direction: column; font-size: 12px; gap: 5px; }
+  .friends-badge { position: absolute; right: 5px; top: 3px; }
+}
+@container (width < 585px) {
+  .friend-grid { grid-template-columns: minmax(0,1fr); }
+  .friends-tools h2 { font-size: 17px; }
+  .friends-filters button { padding: 6px 8px; gap: 4px; }
+  .friends-tools { gap: 6px; }
+}
+@container (width < 440px) {
+  .friends-banner .friends-id { flex-basis: 100%; }
+  .friends-banner > a { order: 4; width: 100%; }
+  .friends-tabs button { font-size: 11px; overflow-wrap: anywhere; }
+  .friends-tabs .friends-badge { right: 1px; padding: 1px 4px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes friends-in { from { opacity: 0; translate: 0 8px; } }
+  @keyframes friends-pop { from { opacity: 0; scale: .94; } }
+  @keyframes friend-bars { from { scale: 1 .4; } to { scale: 1 1.2; } }
+  .friends-content, .friends-auth, .friends-content .mailroom-reader-body { animation: friends-in 230ms var(--ease-out-expo); }
+  .friends-slider { transition: transform 300ms var(--ease-out-expo); }
+  .friends-tabs button[aria-current] svg { animation: nav-arrive 310ms ease-out; }
+  .friends-badge { animation: friends-pop 200ms var(--ease-spring); }
+  .friends-tabs button, .friends-filters button, .friends-content .mailroom-list-item {
+    transition: color 160ms, background-color 160ms, scale 170ms var(--ease-spring);
+  }
+  .friends-tabs button:active { scale: .96; }
+  .friend-tile { transition: translate 210ms var(--ease-out-expo), border-color 180ms, box-shadow 210ms; }
+  .friend-tile:nth-child(-n+6) { animation: friends-in 260ms var(--ease-out-expo) backwards; }
+  .friend-tile:nth-child(2), .friend-tile:nth-child(5) { animation-delay: 35ms; }
+  .friend-tile:nth-child(3), .friend-tile:nth-child(6) { animation-delay: 70ms; }
+  .friends-portrait img, .friend-actions > a svg { transition: scale 260ms var(--ease-spring), translate 210ms var(--ease-out-expo); }
+  .friends-portrait:is(:hover,:focus-visible) img { scale: 1.09; }
+  .friend-actions > a:is(:hover,:focus-visible) svg { translate: 4px 0; }
+  .friend-tile:is(:hover,:focus-within) { translate: 0 -3px; border-color: color-mix(in srgb,var(--presence) 35%, transparent); box-shadow: 0 12px 25px -18px var(--presence); }
+  .friend-tile:is(:hover,:focus-within) .friend-equalizer i { animation: friend-bars 460ms var(--bar-delay, 0s) ease-in-out 6 alternate; }
+  .friend-equalizer i:nth-child(2) { --bar-delay: -250ms; }
+  .friend-equalizer i:nth-child(3) { --bar-delay: -370ms; }
+  .friend-equalizer i:nth-child(4) { --bar-delay: -100ms; }
+  .friend-actions details[open] > div { transform-origin: bottom right; animation: friends-pop 160ms var(--ease-out-expo); }
+}

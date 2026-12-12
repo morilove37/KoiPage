@@ -1,30 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { SectionNav } from '@/components/ui/section-nav';
 
-const SECTIONS = [
-  { id: 'settings-scan', label: '扫描目录' },
-  { id: 'settings-appearance', label: '外观' },
-  { id: 'settings-language', label: '语言' },
-  { id: 'settings-window', label: '窗口' },
-  { id: 'settings-localization', label: '资料汉化' },
-  { id: 'settings-metadata', label: '资料匹配' },
-  { id: 'settings-proxy', label: '网络代理' },
-  { id: 'settings-ai', label: 'AI 助手' },
-  { id: 'settings-bangumi-sync', label: 'Bangumi 同步' },
-  { id: 'settings-birthdays', label: '角色生日' },
-  { id: 'settings-data', label: '数据管理' },
-  { id: 'settings-paths', label: '游戏路径' },
-  { id: 'settings-logs', label: '日志' },
-  { id: 'settings-maintenance', label: '维护' },
-  { id: 'settings-hotkey', label: '快捷键' },
-  { id: 'settings-announcements', label: '公告' },
-  { id: 'settings-account', label: '账号注销' },
-  { id: 'settings-feedback', label: '反馈' },
-  { id: 'settings-about', label: '关于' },
-  { id: 'settings-support', label: '支持恋页' },
-] as const;
+import { GeometryIcon } from '@/components/ui/geometry-icon';
+import { SECTIONS, findSettingsSections, type SettingsSectionId } from './section-search';
 
-export type SettingsSectionId = typeof SECTIONS[number]['id'];
+export type { SettingsSectionId } from './section-search';
 
 /**
  * Vertical anchor navigation for the settings page.
@@ -35,10 +15,32 @@ export type SettingsSectionId = typeof SECTIONS[number]['id'];
  */
 export function SettingsSectionNav() {
   const [activeId, setActiveId] = useState<SettingsSectionId>(SECTIONS[0].id);
+  const [query, setQuery] = useState('');
+  const inputRef = useRef<HTMLInputElement>(null);
+  const results = findSettingsSections(query);
   const navRef = useRef<HTMLElement>(null);
   // Several short sections can share the same clamped scroll destination near
   // the bottom. Keep the clicked item selected until the user scrolls again.
   const jumpRef = useRef<{ top: number; settled: boolean } | null>(null);
+
+  // Only scroll the sidebar. scrollIntoView would also move the main pane.
+  useLayoutEffect(() => {
+    const nav = navRef.current;
+    const list = nav?.parentElement;
+    if (!nav || !list) return;
+    const reveal = () => {
+      const link = nav.querySelector('a[aria-current]');
+      if (!link) return;
+      const row = link.getBoundingClientRect();
+      const bounds = list.getBoundingClientRect();
+      if (row.top < bounds.top) list.scrollTop += row.top - bounds.top;
+      else if (row.bottom > bounds.bottom) list.scrollTop += row.bottom - bounds.bottom;
+    };
+    reveal();
+    const observer = new ResizeObserver(reveal);
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, [activeId, query]);
 
   useEffect(() => {
     const nav = navRef.current;
@@ -69,9 +71,13 @@ export function SettingsSectionNav() {
       setActiveId(next);
     };
     const schedule = () => { if (!frame) frame = requestAnimationFrame(update); };
-    const resumeTracking = () => { jumpRef.current = null; schedule(); };
+    const resumeTracking = (event: Event) => {
+      if (event.target instanceof Node && nav.closest('aside')?.contains(event.target)) return;
+      jumpRef.current = null;
+      schedule();
+    };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) resumeTracking();
+      if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) resumeTracking(event);
     };
     scroller.addEventListener('scroll', schedule, { passive: true });
     scroller.addEventListener('wheel', resumeTracking, { passive: true });
@@ -106,7 +112,61 @@ export function SettingsSectionNav() {
     scroller.scrollTo({ top, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
   }
 
+  function clearSearch() {
+    setQuery('');
+    inputRef.current?.focus();
+  }
+
   return (
-    <SectionNav navRef={navRef} label="设置分区导航" items={SECTIONS} activeId={activeId} onSelect={goTo} />
+    <div className="flex min-h-0 flex-col gap-2">
+      <div className="flex h-9 shrink-0 items-center gap-1 rounded-lg border border-border bg-background/60 pl-2 pr-1 text-muted-foreground focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20">
+        <GeometryIcon name="search" className="size-4" />
+        <input ref={inputRef} value={query} placeholder="搜索设置" aria-label="搜索设置分区"
+          className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
+          onChange={event => setQuery(event.target.value)}
+          onKeyDown={event => {
+            if (event.nativeEvent.isComposing) return;
+            if (event.key === 'Escape' && query) {
+              event.stopPropagation();
+              clearSearch();
+            } else if (event.key === 'Enter' && results.length) {
+              event.preventDefault();
+              goTo(results[0].id);
+            } else if (event.key === 'ArrowDown' && results.length) {
+              event.preventDefault();
+              navRef.current?.querySelector('a')?.focus();
+            }
+          }} />
+        {query && (
+          <button type="button" aria-label="清空搜索" title="清空搜索 (Esc)" onClick={clearSearch}
+            className="grid size-6 place-items-center rounded-md hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
+            <GeometryIcon name="close" className="size-4" />
+          </button>
+        )}
+      </div>
+      {query.trim() && results.length > 0 && (
+        <p className="px-1 text-xs text-muted-foreground">↑↓ 选择 · 回车跳转</p>
+      )}
+      <div className="min-h-0 overflow-y-auto overscroll-contain" onKeyDown={event => {
+        if (event.key === 'Escape') {
+          event.stopPropagation();
+          clearSearch();
+          return;
+        }
+        if (!(event.target instanceof HTMLAnchorElement)) return;
+        const link = event.target;
+        if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+          event.preventDefault();
+          const next = event.key === 'ArrowUp' ? link.previousElementSibling : link.nextElementSibling;
+          if (next instanceof HTMLAnchorElement) next.focus();
+          else if (event.key === 'ArrowUp') inputRef.current?.focus();
+        }
+      }}>
+        <SectionNav navRef={navRef} label="设置分区导航" items={results} activeId={activeId} onSelect={goTo} />
+        <div role="status" className={results.length ? 'sr-only' : 'px-2 py-4 text-center text-xs text-muted-foreground'}>
+          {results.length ? (query && `找到 ${results.length} 个分区`) : '未找到匹配的分区'}
+        </div>
+      </div>
+    </div>
   );
 }

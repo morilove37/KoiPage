@@ -121,7 +121,7 @@ function apply(theme: Theme, resolved: 'light' | 'dark'): void {
   root.classList.toggle(GLASS_CLASS, isGlassTheme(theme));
 
   // Lets native widgets (scrollbars, form controls) follow the theme too.
-  root.style.colorScheme = resolved;
+  root.style.colorScheme = isGlassTheme(theme) ? 'dark' : resolved;
   applyAccent();
 }
 

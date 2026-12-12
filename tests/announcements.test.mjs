@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { parsePreferences, planStartup, setDismissed } from "../src/features/announcements/model.ts";
 
 test("first launch shows welcome without treating a new installation as an upgrade", () => {
@@ -63,20 +63,12 @@ test("the v0.7.9 announcement puts the bundled comic between its introduction an
   assert.equal(image.toString("ascii", 8, 12), "WEBP");
 });
 
-test("the v0.8.2 announcement bundles all five comic pages in reading order", () => {
-  const notesFile = new URL("../docs/releases/v0.8.2.md", import.meta.url);
+test("the v0.8.3 announcement keeps plain text sections without the bundled comic", () => {
+  const notesFile = new URL("../docs/releases/v0.8.3.md", import.meta.url);
   const notes = readFileSync(notesFile, "utf8");
-  const [, introduction, comic, firstHeading] = notes.trim().split(/\r?\n\s*\r?\n/);
+  assert.ok(!/!\[[^\]]*\]\(/.test(notes), "The announcement must not embed comic images");
+  const [, introduction, firstHeading] = notes.trim().split(/\r?\n\s*\r?\n/);
   assert.match(introduction, /^本次更新/);
   assert.equal(firstHeading, "### 游戏库界面与性能");
-  const imagePaths = comic.split(/\r?\n/).map(line => {
-    const match = /^!\[[^\]]+\]\((\.\/media\/v0\.8\.2-comic(?:-\d{2})?\.webp)\)$/.exec(line);
-    assert.ok(match, `Invalid comic image line: ${line}`);
-    return match[1];
-  });
-  assert.deepEqual(imagePaths, ["", "-02", "-03", "-04", "-05"].map(suffix => `./media/v0.8.2-comic${suffix}.webp`));
-  for (const imagePath of imagePaths) {
-    const image = readFileSync(new URL(imagePath, notesFile));
-    assert.equal(image.toString("ascii", 8, 12), "WEBP");
-  }
+  assert.ok(!existsSync(new URL("./media/v0.8.3-comic.webp", notesFile)));
 });

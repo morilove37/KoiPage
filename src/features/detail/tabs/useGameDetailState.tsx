@@ -89,15 +89,7 @@ export function useGameDetailState() {
 
   useEffect(() => {
     setTab(requestedTab(searchParams));
-    contentRef.current?.scrollTo({ top: 0, behavior: "instant" });
   }, [searchParams]);
-
-  useEffect(() => {
-    const tabs = tabsRef.current;
-    if (tabs && tabs.scrollWidth > tabs.clientWidth) {
-      tabs.querySelector('[role="tab"][aria-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
-    }
-  }, [game?.id, tab]);
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -439,10 +431,9 @@ export function useGameDetailState() {
   };
 
   function selectTab(value: string) {
-    // Tabs 组件回调给的是 string，而 tab 的状态是八个分区名的联合类型。
+    // Tabs 组件回调给的是 string，而 tab 的状态是分区名的联合类型。
     // 未知值落回 info，避免把不存在的分区名塞进状态后没有任何分支渲染。
     setTab(detailTabs.includes(value as DetailTab) ? (value as DetailTab) : "info");
-    contentRef.current?.scrollTo({ top: 0, behavior: "instant" });
   }
 
   /** Open an external page (2DFan topic, VNDB entry) in the system browser. */

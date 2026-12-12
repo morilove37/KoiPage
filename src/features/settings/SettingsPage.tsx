@@ -45,7 +45,7 @@ import {
 export default function SettingsPage() {
   return (
     <div className="flex max-w-7xl items-start gap-6 p-6">
-      <aside className="sticky top-6 z-10 max-h-[calc(100dvh-6rem)] w-36 shrink-0 overflow-y-auto">
+      <aside className="sticky top-6 z-10 flex max-h-[calc(100dvh-6rem)] w-36 shrink-0 flex-col">
         <SettingsSectionNav />
       </aside>
 

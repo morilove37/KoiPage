@@ -159,11 +159,20 @@ mod windows_guard {
 
     /// Show the notice without initializing Tauri, a second tray or the database.
     fn show_duplicate_notice() {
-        let title: Vec<u16> = "恋页 KoiPage\0".encode_utf16().collect();
-        let message: Vec<u16> =
+        let title: Vec<u16> = if cfg!(debug_assertions) {
+            "恋页 KoiPage（开发版）\0"
+        } else {
+            "恋页 KoiPage\0"
+        }
+        .encode_utf16()
+        .collect();
+        let message: Vec<u16> = if cfg!(debug_assertions) {
+            "恋页 KoiPage（开发版）已在运行，只能同时运行一个应用。\n\n点击“确定”唤出已有窗口，继续使用。\0"
+        } else {
             "恋页 KoiPage 已在运行，只能同时运行一个应用。\n\n点击“确定”唤出已有窗口，继续使用。\0"
-                .encode_utf16()
-                .collect();
+        }
+        .encode_utf16()
+        .collect();
         // No Tauri window belongs to this process. Both UTF-16 buffers remain
         // alive for the duration of the synchronous native message box.
         unsafe {

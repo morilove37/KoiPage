@@ -52,6 +52,24 @@ test('logged in friends page shows exactly one native library warning',()=>{
   assert.match(html,/远端收藏可能仍可见/);
 });
 
+test('directory shows activity only for online friends and keeps profile links',async()=>{
+  const base={username:'bob',nickname:'Bob',avatar:1,friendCode:'BOB'};
+  await preloadFriendsSnapshot(account.id,async()=>({
+    unchanged:false,revision:'directory',serverNow:5000,me:account,incoming:[],outgoing:[],blocked:[],
+    friends:[
+      {...base,id:'abc',online:true,game:{title:'Visible story',startedAt:4000}},
+      {...base,id:'xyz',online:false,game:{title:'Old story',startedAt:1000}},
+    ],
+  }),()=>true);
+  try {
+    const html=renderFriends({config,account,connected:true,generation:2});
+    assert.match(html,/data-presence="playing"/);
+    assert.match(html,/Visible story/);
+    assert.doesNotMatch(html,/Old story/);
+    assert.match(html,/href="\/friends\/xyz"/);
+  } finally { clearSnapshotCache(account.id); }
+});
+
 test('a known friend has their snapshot badge on the first profile render',async()=>{
   const friend={id:'bob',username:'bob',nickname:'Bob',avatar:1,friendCode:'BOB',titles:['contributor'],online:false,game:null};
   await preloadFriendsSnapshot(account.id,async()=>({

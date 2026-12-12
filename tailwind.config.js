@@ -1,23 +1,33 @@
 /**
  * Tailwind configuration.
  *
- * `darkMode: "class"` pairs with `@/lib/theme`: the rendered theme is the
- * `dark` class on `<html>`, while the *glass* theme additionally gets a
- * `glass` class there (see `src/index.css`).
+ * Both glass variants use dark surfaces. Keep the OS dark class separate
+ * so the midnight palette can still be selected independently.
  *
  * Everything motion-related lives here as named `keyframes` / `animation`
  * utilities so components never need inline `style` objects.
  *
  * @type {import('tailwindcss').Config}
  */
+// Glass tokens already include alpha. Multiply it for utilities like
+// bg-muted/40 instead of emitting an invalid second slash in hsl().
+function surfaceColor(token) {
+  return ({ opacityValue, opacityVariable } = {}) => {
+    const color = `hsl(var(--${token}))`;
+    return opacityVariable || opacityValue == null
+      ? color
+      : `color-mix(in srgb, ${color} calc(${opacityValue} * 100%), transparent)`;
+  };
+}
+
 export default {
-  darkMode: "class",
+  darkMode: ["class", ":is(.dark, .glass)"],
   content: ["./index.html", "./src/**/*.{js,ts,jsx,tsx}"],
   theme: {
     extend: {
       colors: {
-        border: "hsl(var(--border))",
-        input: "hsl(var(--input))",
+        border: surfaceColor("border"),
+        input: surfaceColor("input"),
         ring: "hsl(var(--ring))",
         background: "hsl(var(--background))",
         foreground: "hsl(var(--foreground))",
@@ -26,7 +36,7 @@ export default {
           foreground: "hsl(var(--primary-foreground))",
         },
         secondary: {
-          DEFAULT: "hsl(var(--secondary))",
+          DEFAULT: surfaceColor("secondary"),
           foreground: "hsl(var(--secondary-foreground))",
         },
         destructive: {
@@ -34,21 +44,21 @@ export default {
           foreground: "hsl(var(--destructive-foreground))",
         },
         muted: {
-          DEFAULT: "hsl(var(--muted))",
+          DEFAULT: surfaceColor("muted"),
           foreground: "hsl(var(--muted-foreground))",
         },
         accent: {
-          DEFAULT: "hsl(var(--accent))",
+          DEFAULT: surfaceColor("accent"),
           foreground: "hsl(var(--accent-foreground))",
         },
         card: {
-          DEFAULT: "hsl(var(--card))",
+          DEFAULT: surfaceColor("card"),
           foreground: "hsl(var(--card-foreground))",
         },
         /**
          * Glass surfaces. Only meaningful under the `glass` theme — the
          * variables themselves are declared in `src/index.css` so they can
-         * carry alpha (`hsl(var(--glass) / 0.5)`).
+         * carry alpha (`hsl(var(--glass))`).
          */
         glass: {
           DEFAULT: "hsl(var(--glass))",

@@ -45,16 +45,16 @@ function PublishedPicks({ accountId, games }: { accountId: string; games: readon
     <h2 id="home-friend-picks" className="flex items-center gap-2 border-b border-border px-4 py-3 text-sm font-semibold">
       <GeometryIcon name="friends" className="text-primary" />好友同好
     </h2>
-    <ul className="divide-y divide-border">
+    <ul className="home-list">
       {picks.map(({ game, friend, rating }) => <li key={game.id} className="flex min-w-0 items-center gap-3 px-4 py-3">
-        <Link to={`/library/${game.id}`} aria-label={`查看 ${game.title}`} className="h-12 w-9 shrink-0 overflow-hidden rounded bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        <Link to={`/library/${game.id}`} aria-label={`查看 ${game.title}`} className="home-mini-cover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
           <CoverImage gameId={game.id} path={game.coverPath} thumbnail alt="" fallbackText="" className="h-full w-full object-cover" />
         </Link>
         <div className="min-w-0 flex-1">
           <Link to={`/library/${game.id}`} title={game.title} className="block truncate rounded text-sm font-medium hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{game.title}</Link>
           <Link to={`/friends/${encodeURIComponent(friend.id)}`} className="mt-1 block truncate rounded text-xs text-muted-foreground hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{friend.nickname} 的评分</Link>
         </div>
-        <span className="shrink-0 text-xs font-semibold tabular-nums text-primary">{formatRating(rating)} / 10</span>
+        <span className="home-rating">{formatRating(rating)} / 10</span>
       </li>)}
     </ul>
   </section>;

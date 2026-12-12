@@ -29,6 +29,8 @@ import { useAppStore } from "@/store/app";
 import { normalizeFilters } from '@/features/library/preferences';
 import { GAME_STATUSES, formatPlayTime, isFavorite } from "@/types/game";
 import type { Game, GameStatus, Tag } from "@/types/game";
+import "./home-cards.css";
+import { LibraryProgress, WaitingShelf } from "./LibraryCards";
 import { PlayTimeChart } from "./PlayTimeChart";
 import { RecentPlayHistory } from "./RecentPlayHistory";
 import { BirthdayCard } from "@/features/birthdays/BirthdayCard";
@@ -37,11 +39,6 @@ import { homeCards, homeCardPreferencesKey, readHiddenHomeCards } from "./card-p
 import type { HomeCardId } from "./card-preferences";
 
 const LaunchDialog = lazy(() => import("@/features/launch/LaunchDialog"));
-
-const STATUS_COLORS: Record<GameStatus, string> = {
-  unplayed: "bg-primary/50", wishlist: "bg-sky-500", playing: "bg-primary",
-  completed: "bg-emerald-500", on_hold: "bg-amber-500", dropped: "bg-slate-400",
-};
 
 /**
  * 卡片名在 `card-preferences.ts` 里是硬编码中文的模块级常量（那个文件不在本次改动范围），
@@ -263,7 +260,6 @@ function HeroGame({ game, tags, lastPlayedId, active, onLaunch }: {
 
 export default function HomePage() {
   const t = useTranslate();
-  const statusLabel = useStatusLabel();
   const navigate = useNavigate();
   const playTimeRevision = useAppStore(state => state.playTimeRevision);
   // The rows live in a shared store: 首页, 游戏库 and 游戏文件夹 all render the
@@ -409,7 +405,8 @@ export default function HomePage() {
     .filter(game => game.status === "unplayed" || game.status === "wishlist")
     .sort((a, b) => b.favorite - a.favorite || timestamp(b.createdAt) - timestamp(a.createdAt) || b.id - a.id), [games]);
   const statusCounts = useMemo(() => GAME_STATUSES.map(status => ({ status, count: games.filter(game => game.status === status).length })), [games]);
-  const completedCount = games.filter(game => game.status === "completed").length;
+  const countFor = (status: GameStatus) => statusCounts.find(item => item.status === status)?.count ?? 0;
+  const completedCount = countFor("completed");
   const completionRate = games.length > 0 ? Math.round(completedCount / games.length * 100) : 0;
   const leftCards = visible("recent") || visible("statistics");
   const rightCards = visible("friends") || visible("birthdays") || visible("waiting") || visible("progress");
@@ -485,77 +482,44 @@ export default function HomePage() {
       ) : null}
 
       {games.length > 0 && (["total", "playing", "completed", "upNext"] as const).some(visible) ? (
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4" aria-label={t("home.overview")}>
+        <div className="home-overview" aria-label={t("home.overview")}>
           {([
             { id: "total", icon: "clock", label: t("home.statTotal"), value: formatPlayTime(games.reduce((sum, game) => sum + game.playTimeSeconds, 0)), hint: t("home.statTotalHint"), status:null },
-            { id: "playing", icon: "play", label: t("home.statPlaying"), value: t("home.countGames", { count: games.filter(game => game.status === "playing").length }), hint: t("home.statPlayingHint"), status:'playing' },
+            { id: "playing", icon: "play", label: t("home.statPlaying"), value: t("home.countGames", { count: countFor("playing") }), hint: t("home.statPlayingHint"), status:'playing' },
             { id: "completed", icon: "check", label: t("home.statCompleted"), value: t("home.countGames", { count: completedCount }), hint: t("home.statCompletedHint", { percent: completionRate }), status:'completed' },
             { id: "upNext", icon: "bookmark", label: t("home.statUpNext"), value: t("home.countGames", { count: waitingGames.length }), hint: t("home.statUpNextHint"), status:'waiting' },
           ] as const).filter(stat => visible(stat.id)).map(stat => (
-            <div key={stat.label} className="relative flex min-w-0 items-center gap-3 rounded-lg border border-border bg-card px-3 py-3 text-card-foreground">
-              {stat.status ? <Link to={`/folders?tab=status&status=${stat.status}`} aria-label={t("home.viewStatGames", { label: stat.label })} onClick={() => useAppStore.getState().setLibraryFilters(normalizeFilters({}))} className="absolute inset-0 rounded-lg transition-colors hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" /> : null}
-              <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary"><GeometryIcon name={stat.icon} className="size-5" /></span>
-              <div className="min-w-0">
-                <p className="text-xs text-muted-foreground">{stat.label}</p>
-                <p className="truncate text-sm font-semibold tabular-nums" title={stat.value}>{stat.value}</p>
-                <p className="truncate text-[11px] text-muted-foreground">{stat.hint}</p>
-              </div>
-            </div>
+            <Link key={stat.id} data-stat={stat.id}
+              to={stat.status ? `/folders?tab=status&status=${stat.status}` : "/insights"}
+              onClick={stat.status ? () => useAppStore.getState().setLibraryFilters(normalizeFilters({})) : undefined}
+              className="home-metric bg-card text-card-foreground">
+              <span className="home-metric-label">{stat.label}<GeometryIcon name="arrow-left" className="rotate-180 size-3.5" /></span>
+              <strong>{stat.value.split(/(\d+)/).map((part, index) => index % 2
+                ? <span key={index}>{part}</span> : part)}</strong>
+              <span className="text-xs text-muted-foreground">{stat.hint}</span>
+              <svg className="home-waves" viewBox="0 0 240 80" preserveAspectRatio="none" aria-hidden="true">
+                <path d="M0 79 Q58 30 106 56 T240 14 V82 H0Z" opacity=".12" />
+                <path d="M0 80 C80 97 126 9 192 39 Q226 53 240 18 V82 H0Z" opacity=".17" />
+                <path d="M0 81 Q62 59 117 67 T240 33 V82 H0Z" opacity=".26" />
+              </svg>
+              <span className="home-emblem" aria-hidden="true"><GeometryIcon name={stat.icon} /></span>
+            </Link>
           ))}
         </div>
       ) : null}
 
       {games.length > 0 && (leftCards || rightCards) ? (
-        <div className={`grid items-start gap-4${leftCards && rightCards ? " xl:grid-cols-[minmax(0,1.5fr)_minmax(250px,1fr)]" : ""}`}>
-          {leftCards ? <div className="flex min-w-0 flex-col gap-4">
+        <div className="home-panels">
+          {leftCards ? <div className="home-column">
             {visible("recent") ? <RecentPlayHistory games={games} refreshKey={`${playTimeRevision}:${dataRevision}`} /> : null}
             {visible("statistics") ? <PlayTimeChart games={games} refreshKey={`${playTimeRevision}:${dataRevision}`} /> : null}
           </div> : null}
 
-          {rightCards ? <div className="flex min-w-0 flex-col gap-4">
+          {rightCards ? <div className="home-column">
+            {visible("progress") ? <LibraryProgress counts={statusCounts} /> : null}
+            {visible("waiting") ? <WaitingShelf games={waitingGames} /> : null}
             {visible("friends") ? <FriendPicksCard games={games} refreshKey={friendRefresh} /> : null}
             {visible("birthdays") ? <BirthdayCard games={games} /> : null}
-            {visible("waiting") ? <section aria-labelledby="home-waiting-heading" className="overflow-hidden rounded-lg border border-border bg-card text-card-foreground">
-              <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
-                <h2 id="home-waiting-heading" className="flex items-center gap-2 text-sm font-semibold"><GeometryIcon name="bookmark" className="text-primary" />{t("home.waitingTitle")}</h2>
-                <span className="text-xs text-muted-foreground">{t("home.countGames", { count: waitingGames.length })}</span>
-              </div>
-              {waitingGames.length > 0 ? (
-                <div className="divide-y divide-border">
-                  {waitingGames.slice(0, 3).map(game => (
-                    <Link key={game.id} to={`/library/${game.id}`} className="flex min-w-0 items-center gap-3 px-4 py-3 transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
-                      <div className="h-12 w-9 shrink-0 overflow-hidden rounded bg-muted"><CoverImage gameId={game.id} path={game.coverPath} thumbnail alt={game.title} className="h-full w-full object-cover" fallbackText="" /></div>
-                      <div className="min-w-0 flex-1">
-                        <h3 className="truncate text-sm font-medium">{game.title}</h3>
-                        <p className="mt-1 text-xs text-muted-foreground">{isFavorite(game) ? t("home.favoriteMark") : ""}{statusLabel(game.status)}</p>
-                      </div>
-                      <span aria-hidden="true" className="text-xs text-muted-foreground">↗</span>
-                    </Link>
-                  ))}
-                </div>
-              ) : <p className="px-4 py-5 text-xs text-muted-foreground">{t("home.waitingEmpty")}</p>}
-            </section> : null}
-
-            {visible("progress") ? <section aria-labelledby="home-progress-heading" className="rounded-lg border border-border bg-card p-4 text-card-foreground">
-              <div className="flex items-center justify-between gap-2">
-                <h2 id="home-progress-heading" className="flex items-center gap-2 text-sm font-semibold"><GeometryIcon name="check" className="text-primary" />{t("home.progressTitle")}</h2>
-                <span className="text-lg font-semibold tabular-nums text-primary">{completionRate}%</span>
-              </div>
-              <p className="mt-1 text-xs text-muted-foreground">{t("home.progressDetail", { completed: completedCount, total: games.length })}</p>
-              <div aria-hidden="true" className="my-3 flex h-2 overflow-hidden rounded-full bg-muted">
-                {statusCounts.filter(item => item.count > 0).map(item => <span key={item.status} className={STATUS_COLORS[item.status]} style={{ width: `${item.count / games.length * 100}%` }} />)}
-              </div>
-              <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-xs">
-                {statusCounts.map(item => (
-                  <div key={item.status} className="relative flex items-center gap-1.5">
-                    <Link to={`/folders?tab=status&status=${item.status}`} aria-label={t("home.viewStatGames", { label: statusLabel(item.status) })} onClick={() => useAppStore.getState().setLibraryFilters(normalizeFilters({}))} className="absolute inset-0 rounded transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
-                    <span aria-hidden="true" className={`size-1.5 rounded-full ${STATUS_COLORS[item.status]}`} />
-                    <dt className="text-muted-foreground">{statusLabel(item.status)}</dt>
-                    <dd className="ml-auto font-medium tabular-nums">{item.count}</dd>
-                  </div>
-                ))}
-              </dl>
-            </section> : null}
           </div> : null}
         </div>
       ) : null}

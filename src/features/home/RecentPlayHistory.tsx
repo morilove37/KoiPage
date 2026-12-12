@@ -118,19 +118,20 @@ export function RecentPlayHistory({ games, refreshKey }: { games: Game[]; refres
     const timelineExpanded = expandedGroups.has(groupKey);
     const totalSeconds = group.sessions.reduce((total, session) => total + session.durationSeconds, 0);
     const header = <>
-      <div className="h-12 w-9 shrink-0 overflow-hidden rounded bg-muted"><CoverImage gameId={game?.id} path={game?.coverPath ?? null} thumbnail alt={title} className="h-full w-full object-cover" fallbackText="" /></div>
+      <div className="home-mini-cover"><CoverImage gameId={game?.id} path={game?.coverPath ?? null} thumbnail alt={title} className="h-full w-full object-cover" fallbackText="" /></div>
       <div className="min-w-0 flex-1">
-        <h3 className="truncate text-sm font-medium">{title}</h3>
-        <p className="mt-1 text-[11px] text-muted-foreground">{group.sessions.length > 1 ? `连续游玩 ${group.sessions.length} 次` : "游玩 1 次"} · 合计 {duration(totalSeconds)}</p>
+        <h3 title={title} className="truncate text-sm font-semibold">{title}</h3>
+        <p className="mt-1 text-xs text-muted-foreground">
+          <time dateTime={group.sessions[0].startedAt}>{dateTime(group.sessions[0].startedAt)}</time>
+          {" · "}{group.sessions.length > 1 ? `连续游玩 ${group.sessions.length} 次` : "游玩 1 次"}
+        </p>
       </div>
-      <p className="shrink-0 text-[11px] text-muted-foreground">{game ? "查看历史 ↗" : "作品已移除"}</p>
+      <span className="home-duration">合计 {duration(totalSeconds)}</span>
     </>;
-    return <li key={groupKey} data-game-id={gameId} className="px-4 py-3">
+    return <li key={groupKey} data-game-id={gameId} className="home-session">
       {game
-        ? <Link to={`/library/${game.id}?tab=history`} className="flex min-w-0 items-center gap-3 rounded-md transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">{header}</Link>
-        : <div className="flex min-w-0 items-center gap-3">{header}</div>}
-      <div className="ml-12 mt-1 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-        <p className="text-[11px] text-muted-foreground">最近 <time dateTime={group.sessions[0].startedAt}>{dateTime(group.sessions[0].startedAt)}</time></p>
+        ? <Link to={`/library/${game.id}?tab=history`} title={`查看 ${title} 的游玩历史`} className="home-session-link">{header}</Link>
+        : <div className="home-session-link">{header}</div>}
         <button type="button" aria-expanded={timelineExpanded} aria-controls={timelineId}
           aria-label={`${timelineExpanded ? "收起" : "展开"}${title}的游玩明细`}
           onClick={() => setExpandedGroups(previous => {
@@ -142,9 +143,8 @@ export function RecentPlayHistory({ games, refreshKey }: { games: Game[]; refres
           {timelineExpanded ? "收起明细" : "游玩明细"}
           <svg aria-hidden="true" viewBox="0 0 20 20" className={cn("size-3 transition-transform motion-reduce:transition-none", timelineExpanded && "rotate-180")}><path d="M5.5 8l4.5 4.5L14.5 8" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
         </button>
-      </div>
       {timelineExpanded ? <ol id={timelineId} aria-label={`${title}的游玩明细`} tabIndex={0}
-        className="ml-12 mt-2 max-h-48 space-y-1 overflow-y-auto overscroll-contain border-l border-border pl-3 pr-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{group.sessions.map(timelineEntry)}</ol> : null}
+        className="col-span-full ml-14 mt-2 max-h-48 space-y-1 overflow-y-auto overscroll-contain border-l border-border pl-3 pr-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{group.sessions.map(timelineEntry)}</ol> : null}
     </li>;
   };
 
@@ -171,7 +171,7 @@ export function RecentPlayHistory({ games, refreshKey }: { games: Game[]; refres
       {groups.length > 0 ? <div role={expanded ? "region" : undefined} tabIndex={expanded ? 0 : undefined}
         aria-label={expanded ? "全部游玩记录" : undefined}
         className={cn(expanded && "max-h-96 overflow-y-auto overscroll-contain focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring")}>
-        <ol className="divide-y divide-border">{(expanded ? groups : groups.slice(0, PREVIEW_COUNT)).map(row)}</ol>
+        <ol className="home-list">{(expanded ? groups : groups.slice(0, PREVIEW_COUNT)).map(row)}</ol>
       </div>
         : !loading && !error ? <div className="flex flex-col items-center gap-2 px-4 py-7 text-center">
           <GeometryIcon name="clock" className="size-8 text-muted-foreground/50" />

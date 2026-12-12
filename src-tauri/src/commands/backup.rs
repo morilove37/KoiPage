@@ -485,8 +485,8 @@ async fn validate_database(path: &Path, m: &Manifest) -> CmdResult<()> {
                     .find(|x| x.version == version)
                     .ok_or_else(|| error("未知数据库迁移"))?;
                 if !success
-                    || checksum.as_slice()
-                        != sha2::Sha384::digest(migration.sql.as_bytes()).as_slice()
+                    || (checksum.as_slice() != sha2::Sha384::digest(migration.sql.as_bytes()).as_slice()
+                        && !(version == 8 && super::media_sql_for_checksum(&checksum).is_some()))
                 {
                     return Err(error("数据库迁移校验失败"));
                 }

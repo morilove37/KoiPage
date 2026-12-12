@@ -6,7 +6,10 @@
  * 还给 summary）整块留在同一个文件里，不必在主文件里散落 ref。
  */
 
+import { DetailSummary, type DetailCoverProps } from './DetailSummary';
 import type { MouseEvent, ReactNode, RefObject } from 'react';
+import { useLayoutEffect, useState } from 'react';
+import { GeometryIcon } from '@/components/ui/geometry-icon';
 import { Link } from 'react-router-dom';
 import { Button, buttonClassName } from '@/components/ui/button';
 import { BackButton } from '@/components/ui/back-button';
@@ -17,6 +20,7 @@ import type { GameDetail, GameStatus } from '@/types/game';
 
 export interface DetailHeaderProps {
   game: GameDetail;
+  cover: DetailCoverProps;
   favorite: boolean;
   statusSaving: boolean;
   saving: boolean;
@@ -31,6 +35,8 @@ export interface DetailHeaderProps {
   moreActions: RefObject<HTMLDetailsElement>;
   tabsRef: RefObject<HTMLDivElement>;
   onBack: () => void;
+  reading: boolean;
+  onToggleReading: () => void;
   onReturnToLibrary: (event: MouseEvent<HTMLAnchorElement>) => void;
   onChangeStatus: (status: GameStatus) => void;
   onToggleFavorite: () => void;
@@ -43,17 +49,19 @@ export interface DetailHeaderProps {
   onSelectTab: (value: string) => void;
 }
 
-const TAB_ITEMS = [
-  { value: 'info', label: '基本信息' },
-  { value: 'guide', label: '攻略与关联' },
-  { value: 'routes', label: '路线进度' },
-  { value: 'history', label: '游玩历史' },
-  { value: 'files', label: '路径与启动' },
-  { value: 'patches', label: '补丁' },
-  { value: 'saves', label: '存档备份' },
-  { value: 'tags', label: '标签' },
-  { value: 'media', label: '影音' },
-];
+const TAB_ITEMS = ([
+  ['info', 'library', '基本信息'],
+  ['guide', 'bookmark', '攻略与关联'],
+  ['routes', 'chart', '路线进度'],
+  ['history', 'history', '游玩历史'],
+  ['files', 'folder', '路径与启动'],
+  ['patches', 'tools', '补丁'],
+  ['saves', 'clock', '存档备份'],
+  ['tags', 'tags', '标签'],
+  ['media', 'music', '影音'],
+] as const).map(([value, icon, text]) => ({
+  value, label: <><GeometryIcon name={icon} className="size-4" />{text}</>,
+}));
 
 export function DetailHeader(props: DetailHeaderProps): ReactNode {
   const {
@@ -62,6 +70,46 @@ export function DetailHeader(props: DetailHeaderProps): ReactNode {
     moreActions, tabsRef, onBack, onReturnToLibrary, onChangeStatus, onToggleFavorite,
     onOpenMetadata, onAddToBacklog, inBacklog, onRequestDelete, onLaunch, onSelectTab,
   } = props;
+
+  const [edges, setEdges] = useState({ left: false, right: false });
+  const overflowing = edges.left || edges.right;
+  useLayoutEffect(() => {
+    const list = tabsRef.current;
+    if (!list) return;
+    const measure = () => {
+      const left = list.scrollLeft > 1;
+      const right = list.scrollLeft + list.clientWidth < list.scrollWidth - 1;
+      setEdges(old => old.left === left && old.right === right ? old : { left, right });
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(list);
+    if (list.firstElementChild) observer.observe(list.firstElementChild);
+    list.addEventListener('scroll', measure, { passive: true });
+    measure();
+    return () => {
+      observer.disconnect();
+      list.removeEventListener('scroll', measure);
+    };
+  }, [tabsRef]);
+
+  // scrollIntoView also moves the vertical detail scroller. Reveal only the
+  // part of the selected button that falls outside this horizontal strip.
+  useLayoutEffect(() => {
+    const strip = tabsRef.current;
+    const active = strip?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+    if (!strip || !active || strip.scrollWidth <= strip.clientWidth) return;
+    const bounds = strip.getBoundingClientRect();
+    const item = active.getBoundingClientRect();
+    if (item.left < bounds.left) strip.scrollLeft += item.left - bounds.left - 4;
+    else if (item.right > bounds.right) strip.scrollLeft += item.right - bounds.right + 4;
+  }, [tab, tabsRef, overflowing]);
+
+  function moveTabs(direction: number) {
+    const list = tabsRef.current;
+    if (!list) return;
+    list.scrollBy({ left: direction * list.clientWidth * .72,
+      behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+  }
 
   /** 关闭「更多操作」并把焦点还给 summary，键盘用户不会掉到页面顶部。 */
   const closeMoreActions = () => {
@@ -78,18 +126,24 @@ export function DetailHeader(props: DetailHeaderProps): ReactNode {
           <Link to="/library" onClick={onReturnToLibrary} className="text-xs text-muted-foreground hover:text-foreground">
             游戏库
           </Link>
+          <span className="text-xs text-muted-foreground" aria-hidden="true">/</span>
+          <span className="text-xs font-medium">游戏详情</span>
+          <button type="button" className="detail-reading" aria-pressed={props.reading} onClick={props.onToggleReading}>
+            <GeometryIcon name="library" className="size-4" />{props.reading ? '显示封面与统计' : '专注阅读'}
+          </button>
         </div>
 
-        <div className="detail-hero rounded-xl border border-border bg-card px-4 py-3 sm:px-5" data-detail-toolbar>
-          <div className="min-w-0 space-y-1">
-            <h1 className="line-clamp-2 break-words text-xl font-semibold leading-tight tracking-tight sm:text-2xl" title={game.title}>
-              {game.title}
-            </h1>
-            {game.originalTitle && game.originalTitle !== game.title ? (
-              <p className="truncate text-xs text-muted-foreground sm:text-sm" title={game.originalTitle}>{game.originalTitle}</p>
-            ) : null}
-          </div>
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <DetailSummary {...props.cover} game={game} reading={props.reading} onHistory={() => onSelectTab('history')}>
+            <Button
+              className="detail-primary min-w-[6rem]"
+              loading={launching || choosingLauncher}
+              disabled={!installationLoaded || archived || saving}
+              onClick={onLaunch}
+              title={archived ? '请在「路径与启动」恢复为已安装' : undefined}
+            >
+              {!archived && !launching && !choosingLauncher && <GeometryIcon name={running ? 'clock' : needsLauncher ? 'folder' : 'play'} className="size-4" />}
+              {archived ? '已卸载' : launching ? '启动中…' : running ? '运行中' : needsLauncher ? '选择启动文件' : '启动游戏'}
+            </Button>
             <Select
               aria-label="游戏状态"
               className="w-24 shrink-0"
@@ -98,8 +152,8 @@ export function DetailHeader(props: DetailHeaderProps): ReactNode {
               onValueChange={value => onChangeStatus(value)}
               options={GAME_STATUSES.map(status => ({ value: status, label: GAME_STATUS_LABELS[status] }))}
             />
-            <Button variant="outline" aria-pressed={favorite} onClick={onToggleFavorite}>
-              {favorite ? '★ 已收藏' : '☆ 收藏'}
+            <Button className="detail-favorite" variant="outline" aria-pressed={favorite} onClick={onToggleFavorite}>
+              <GeometryIcon name="heart" className="size-4" />{favorite ? '已收藏' : '收藏'}
             </Button>
             <details ref={moreActions} className="group relative z-20" onBlur={event => {
               if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
@@ -136,29 +190,25 @@ export function DetailHeader(props: DetailHeaderProps): ReactNode {
                 }}>删除条目</Button>
               </div>
             </details>
-            <Button
-              className="min-w-[6rem]"
-              loading={launching || choosingLauncher}
-              disabled={!installationLoaded || archived || saving}
-              onClick={onLaunch}
-              title={archived ? '请在「路径与启动」恢复为已安装' : undefined}
-            >
-              {archived ? '已卸载' : launching ? '启动中…' : running ? '运行中' : needsLauncher ? '选择启动文件' : '启动游戏'}
-            </Button>
-          </div>
-        </div>
+        </DetailSummary>
       </div>
 
-      <div className="detail-tabs-scroll shrink-0 overflow-x-auto rounded-xl p-0.5" ref={tabsRef}>
-        <Tabs
-          // w-max + min-w-full：宽窗口下铺满一行，窄窗口下按文字宽度撑开由外层横向滚动，
-          // 不会把「攻略与关联」这类四字标签压成两行。
-          className="w-max min-w-full"
-          label="游戏详情分区"
-          value={tab}
-          onValueChange={onSelectTab}
-          items={TAB_ITEMS}
-        />
+      <div className="detail-navigation" data-overflow={overflowing}>
+        <button type="button" className="detail-step" aria-label="向左滚动分区" disabled={!edges.left} onClick={() => moveTabs(-1)}>
+          <GeometryIcon name="arrow-left" />
+        </button>
+        <div className="detail-tabs-scroll min-w-0 flex-1 overflow-x-auto rounded-xl p-0.5" ref={tabsRef}>
+          <Tabs
+            className="w-max min-w-full"
+            label="游戏详情分区"
+            value={tab}
+            onValueChange={onSelectTab}
+            items={TAB_ITEMS}
+          />
+        </div>
+        <button type="button" className="detail-step" aria-label="向右滚动分区" disabled={!edges.right} onClick={() => moveTabs(1)}>
+          <GeometryIcon name="arrow-left" className="rotate-180" />
+        </button>
       </div>
     </>
   );

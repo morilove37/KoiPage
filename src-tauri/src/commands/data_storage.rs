@@ -105,11 +105,49 @@ fn resolve_directory(original: &Path) -> CmdResult<PathBuf> {
     Ok(location.directory)
 }
 
+fn dev_sibling_dir(path: PathBuf) -> PathBuf {
+    let Some(name) = path.file_name() else {
+        return path;
+    };
+    let mut suffixed = name.to_os_string();
+    suffixed.push("-dev");
+    path.with_file_name(suffixed)
+}
+
+fn isolate_for_build(path: PathBuf, dev: bool) -> PathBuf {
+    if dev {
+        dev_sibling_dir(path)
+    } else {
+        path
+    }
+}
+
+pub(crate) fn default_config_dir(app: &AppHandle) -> CmdResult<PathBuf> {
+    Ok(isolate_for_build(
+        app.path().app_config_dir()?,
+        cfg!(debug_assertions),
+    ))
+}
+
+pub(crate) fn default_data_dir(app: &AppHandle) -> CmdResult<PathBuf> {
+    Ok(isolate_for_build(
+        app.path().app_data_dir()?,
+        cfg!(debug_assertions),
+    ))
+}
+
+pub(crate) fn default_local_data_dir(app: &AppHandle) -> CmdResult<PathBuf> {
+    Ok(isolate_for_build(
+        app.path().app_local_data_dir()?,
+        cfg!(debug_assertions),
+    ))
+}
+
 pub(crate) fn database_directory(app: &AppHandle) -> CmdResult<PathBuf> {
     if let Some(path) = ACTIVE.get() {
         return Ok(path.clone());
     }
-    let path = resolve_directory(&app.path().app_config_dir()?)?;
+    let path = resolve_directory(&default_config_dir(app)?)?;
     let _ = ACTIVE.set(path.clone());
     Ok(ACTIVE.get().cloned().unwrap_or(path))
 }
@@ -295,14 +333,31 @@ async fn open_and_migrate(path: &Path, create: bool) -> CmdResult<SqlitePool> {
         db.close().await;
         return Err(failure);
     }
+    let has_history: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='_sqlx_migrations')",
+    )
+    .fetch_one(&db)
+    .await?;
+    let media_sql = if has_history {
+        sqlx::query_scalar::<_, Vec<u8>>("SELECT checksum FROM _sqlx_migrations WHERE version=8")
+            .fetch_optional(&db)
+            .await?
+            .and_then(|checksum| super::media_sql_for_checksum(&checksum))
+    } else {
+        None
+    };
     let migrations = super::migrations()
         .into_iter()
         .map(|migration| {
+            let sql = match (migration.version, &media_sql) {
+                (8, Some(sql)) => Cow::Owned(sql.clone()),
+                _ => Cow::Borrowed(migration.sql),
+            };
             sqlx::migrate::Migration::new(
                 migration.version,
                 migration.description.into(),
                 sqlx::migrate::MigrationType::ReversibleUp,
-                migration.sql.into(),
+                sql,
                 false,
             )
         })
@@ -337,7 +392,7 @@ pub async fn initialize_database(app: AppHandle) -> CmdResult<()> {
     if let Some(db) = existing {
         return super::resource_storage::initialize(&db).await;
     }
-    let original = app.path().app_config_dir()?;
+    let original = default_config_dir(&app)?;
     let directory = database_directory(&app)?;
     let custom = original.join(MARKER).is_file();
     if !custom {
@@ -601,6 +656,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn media_line_endings_upgrade_without_accepting_unknown_checksums() {
+        use sha2::{Digest, Sha384};
+        let root = fixture();
+        let path = root.join("galgame.db");
+        let db = library_at_version(&path, 10).await;
+        let lf = include_str!("../../migrations/0008_game_media.sql").replace("\r\n", "\n");
+        let update = "UPDATE _sqlx_migrations SET checksum=? WHERE version=8";
+        let mut db = db;
+        for sql in [lf.replace('\n', "\r\n"), lf] {
+            let hash = Sha384::digest(sql.as_bytes()).to_vec();
+            sqlx::query(update).bind(&hash).execute(&db).await.unwrap();
+            db.close().await;
+            db = open_and_migrate(&path, false).await.unwrap();
+            let stored: Vec<u8> = sqlx::query_scalar("SELECT checksum FROM _sqlx_migrations WHERE version=8")
+                .fetch_one(&db).await.unwrap();
+            assert_eq!(stored, hash);
+        }
+        sqlx::query(update).bind(vec![0u8; 48]).execute(&db).await.unwrap();
+        db.close().await;
+        assert!(open_and_migrate(&path, false).await.is_err());
+        cleanup(&root);
+    }
+
+    #[tokio::test]
     async fn a_library_migrated_by_a_newer_build_is_reported_in_words_not_sqlx_codes() {
         let root = fixture();
         let path = root.join("galgame.db");
@@ -667,5 +746,40 @@ mod tests {
         assert_eq!(description, "完整简介");
         retained.close().await;
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn dev_build_uses_sibling_dev_directory_while_release_keeps_original() {
+        let base = PathBuf::from("C:/Users/test/AppData/Roaming/com.galgame.manager");
+        assert_eq!(isolate_for_build(base.clone(), false), base);
+        assert_eq!(
+            isolate_for_build(base, true),
+            PathBuf::from("C:/Users/test/AppData/Roaming/com.galgame.manager-dev")
+        );
+    }
+
+    #[test]
+    fn dev_and_release_boot_markers_are_isolated() {
+        let root = fixture();
+        let release_dir = root.join("com.galgame.manager");
+        let dev_dir = isolate_for_build(release_dir.clone(), true);
+        let custom = root.join("custom-release");
+        fs::create_dir_all(&release_dir).unwrap();
+        fs::create_dir_all(&dev_dir).unwrap();
+        fs::create_dir_all(&custom).unwrap();
+        fs::write(custom.join("galgame.db"), b"release db").unwrap();
+        publish_location(&release_dir, &custom).unwrap();
+
+        assert_eq!(resolve_directory(&release_dir).unwrap(), custom);
+        assert_eq!(resolve_directory(&dev_dir).unwrap(), dev_dir);
+
+        let dev_custom = root.join("custom-dev");
+        fs::create_dir_all(&dev_custom).unwrap();
+        fs::write(dev_custom.join("galgame.db"), b"dev db").unwrap();
+        publish_location(&dev_dir, &dev_custom).unwrap();
+
+        assert_eq!(resolve_directory(&release_dir).unwrap(), custom);
+        assert_eq!(resolve_directory(&dev_dir).unwrap(), dev_custom);
+        cleanup(&root);
     }
 }

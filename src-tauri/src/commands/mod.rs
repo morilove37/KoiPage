@@ -134,6 +134,17 @@ pub fn migrations() -> Vec<tauri_plugin_sql::Migration> {
     }]
 }
 
+/// Migration 8 shipped with LF internally and a final CRLF. Match only
+/// byte-for-byte line-ending variants, without rewriting the user's history.
+fn media_sql_for_checksum(checksum: &[u8]) -> Option<String> {
+    use sha2::{Digest, Sha384};
+    let lf = include_str!("../../migrations/0008_game_media.sql").replace("\r\n", "\n");
+    let mixed = format!("{}\r\n", lf.strip_suffix('\n')?);
+    [mixed, lf.replace('\n', "\r\n"), lf]
+        .into_iter()
+        .find(|sql| Sha384::digest(sql.as_bytes()).as_slice() == checksum)
+}
+
 /// Escape a user-supplied string for a SQL `LIKE` pattern.
 pub(crate) fn escape_like(input: &str) -> String {
     input

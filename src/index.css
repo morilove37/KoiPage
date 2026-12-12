@@ -1,4 +1,6 @@
 @import './features/friends/mailbox.css';
+@import './features/friends/friends-page.css';
+@import './features/detail/detail-page.css';
 
 @tailwind base;
 @tailwind components;
@@ -111,6 +113,7 @@
      light so text stays readable over the blobs. */
   .glass {
     --glass-blur: var(--lg-pane-blur, 24px);
+    --glass-saturate: 130%;
     --background: 250 42% 9%;
     --foreground: 240 100% 98%;
     --card: 250 34% 15% / 0.55;
@@ -120,7 +123,7 @@
     --secondary: 252 30% 22% / 0.6;
     --secondary-foreground: 240 100% 98%;
     --muted: 252 28% 22% / 0.55;
-    --muted-foreground: 248 24% 80%;
+    --muted-foreground: 248 30% 84%;
     --accent: 258 34% 28% / 0.6;
     --accent-foreground: 240 100% 98%;
     --destructive: 0 74% 62%;
@@ -132,10 +135,10 @@
     --radius: 0.95rem;
 
     --glass: 250 30% 15% / var(--lg-pane-alpha, 0.72);
-    --glass-strong: 250 30% 15% / min(1, calc(var(--lg-pane-alpha, 0.72) + 0.12));
+    --glass-strong: 250 30% 15% / clamp(0.88, calc(var(--lg-pane-alpha, 0.72) + 0.18), 1);
     --glass-soft: 250 30% 15% / max(0.18, calc(var(--lg-pane-alpha, 0.72) - 0.22));
     --glass-border: 250 100% 100% / 0.28;
-    --glass-highlight: 0 0% 100% / 0.4;
+    --glass-highlight: 0 0% 100% / 0.21;
     --glass-shadow: hsl(266 80% 5% / 0.55);
     --glass-border-alpha: 0.14;
     --glass-fill-alpha: 0.5;
@@ -153,10 +156,10 @@
     --border: 250 40% 100% / 0.11;
     --input: 250 40% 100% / 0.1;
     --glass: 250 30% 10% / var(--lg-pane-alpha, 0.72);
-    --glass-strong: 250 30% 10% / min(1, calc(var(--lg-pane-alpha, 0.72) + 0.12));
+    --glass-strong: 250 30% 10% / clamp(0.88, calc(var(--lg-pane-alpha, 0.72) + 0.18), 1);
     --glass-soft: 250 30% 10% / max(0.18, calc(var(--lg-pane-alpha, 0.72) - 0.22));
     --glass-border: 250 100% 100% / 0.2;
-    --glass-highlight: 0 0% 100% / 0.28;
+    --glass-highlight: 0 0% 100% / 0.16;
     --glass-shadow: hsl(266 80% 2% / 0.6);
     --glass-scrim: 252 45% 5%;
   }
@@ -187,6 +190,9 @@
     /* Small, global touch: colour/BG changes settle instead of snapping. */
     transition: background-color 220ms ease, color 220ms ease;
   }
+
+  /* The fixed backdrop appears immediately. Match the text in the same frame. */
+  html.glass body { transition: none; }
 
   /* Tauri 桌面应用：禁用文本选择的拖拽干扰，但保留输入框可选 */
   body {
@@ -373,6 +379,9 @@ html.dark.wallpaper-active:not(.glass) #root > .bg-background {
     );
 }
 
+html.glass .lg-veil { background-color: hsl(var(--glass-scrim) / .31); }
+html.glass.wallpaper-active .lg-veil { background-color: hsl(var(--glass-scrim) / .54); }
+
 :is(.glass, .glass.dark) .lg-hue {
   position: absolute;
   inset: 0;
@@ -523,10 +532,16 @@ html.dark.wallpaper-active:not(.glass) #root > .bg-background {
 }
 
 /* Forms inside glass panes: translucent wells instead of opaque slabs. */
-:is(.glass, .glass.dark) input:not([type="checkbox"]):not([type="radio"]),
+:is(.glass, .glass.dark) input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"]),
 :is(.glass, .glass.dark) textarea,
 :is(.glass, .glass.dark) select {
   background-color: hsl(var(--glass-soft));
+}
+
+html.glass select option { background-color: hsl(var(--background)); color: hsl(var(--foreground)); }
+html:is(.glass, .glass.dark) :is([role="menu"], .detail-navigation) {
+  background-color: hsl(var(--glass-strong));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
 }
 
 /* On a glass page the muted strip behind segmented controls must stay
@@ -758,107 +773,6 @@ html[data-custom-accent] .sidebar-slider {
 [data-game-detail] {
   container-type: inline-size;
 }
-.detail-hero {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px 20px;
-}
-.detail-hero > :first-child {
-  flex: 1 1 16rem;
-}
-.detail-layout {
-  grid-template-columns: minmax(0, 1fr);
-}
-/* 窄栏：只显示一行紧凑概览，封面与完整统计折起来，当前标签内容更早出现。 */
-.detail-summary-compact {
-  display: flex;
-}
-.detail-summary .detail-summary-content {
-  display: none;
-}
-.detail-summary[data-expanded="true"] .detail-summary-content {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-}
-.detail-summary-content {
-  display: grid;
-  gap: 12px;
-}
-.detail-cover-frame {
-  aspect-ratio: var(--detail-cover-ratio, 3 / 4);
-  max-height: 300px;
-}
-.detail-stats {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-.detail-stats > div {
-  min-width: 0;
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: hsl(var(--muted) / 0.55);
-}
-.detail-stats > :last-child {
-  grid-column: 1 / -1;
-}
-.detail-stats dt, .detail-metadata dt {
-  color: hsl(var(--muted-foreground));
-}
-.detail-stats dt {
-  font-size: 11px;
-}
-.detail-stats dd {
-  margin-top: 2px;
-  font-size: 0.875rem;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
-}
-.detail-stats > :last-child dd {
-  font-size: 0.75rem;
-}
-.detail-metadata dd {
-  overflow-wrap: anywhere;
-}
-@container (min-width: 440px) and (max-width: 619px) {
-  /* 窄栏：展开后封面与精简统计并排，让当前标签的内容更早出现。 */
-  .detail-summary[data-expanded="true"] .detail-summary-content {
-    grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
-    align-items: start;
-  }
-  .detail-layout[data-detail-layout="landscape"] .detail-summary[data-expanded="true"] .detail-summary-content {
-    grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
-  }
-  .detail-cover-frame {
-    max-height: 220px;
-  }
-}
-/* 横版沿用双栏断点，用更多列宽展示全图，同时给分区内容预留空间。 */
-@container (min-width: 620px) {
-  .detail-layout {
-    grid-template-columns: clamp(240px, 30cqw, 320px) minmax(0, 1fr);
-  }
-  .detail-layout[data-detail-layout="landscape"] {
-    /* 右栏至少 340px，另留 12px 栏间距。 */
-    grid-template-columns: min(clamp(268px, 42cqw, 420px), calc(100% - 352px)) minmax(0, 1fr);
-  }
-  .detail-summary-compact {
-    display: none;
-  }
-  .detail-summary .detail-summary-content,
-  .detail-summary[data-expanded="true"] .detail-summary-content {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .detail-layout .detail-cover-frame {
-    /* 左栏最宽 320px、内边距后封面宽约 288px；竖版 2:3 封面高约 430px。
-       上限留在 440 是为了让 3:4 到 2:3 的竖版封面都能按原比例铺满，
-       不再因为高度先到顶而在左右留出黑边。 */
-    max-height: 440px;
-  }
-}
-
 /* 详情分区标签条：窄窗口横向滚动时不显示滚动条，避免多出一条灰杠挤在标签下面；
    触控板／Shift+滚轮和键盘 Tab 仍然能滚。 */
 .detail-tabs-scroll {
@@ -1052,7 +966,7 @@ main:has(.section-page-header) {
 .shimmer {
   position: relative;
   overflow: hidden;
-  background-color: hsl(var(--muted) / 0.7);
+  background-color: color-mix(in srgb, hsl(var(--muted)) 70%, transparent);
 }
 
 .shimmer::after {
@@ -1246,7 +1160,7 @@ main:has(.section-page-header) {
   border-radius: 0.9rem;
   background:
     linear-gradient(hsl(var(--primary) / 0.07), hsl(var(--primary) / 0.07)),
-    hsl(var(--card) / 0.96);
+    var(--toast-fill, hsl(var(--card) / 0.96));
   box-shadow:
     0 18px 40px -22px hsl(var(--primary) / 0.55),
     0 2px 8px hsl(var(--foreground) / 0.06);
@@ -1537,13 +1451,14 @@ html:not(.glass):not(.wallpaper-active) #root > .bg-background {
 }
 
 /* Toasts spring in. */
+html.glass .toast { --toast-fill: hsl(var(--glass-strong)); }
 .toast { animation-duration: 320ms; animation-timing-function: var(--ease-spring); }
 
 /* Skeleton: slightly slower, smoother sweep. */
 .shimmer::after { animation-duration: 1.9s; }
 
 /* Page title bar: subtle hairline. */
-.page-header { border-bottom: 1px solid hsl(var(--border) / 0.6); }
+.page-header { border-bottom: 1px solid color-mix(in srgb, hsl(var(--border)) 60%, transparent); }
 
 :focus-visible { outline: none; }
 
@@ -1757,6 +1672,61 @@ input:focus-visible, textarea:focus-visible {
   .game-card-star-pop { animation: star-pop 420ms var(--ease-spring); }
 }
 .game-card-star[aria-pressed="true"] { text-shadow: 0 0 10px hsl(40 95% 55% / 0.55); }
+
+/* Local feedback for navigation, controls and library actions. */
+@media (prefers-reduced-motion: no-preference) {
+  .press-wave::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    border-radius: inherit;
+    background: currentColor;
+    opacity: 0;
+  }
+  @keyframes nav-arrive {
+    from { scale: .82; rotate: -10deg; }
+    55% { scale: 1.16; rotate: 4deg; }
+    to { scale: 1; rotate: 0deg; }
+  }
+  .app-sidebar nav a[aria-current="page"] > svg {
+    animation: nav-arrive 340ms ease-out;
+  }
+  .app-sidebar nav a > span, .section-nav a {
+    transition: translate 210ms var(--ease-out-expo), background-color 160ms, color 160ms;
+  }
+  .app-sidebar nav a:active > span, .section-nav a:active { translate: 2px 0; }
+  .game-card [role="checkbox"] {
+    transition: background-color 170ms, border-color 170ms, scale 190ms var(--ease-spring);
+  }
+  .game-card [role="checkbox"][aria-checked="true"] {
+    animation: nav-arrive 270ms ease-out;
+    background: hsl(var(--primary));
+    color: hsl(var(--primary-foreground));
+  }
+  .game-card-star-pop[aria-pressed="true"] { position: relative; }
+  .game-card-star-pop[aria-pressed="true"]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border: 2px dotted currentColor;
+    border-radius: 50%;
+    pointer-events: none;
+    animation: favorite-burst 390ms ease-out both;
+  }
+  @keyframes favorite-burst {
+    from { opacity: .95; scale: .55; }
+    to { opacity: 0; scale: 1.85; }
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .app-sidebar nav a:not([aria-current]):hover > span { translate: 3px 0; }
+    .game-card [role="checkbox"]:hover { scale: 1.14; }
+    .animate-dialog-in > div:first-child > button.absolute > svg {
+      transition: rotate 260ms var(--ease-spring);
+    }
+    .animate-dialog-in > div:first-child > button.absolute:hover > svg { rotate: 90deg; }
+  }
+}
 
 @media (prefers-reduced-motion: reduce) {
   .game-card,

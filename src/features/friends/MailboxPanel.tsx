@@ -76,7 +76,7 @@ export function MailboxPanel({mail}:{mail:ReturnType<typeof useMailbox>}){
             <div className="mailroom-reader-title"><h2>{selected.title}</h2><p><GeometryIcon name="friends" className="size-3.5"/>恋页 KoiPage<span>·</span>{labels[selected.kind]}</p></div>
             <time className="mailroom-reader-date" dateTime={selected.createdAt}>{fullDate(selected.createdAt)}<span>{new Date(selected.createdAt).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})}</span></time>
           </header>
-          <div className="mailroom-reader-body">{selected.body}</div>
+          <div key={selected.id} className="mailroom-reader-body">{selected.body}</div>
           <footer className="mailroom-reader-footer"><span>官方站内邮件 · 无需回复</span><span className="mailroom-read-status"><GeometryIcon name={selected.readAt?'check':'mail'} className="size-3.5"/>{selected.readAt?'已读':'未读'}</span></footer>
         </>:<div className="mailroom-reader-empty"><GeometryIcon name="mail" className="size-12"/><h2>选择一封邮件</h2><p>在左侧查看通知和处理结果。</p></div>}
       </article>

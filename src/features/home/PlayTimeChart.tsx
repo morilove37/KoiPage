@@ -101,9 +101,11 @@ export function PlayTimeChart({ games, refreshKey }: { games: Game[]; refreshKey
         <Tabs label="游玩时长统计范围" className="w-40 max-w-full" value={period} onValueChange={value => { setPeriod(value as PlayTimePeriod); setSelectedStart(null); }} items={PERIODS.map(item => ({ value: item.value, label: UNITS[item.value] }))} />
       </div>
     </header>
-    <dl className="mt-4 grid grid-cols-3 gap-2" aria-label="日周月游玩总时长">
-      {PERIODS.map(item => <div key={item.value} className={cn("min-w-0 rounded-lg border px-2.5 py-2 motion-safe:transition-colors motion-safe:duration-160", period === item.value ? "border-primary/30 bg-primary/5" : "border-border bg-muted/20")}>
-        <dt className="text-[11px] text-muted-foreground">{item.label}</dt>
+    <dl className="home-periods mt-4 grid grid-cols-3 gap-2" aria-label="日周月游玩总时长">
+      {PERIODS.map(item => <div key={item.value} className={cn("min-w-0 rounded-lg border px-2.5 py-2 motion-safe:transition-colors motion-safe:duration-160", period === item.value && isCurrent ? "border-primary/30 bg-primary/5" : "border-border bg-muted/20")}>
+        <dt className="text-xs text-muted-foreground">
+          <button type="button" aria-pressed={period === item.value && isCurrent} onClick={() => { setAnchor(null); setPeriod(item.value); setSelectedStart(null); }}>{item.label}</button>
+        </dt>
         <dd data-period-total={item.value} data-total-seconds={!overview.loading && !overview.error ? summary[item.value].totalSeconds : undefined} className="mt-1 break-words text-sm font-semibold tabular-nums">{overview.loading || overview.error ? "—" : duration(summary[item.value].totalSeconds)}</dd>
       </div>)}
     </dl>
@@ -148,13 +150,18 @@ export function PlayTimeChart({ games, refreshKey }: { games: Game[]; refreshKey
             </div>
           </div>
         </div>
-        <p role="status" aria-live="polite" data-play-time-selection className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md bg-primary/5 px-3 py-2 text-xs"><span className="text-muted-foreground">{selected.description}</span><span className="font-semibold tabular-nums text-primary">{duration(selected.seconds)}</span></p>
+        <p role="status" aria-live="polite" data-play-time-selection className="mt-3 rounded-md bg-primary/5 px-3 py-2 text-xs">
+          <span key={selected.start} className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="text-muted-foreground">{selected.description}</span>
+            <span className="font-semibold tabular-nums text-primary">{duration(selected.seconds)}</span>
+          </span>
+        </p>
         {current.totalSeconds === 0 ? <p className="mt-2 text-center text-xs text-muted-foreground">{periodLabel}还没有已结算的游玩时长，结束游戏后会自动更新。</p> : null}
         <section aria-label={`${rangeLabel}游玩作品`} className="mt-4 border-t border-border pt-3">
           <h3 className="text-xs font-semibold">{periodLabel}游玩的作品 <span className="font-normal text-muted-foreground">· 点击查看游玩记录</span></h3>
           {current.games.length ? <ul className="mt-2 max-h-56 divide-y divide-border overflow-y-auto">{current.games.map(entry => {
             const game = gamesById.get(entry.gameId);
-            const content = <><div className="h-10 w-7 shrink-0 overflow-hidden rounded bg-muted"><CoverImage gameId={game?.id} path={game?.coverPath ?? null} thumbnail alt="" fallbackText="" className="h-full w-full object-cover" /></div><span title={game?.title} className="min-w-0 flex-1 truncate text-xs">{game?.title ?? "已移除的作品"}</span><span className="shrink-0 text-xs font-medium tabular-nums">{duration(entry.seconds)}</span></>;
+            const content = <><div className="home-mini-cover home-mini-cover-small"><CoverImage gameId={game?.id} path={game?.coverPath ?? null} thumbnail alt="" fallbackText="" className="h-full w-full object-cover" /></div><span title={game?.title} className="min-w-0 flex-1 truncate text-xs">{game?.title ?? "已移除的作品"}</span><span className="shrink-0 text-xs font-medium tabular-nums">{duration(entry.seconds)}</span></>;
             return <li key={entry.gameId} data-play-time-game={entry.gameId} data-seconds={entry.seconds}>{game ? <Link to={`/library/${game.id}?tab=history`} className="flex items-center gap-2.5 rounded px-1 py-2 hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{content}</Link> : <div className="flex items-center gap-2.5 px-1 py-2">{content}</div>}</li>;
           })}</ul> : <p className="mt-2 text-xs text-muted-foreground">此时间段暂无已结算的游玩记录。</p>}
         </section>

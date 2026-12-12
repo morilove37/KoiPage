@@ -6,7 +6,7 @@
  * 归标签管理页，跳过去才有一致的上下文。
  */
 
-import type { ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -40,6 +40,17 @@ export function TagsTab({
   newTagName, onNewTagNameChange, pendingTagNames, onPendingTagNamesChange,
   tagError, onTagErrorChange, onAddTag, tagCatalogReady, tagCatalog, saving, sectionActions, translateTag: t,
 }: TagsTabProps) {
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const choices = useMemo(() => {
+    if (!pickerOpen) return [];
+    const needle = query.trim().toLocaleLowerCase();
+    return allTags.flatMap(tag => {
+      const name = t(tag.name);
+      if (needle && !name.toLocaleLowerCase().includes(needle) && !tag.name.toLocaleLowerCase().includes(needle)) return [];
+      return [{ ...tag, name }];
+    });
+  }, [allTags, t, query, pickerOpen]);
   return (
     <Card>
       <CardHeader>
@@ -103,7 +114,8 @@ export function TagsTab({
             </div>
           ) : null}
           <div className="flex flex-col gap-2">
-            <details className="group rounded-md border border-border" data-tag-picker>
+            <details className="group rounded-md border border-border" data-tag-picker
+              onToggle={event => setPickerOpen(event.currentTarget.open)}>
               <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 rounded-md px-3 py-2 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
                 <span className="font-medium">可选标签</span>
                 <span className="text-muted-foreground">
@@ -117,15 +129,17 @@ export function TagsTab({
                   </svg>
                 </span>
               </summary>
-              <div className="flex flex-col gap-2 border-t border-border px-3 py-3">
-                <p className="text-xs text-muted-foreground">点击标签添加或移除</p>
+              {pickerOpen && <div className="flex flex-col gap-2 border-t border-border px-3 py-3">
+                <Input type="search" aria-label="搜索可选标签" placeholder="搜索名称或原名" value={query} onChange={event => setQuery(event.target.value)} />
+                <p className="text-xs text-muted-foreground">点击标签添加或移除 · {choices.length} 个</p>
                 <TagSelector
-                  allTags={allTags.map(tag => ({ ...tag, name: t(tag.name) }))}
+                  allTags={choices}
+                  className="max-h-64 overflow-y-auto overscroll-contain p-1"
                   selectedIds={selectedTagIds}
                   onChange={onSelectedTagIdsChange}
-                  emptyHint="还没有已有标签，可在上方输入名称添加。"
+                  emptyHint={query ? "没有匹配的标签" : "还没有已有标签，可在上方输入名称添加。"}
                 />
-              </div>
+              </div>}
             </details>
           </div>
         </fieldset>

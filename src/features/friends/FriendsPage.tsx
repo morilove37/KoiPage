@@ -6,7 +6,7 @@
  * `formatSyncTime()` 的 `zh-CN` 日期格式、后端返回的错误消息（`errorMessage()`
  * 原样透出），以及带用户名的长句 toast（留到后续统一处理）。
  */
-import {useCallback,useEffect,useRef,useState} from 'react';
+import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {Link,useSearchParams} from 'react-router-dom';
 import {GeometryIcon} from '@/components/ui/geometry-icon';
 import {cn} from '@/lib/utils';
@@ -74,7 +74,36 @@ export default function FriendsPage(){
   const [addQuery,setAddQuery]=useState(''),[searching,setSearching]=useState(false),[searchResults,setSearchResults]=useState<UserSearchResult[]|null>(null),[addTarget,setAddTarget]=useState<UserSearchResult|null>(null);
   const [reportTarget,setReportTarget]=useState<ReportTarget|null>(null);
   const [games,setGames]=useState<HideableGame[]>([]),[query,setQuery]=useState(''),[clock,setClock]=useState(Date.now());
-  const [friendQuery,setFriendQuery]=useState(''),[onlineOnly,setOnlineOnly]=useState(false);
+  const [friendQuery,setFriendQuery]=useState('');
+  const [presence,setPresence]=useState<'all'|'online'|'playing'>('all');
+  const [refreshing,setRefreshing]=useState(false);
+  const friendSearch=useRef<HTMLInputElement>(null);
+  const directory=useRef<HTMLDivElement>(null);
+  // Keep the visible part of a long directory in place when a filter removes rows.
+  // Reserve only the viewport remainder, never the height of the full list.
+  function changePresence(next:typeof presence){
+    const panel=directory.current;
+    const scroller=panel?.closest('main');
+    if(panel&&scroller){
+      const remaining=scroller.getBoundingClientRect().bottom-panel.getBoundingClientRect().top;
+      panel.style.minHeight=scroller.scrollTop>0?`${Math.max(0,remaining)}px`:'';
+    }
+    setPresence(next);
+  }
+  useEffect(()=>{
+    const panel=directory.current;
+    const scroller=panel?.closest('main');
+    if(!panel||!scroller||section!=='friends')return;
+    const reset=()=>{panel.style.minHeight='';};
+    const onScroll=()=>{if(scroller.scrollTop<=0)reset();};
+    scroller.addEventListener('scroll',onScroll,{passive:true});
+    window.addEventListener('resize',reset);
+    return ()=>{
+      scroller.removeEventListener('scroll',onScroll);
+      window.removeEventListener('resize',reset);
+    };
+  },[section,accountId]);
+  useEffect(()=>{setFriendQuery('');setPresence('all');},[accountId]);
   const [titleState,setTitleState]=useState<TitleState|null>(null);
   const [confirm,setConfirm]=useState<{action:'remove'|'block';user:Account}|null>(null);
   const controller=useRef<ReturnType<typeof createSnapshotController>|null>(null);
@@ -168,10 +197,33 @@ export default function FriendsPage(){
   };
   const matchingGames=games.filter(g=>!query.trim()||`${g.title}\n${g.originalTitle??''}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
   const selected=matchingGames.slice(0,200);
-  const friends=sortFriends(view?.friends??[]);
-  const filteredFriends=friends.filter(friend=>(!onlineOnly||friend.online)&&`${friend.nickname}\n${friend.username}`.toLocaleLowerCase().includes(friendQuery.trim().toLocaleLowerCase()));
+  const friends=useMemo(()=>sortFriends(view?.friends??[]),[view?.friends]);
+  const filter=view?.stale?'all':presence;
+  const matching=useMemo(()=>{
+    const term=friendQuery.trim().replace(/^@/,'').toLocaleLowerCase();
+    return friends.filter(friend=>[friend.nickname,friend.username].some(value=>value.toLocaleLowerCase().includes(term)));
+  },[friends,friendQuery]);
+  const online=matching.filter(friend=>friend.online);
+  const playing=online.filter(friend=>friend.game);
+  const filteredFriends=filter==='playing'?playing:filter==='online'?online:matching;
+  const tabs=[
+    {id:'friends',label:t('friends.tabFriends'),icon:'friends',count:0},
+    {id:'mail',label:t('friends.tabMail'),icon:'mail',count:mail.mailbox?.unread??0},
+    {id:'discover',label:t('friends.tabDiscover'),icon:'search',count:view?.incoming.length??0},
+    {id:'settings',label:t('friends.tabSettings'),icon:'settings',count:0},
+  ] as const;
+  async function refreshDirectory(){
+    setRefreshing(true);
+    try { await controller.current?.refresh(); }
+    finally { setRefreshing(false); }
+  }
+  function clearFilters(){
+    setFriendQuery('');
+    setPresence('all');
+    friendSearch.current?.focus();
+  }
   const librarySynced=formatSyncTime(status?.librarySyncedAt),historySynced=formatSyncTime(status?.historySyncedAt);
-  return <div className={'mx-auto flex max-w-7xl flex-col gap-6 p-4 sm:p-6 lg:p-8'}>
+  return <div className="friends-page mx-auto flex max-w-7xl flex-col gap-5 p-4 sm:p-6 lg:p-8">
     <header className="page-header -mx-4 -mt-4 -mb-2 flex flex-wrap items-center justify-between gap-3 px-4 pt-4 pb-2 sm:-mx-6 sm:-mt-6 sm:px-6 sm:pt-6 lg:-mx-8 lg:-mt-8 lg:px-8 lg:pt-8"><div><h1 className="text-2xl font-semibold">{t('friends.title')}</h1><p className="mt-1 text-sm text-muted-foreground">{t('friends.description')}</p></div>
       <div className="flex items-center gap-2">{account?<Button variant="outline" disabled={busy||status?.deletionPending} onClick={()=>void perform(api.logoutFriends,t('friends.logoutDone'),true)}>{t('friends.logout')}</Button>:null}</div></header>
     {!account?<div className="text-xs text-muted-foreground"><LegalDocuments/></div>:null}
@@ -185,7 +237,7 @@ export default function FriendsPage(){
       <Button size="sm" variant="outline" className="mt-3" disabled={busy} onClick={()=>void perform(api.friendsStatus)}>{t('friends.refreshConnection')}</Button>
     </section>:null}
 
-    {!status?<p role="status" className="py-8 text-center text-muted-foreground">{t('friends.loading')}</p>:!account?<Card><CardHeader><CardTitle>{t('friends.join')}</CardTitle></CardHeader><CardContent>
+    {!status?<p role="status" className="py-8 text-center text-muted-foreground">{t('friends.loading')}</p>:!account?<Card className="friends-auth"><CardHeader><CardTitle>{t('friends.join')}</CardTitle></CardHeader><CardContent>
       <div className="mb-5 flex gap-2">{(['login','register','reset'] as const).map(item=><Button key={item} size="sm" variant={mode===item?'default':'outline'} disabled={busy} onClick={()=>{setMode(item);setPassword('');setRegistrationConsent(emptyRegistrationConsent());setError('');}}>{item==='login'?t('friends.login'):item==='register'?t('friends.register'):t('friends.resetPassword')}</Button>)}</div>
       {mode==='register'?<p className="mb-4 max-w-lg text-xs leading-relaxed text-muted-foreground">{t('friends.registerNote')}</p>:null}
       <form className="grid max-w-lg gap-4" onSubmit={e=>{e.preventDefault();if(requiresConsent&&(!isRegistrationConsentValid(registrationConsent)||!isPolicyService(config?.serverUrl??''))){setError(t('friends.consentRequired'));return;}const attempt={mode,username,password,nickname,resetCode,consent:requiresConsent?registrationConsent:undefined};setPassword('');setResetCode('');void perform(()=>api.authenticateFriends(attempt),mode==='register'?t('friends.registerSuccess'):t('friends.loginSuccess'),true);}}>
@@ -196,20 +248,35 @@ export default function FriendsPage(){
         {requiresConsent?<RegistrationConsent value={registrationConsent} onChange={setRegistrationConsent} serverUrl={config?.serverUrl??''} disabled={busy}/>:null}
         <Button type="submit" disabled={busy||!config?.serverUrl||(requiresConsent&&(!isRegistrationConsentValid(registrationConsent)||!isPolicyService(config.serverUrl)))}>{busy?t('friends.processing'):mode==='login'?t('friends.submitLogin'):mode==='register'?t('friends.submitRegister'):t('friends.submitReset')}</Button>
       </form></CardContent></Card>:<>
-      <div className={'grid items-start gap-6 lg:grid-cols-[220px_minmax(0,1fr)]'}>
-        <aside className="space-y-4 lg:sticky lg:top-28">
-          <div className="rounded-2xl border border-border bg-card p-5 [.glass_&]:rounded-xl">
-            <div className="flex items-center gap-3"><Avatar user={account}/><div className="min-w-0"><p className="truncate text-sm font-semibold">{account.nickname}</p><div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1 gap-y-1"><TitleBadges titles={previewTitles}/><span className="truncate text-xs text-muted-foreground">@{account.username}</span></div></div></div>
-            <p className="mt-4 flex items-center gap-2 text-xs text-muted-foreground"><span className={cn('size-2 rounded-full ring-2 ring-background',status.connected&&!config?.invisible?'bg-emerald-500':'bg-muted-foreground/40')}/>{config?.invisible?t('friends.invisible'):status.connected?t('friends.connected'):t('friends.disconnected')}</p>
-            <div className="mt-4 border-t border-border pt-4"><p className="text-[11px] text-muted-foreground">{t('friends.friendCode')}</p><div className="mt-1 flex items-center justify-between gap-1"><code className="select-all text-xs tracking-wide">{account.friendCode}</code><Button size="sm" variant="outline" onClick={()=>void perform(async()=>{await writeText(account.friendCode);},t('friends.codeCopied'))}>{t('common.copy')}</Button></div></div>
-            <Link to="/friends/me" className={cn(buttonClassName({variant:'secondary',size:'sm'}),'mt-3 w-full justify-between px-3 text-xs')}>{t('friends.myProfile')} <span aria-hidden="true">↗</span></Link>
+      <div className="friends-hub">
+        <div className="friends-banner bg-card">
+          <div className="friends-id">
+            <Link to="/friends/me" aria-label={t('friends.myProfile')} className="friends-portrait"><Avatar user={account}/></Link>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <strong className="truncate text-lg">{account.nickname}</strong><TitleBadges titles={previewTitles}/>
+              </div>
+              <p className="flex items-center gap-2 text-xs text-muted-foreground">
+                <span className="truncate">@{account.username}</span>
+                <span className={cn('size-2 shrink-0 rounded-full',status.connected&&!config?.invisible?'bg-emerald-500':'bg-muted-foreground/40')}/>
+                <span className="shrink-0">{config?.invisible?t('friends.invisible'):status.connected?t('friends.connected'):t('friends.disconnected')}</span>
+              </p>
+            </div>
           </div>
-          <nav aria-label={t('friends.navAria')} className={'grid grid-cols-2 gap-1.5 rounded-2xl border border-border bg-card p-2 lg:grid-cols-1 [.glass_&]:rounded-xl'}>
-            {([{id:'friends',label:t('friends.tabFriends'),icon:'friends',count:0},{id:'mail',label:t('friends.tabMail'),icon:'mail',count:mail.mailbox?.unread??0},{id:'discover',label:t('friends.tabDiscover'),icon:'search',count:view?.incoming.length??0},{id:'settings',label:t('friends.tabSettings'),icon:'settings',count:0}] as const).map(item=><button key={item.id} type="button" aria-current={section===item.id?'page':undefined} onClick={()=>go(item.id)} className={cn('flex min-w-0 items-center gap-2.5 rounded-xl border px-3 py-3 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',section===item.id?'border-primary/30 bg-primary/10 font-medium text-primary':'border-transparent text-muted-foreground hover:border-border hover:bg-muted hover:text-foreground')}><GeometryIcon name={item.icon}/><span className="truncate">{item.label}</span>{item.count>0?<span className="ml-auto rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-semibold text-primary-foreground" aria-label={item.id==='mail'?t('friends.unreadMail',{count:item.count}):t('friends.pendingRequestsAria',{count:item.count})}>{item.count>99?'99+':item.count}</span>:null}</button>)}
-          </nav>
-          <p className="hidden px-3 text-xs leading-6 text-muted-foreground lg:block">{t('friends.sidebarTagline')}</p>
-        </aside>
-        <main className="min-w-0 space-y-5">
+          <div className="friends-code">
+            <div><p className="text-xs text-muted-foreground">{t('friends.friendCode')}</p><code className="select-all text-sm font-semibold tracking-wider">{account.friendCode}</code></div>
+            <Button size="sm" variant="outline" onClick={()=>void perform(async()=>{await writeText(account.friendCode);},t('friends.codeCopied'))}>{t('common.copy')}</Button>
+          </div>
+          <Link to="/friends/me" className={buttonClassName({variant:'outline'})}>{t('friends.myProfile')} <span aria-hidden="true">↗</span></Link>
+        </div>
+        <nav aria-label={t('friends.navAria')} className="friends-tabs bg-card">
+          <span aria-hidden="true" className="friends-slider" style={{transform:`translateX(${tabs.findIndex(item=>item.id===section)*100}%)`}}/>
+          {tabs.map(item=><button key={item.id} type="button" aria-current={section===item.id?'page':undefined} onClick={()=>go(item.id)}>
+            <GeometryIcon name={item.icon}/><span>{item.label}</span>
+            {item.count>0?<span className="friends-badge" aria-label={item.id==='mail'?t('friends.unreadMail',{count:item.count}):t('friends.pendingRequestsAria',{count:item.count})}>{item.count>99?'99+':item.count}</span>:null}
+          </button>)}
+        </nav>
+        <div ref={directory} key={section} data-friends-section={section} className="friends-content min-w-0 space-y-5">
           {section==='mail'?<MailboxPanel key={account.id} mail={mail}/>:null}
           {section==='settings'?<><div><h2 className="text-xl font-semibold">{t('friends.tabSettings')}</h2><p className="mt-1 text-sm text-muted-foreground">{t('friends.profileSectionDescription')}</p></div>
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
@@ -264,29 +331,68 @@ export default function FriendsPage(){
       </CardContent></Card>
           </>:null}
           {section==='friends'?<>
-      <div className="flex items-center justify-between"><div><h2 className="text-xl font-semibold">{t('friends.myFriendsTitle')}</h2><p className="mt-1 text-xs text-muted-foreground">{t('friends.friendCount',{count:friends.length})}<span className="mx-2">·</span>{view?.stale?t('friends.statusStale'):t('friends.onlineCount',{count:friends.filter(friend=>friend.online).length})}</p></div><Button size="sm" variant="outline" disabled={busy} onClick={()=>void controller.current?.refresh()}>{t('friends.refresh')}</Button></div>
-      {friends.length?<div className="flex flex-wrap items-center gap-3"><Input aria-label={t('friends.searchFriend')} placeholder={t('friends.friendSearchPlaceholder')} value={friendQuery} onChange={e=>setFriendQuery(e.target.value)} className="max-w-sm"/><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={onlineOnly} onChange={e=>setOnlineOnly(e.target.checked)}/>{t('friends.onlineOnly')}</label></div>:null}
+      <div className="friends-tools">
+        <h2 className="text-xl font-semibold">{t('friends.myFriendsTitle')} <span className="text-sm font-normal tabular-nums text-muted-foreground">{friends.length}</span></h2>
+        {friends.length?<div className="friends-search">
+          <GeometryIcon name="search"/>
+          <Input ref={friendSearch} aria-label={t('friends.searchFriend')} placeholder={t('friends.friendSearchPlaceholder')}
+            value={friendQuery} onChange={e=>setFriendQuery(e.target.value)}
+            onKeyDown={e=>{if(e.key==='Escape'&&!e.nativeEvent.isComposing&&friendQuery){e.stopPropagation();setFriendQuery('');}}}/>
+          {friendQuery?<button aria-label={t('common.clear')} type="button" onClick={()=>{setFriendQuery('');friendSearch.current?.focus();}}><GeometryIcon name="close"/></button>:null}
+        </div>:null}
+        <Button size="sm" variant="outline" disabled={busy} loading={refreshing} onClick={()=>void refreshDirectory()}>{t('friends.refresh')}</Button>
+        <Button size="sm" onClick={()=>go('discover')}><GeometryIcon name="search" className="size-4"/>{t('friends.tabDiscover')}</Button>
+      </div>
+      {friends.length?<div className="friends-filters" role="group" aria-label={t('friends.myFriendsTitle')}>
+        {([
+          ['all',t('common.all'),matching.length],
+          ['online',t('friends.online'),online.length],
+          ['playing',t('friends.playing'),playing.length],
+        ] as const).map(([id,label,count])=><button key={id} type="button" disabled={view?.stale&&id!=='all'}
+          aria-pressed={filter===id} onClick={()=>changePresence(id)}>
+          {label}<span>{view?.stale&&id!=='all'?'—':count}</span>
+        </button>)}
+      </div>:null}
       {view?.stale?<p role="status" className="text-sm text-muted-foreground">{t('friends.stale')}</p>:null}
-      {!view?<p role="status" className="rounded-lg border border-dashed border-border p-8 text-center text-sm text-muted-foreground">{error?t('friends.listUnavailable'):t('friends.listLoading')}</p>:!friends.length?<p className="rounded-lg border border-dashed border-border p-8 text-center text-sm text-muted-foreground">{t('friends.empty')}</p>:!filteredFriends.length?<p role="status" className="text-sm text-muted-foreground">{t('friends.noMatch')}</p>:<div className="grid gap-4 xl:grid-cols-2">{filteredFriends.map(friend=><div key={friend.id} className="group relative flex min-w-0 items-start gap-4 rounded-2xl border border-border bg-card p-5 transition-colors hover:border-primary/30">
-        <Link to={`/friends/${encodeURIComponent(friend.id)}`} aria-label={t('friends.viewProfileOf',{name:friend.nickname})} className="shrink-0 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><Avatar user={friend}/></Link>
-        <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 flex-wrap items-baseline gap-x-1 gap-y-1"><Link to={`/friends/${encodeURIComponent(friend.id)}`} className="truncate rounded font-medium hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{friend.nickname}</Link><TitleBadges titles={friend.titles}/><span className="truncate text-xs text-muted-foreground">@{friend.username}</span></div>
-          <p className="mt-1.5 flex items-center gap-1.5 text-xs text-muted-foreground"><span aria-hidden="true" className={cn("size-2 shrink-0 rounded-full ring-2 ring-background",friend.online&&!view.stale?"bg-emerald-500":"bg-muted-foreground/35")}/>{view.stale?t('friends.statusStale'):friend.online?friend.game?t('friends.playing'):t('friends.online'):offlineStatusLabel(friend.lastSeenAt,view,clock)}</p>
-          {!view.stale&&friend.online&&friend.game?<><p className="mt-2 break-words text-sm font-medium text-primary">{friend.game.title}</p><p className="mt-1 text-xs text-muted-foreground">{t('friends.playedThisSession',{time:formatPlayTime(elapsedSeconds(friend.game,view,clock))})}</p></>:null}
-          <div className="mt-4 flex items-center justify-between gap-3">
-            <Link to={`/friends/${encodeURIComponent(friend.id)}`} className={cn(buttonClassName({variant:'outline',size:'sm'}),'gap-1.5 pl-3 pr-2.5')}>{t('friends.openLibrary')} <span aria-hidden="true">→</span></Link>
-            <details className="relative"><summary aria-label={t('friends.manage',{name:friend.nickname})} className="flex size-7 cursor-pointer list-none items-center justify-center rounded-lg text-muted-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden"><span aria-hidden="true">•••</span></summary><div className="absolute bottom-8 right-0 z-10 flex w-36 flex-col rounded-xl border border-border bg-background p-1.5 text-foreground shadow-lg [.glass_&]:border-[hsl(var(--glass-border))] [.glass_&]:bg-[hsl(var(--glass-strong))] [.glass_&]:backdrop-blur-glass [.glass_&]:backdrop-saturate-150 [.glass_&]:shadow-glass-lg">
+      {!view?<p role="status" className="friends-empty">{error?t('friends.listUnavailable'):t('friends.listLoading')}</p>
+        :!friends.length?<div className="friends-empty"><GeometryIcon name="friends"/><p>{t('friends.empty')}</p><Button variant="outline" onClick={()=>go('discover')}>{t('friends.firstFriend')}</Button></div>
+        :!filteredFriends.length?<div className="friends-empty"><GeometryIcon name="search"/><p role="status">{t('friends.noMatch')}</p><Button variant="outline" onClick={clearFilters}>{t('common.reset')}</Button></div>
+        :<div className="friend-grid">{filteredFriends.map(friend=>{
+          const live=!view.stale&&friend.online;
+          const game=live?friend.game:null;
+          const href=`/friends/${encodeURIComponent(friend.id)}`;
+          return <article key={friend.id} data-presence={game?'playing':live?'online':'offline'} className="friend-tile bg-card">
+            <div className="friends-id">
+              <Link to={href} aria-label={t('friends.viewProfileOf',{name:friend.nickname})} className="friends-portrait"><Avatar user={friend}/></Link>
+              <div className="min-w-0">
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5"><Link to={href} title={friend.nickname} className="truncate font-semibold hover:text-primary">{friend.nickname}</Link><TitleBadges titles={friend.titles}/></div>
+                <p className="truncate text-xs text-muted-foreground">@{friend.username}</p>
+              </div>
+            </div>
+            <div className="friend-activity">
+              <p><span aria-hidden="true" className="friend-dot"/>{view.stale?t('friends.statusStale'):live?game?t('friends.playing'):t('friends.online'):offlineStatusLabel(friend.lastSeenAt,view,clock)}</p>
+              {game?<div className="friend-game">
+                <span className="friend-equalizer" aria-hidden="true"><i/><i/><i/><i/></span>
+                <div className="min-w-0"><p className="truncate text-sm font-medium" title={game.title}>{game.title}</p>
+                <p className="text-xs text-muted-foreground">{t('friends.playedThisSession',{time:formatPlayTime(elapsedSeconds(game,view,clock))})}</p></div>
+              </div>:null}
+            </div>
+          <div className="friend-actions">
+            <Link to={href}>{t('friends.openLibrary')} <GeometryIcon name="arrow-left" className="size-4 rotate-180"/></Link>
+            <details className="relative"
+              onBlur={event=>{if(!event.currentTarget.contains(event.relatedTarget))event.currentTarget.open=false;}}
+              onKeyDown={event=>{if(event.key==='Escape'){event.stopPropagation();event.currentTarget.open=false;event.currentTarget.querySelector('summary')?.focus();}}}
+              ><summary aria-label={t('friends.manage',{name:friend.nickname})} className="flex size-7 cursor-pointer list-none items-center justify-center rounded-lg text-muted-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden"><span aria-hidden="true">•••</span></summary><div className="absolute bottom-8 right-0 z-10 flex w-36 flex-col rounded-xl border border-border bg-background p-1.5 text-foreground shadow-lg [.glass_&]:border-[hsl(var(--glass-border))] [.glass_&]:bg-[hsl(var(--glass-strong))] [.glass_&]:backdrop-blur-glass [.glass_&]:backdrop-saturate-150 [.glass_&]:shadow-glass-lg">
               <button type="button" className="rounded-lg px-3 py-2 text-left text-xs hover:bg-muted" disabled={busy} onClick={()=>setReportTarget({id:friend.id,username:friend.username,nickname:friend.nickname,gameKey:null,defaultReason:'cover'})}>{t('friends.report')}</button>
               <button type="button" disabled={busy} className="rounded-lg px-3 py-2 text-left text-xs hover:bg-muted" onClick={()=>setConfirm({action:'block',user:friend})}>{t('friends.block')}</button>
               <button type="button" disabled={busy} className="rounded-lg px-3 py-2 text-left text-xs text-destructive hover:bg-destructive/5" onClick={()=>setConfirm({action:'remove',user:friend})}>{t('friends.remove')}</button>
             </div></details>
           </div>
-        </div>
-      </div>)}</div>}
+        </article>})}</div>}
       {view?.blocked.length?<details className="rounded-lg border border-border bg-card p-4"><summary className="cursor-pointer text-sm">{t('friends.blockedTitle',{count:view.blocked.length})}</summary><div className="mt-3 space-y-2">{view.blocked.map(user=><div key={user.id} className="flex items-center justify-between gap-3 text-sm"><span>{user.nickname}</span><Button size="sm" variant="ghost" disabled={busy} onClick={()=>action('unblock',user.id)}>{t('friends.unblock')}</Button></div>)}</div></details>:null}
-            {!friends.length&&view?<Button variant="outline" onClick={()=>go('discover')}>{t('friends.firstFriend')}</Button>:null}
+
           </>:null}
-        </main>
+        </div>
       </div>
     </>}
     <ConfirmDialog open={Boolean(confirm)} title={confirm?.action==='block'?t('friends.confirmBlockTitle'):t('friends.confirmRemoveTitle')} description={confirm?t('friends.confirmBlockBody',{name:confirm.user.nickname}):''} confirmText={confirm?.action==='block'?t('friends.block'):t('friends.remove')} destructive onCancel={()=>setConfirm(null)} onConfirm={()=>{if(confirm){action(confirm.action,confirm.user.id);setConfirm(null);}}}/>
