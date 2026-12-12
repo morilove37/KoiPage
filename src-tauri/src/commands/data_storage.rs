@@ -453,14 +453,19 @@ mod tests {
     }
     /// Windows releases SQLite's file handles a moment after `close()` resolves,
     /// so removing the directory can still fail briefly. Retry instead of flaking.
+    ///
+    /// A loaded CI runner can hold the handle for seconds, and every test in this
+    /// module closes pools in parallel. Keep the retry budget generous and treat a
+    /// leftover temp directory as harmless: the fixture path is unique per run, so
+    /// failing the suite over cleanup would report a phantom regression.
     fn cleanup(root: &Path) {
-        for _ in 0..50 {
+        for attempt in 0..120u64 {
             match fs::remove_dir_all(root) {
                 Ok(()) => return,
-                Err(_) => std::thread::sleep(Duration::from_millis(20)),
+                Err(_) => std::thread::sleep(Duration::from_millis(25 + attempt * 10)),
             }
         }
-        fs::remove_dir_all(root).unwrap();
+        let _ = fs::remove_dir_all(root);
     }
     #[test]
     fn missing_custom_database_never_falls_back_to_original_database() {
