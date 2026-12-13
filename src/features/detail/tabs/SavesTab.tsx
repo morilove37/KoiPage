@@ -1,3 +1,4 @@
+import { useTranslate } from "@/lib/i18n";
 /**
  * 「存档备份」分区。
  *
@@ -16,9 +17,10 @@ export interface SavesTabProps {
 }
 
 export function SavesTab({ game, onSavePathSaved }: SavesTabProps) {
+  const t = useTranslate();
   return (
     <Card>
-      <CardHeader><CardTitle>游戏存档备份</CardTitle></CardHeader>
+      <CardHeader><CardTitle>{t("saves.gameSaveBackups")}</CardTitle></CardHeader>
       <CardContent>
         <SaveBackupPanel gameId={game.id} savePath={game.savePath} onPathSaved={onSavePathSaved} />
       </CardContent>

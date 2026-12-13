@@ -73,7 +73,7 @@ pub(super) async fn resume(app: &AppHandle, password: &str, expected: &str) -> C
     inner.account = Some(account);
     inner.generation += 1;
     drop(inner);
-    remove(app, Some(expected)).await
+    remove(app, Some(expected), None).await
 }
 
 fn target_identity(
@@ -97,7 +97,7 @@ fn target_identity(
     Ok(identity.into())
 }
 
-pub(super) async fn remove(app: &AppHandle, expected_account: Option<&str>) -> CmdResult<Value> {
+pub(super) async fn remove(app: &AppHandle, expected_account: Option<&str>, email_code: Option<&str>) -> CmdResult<Value> {
     runtime::ensure(app).await;
     let state = app.state::<runtime::FriendsState>();
     let mut inner = state.inner.lock().await;
@@ -141,7 +141,7 @@ pub(super) async fn remove(app: &AppHandle, expected_account: Option<&str>) -> C
         .as_ref()
         .map(|token| token.access_token.as_str())
         .unwrap_or("receipt-status-only");
-    let mut result = api.delete_account(access, &pending.receipt).await;
+    let mut result = api.delete_account(access, &pending.receipt, email_code).await;
     // Check the receipt using the old token first; refreshing a deleted account
     // would discard the evidence needed to confirm a lost success response.
     if result
@@ -153,11 +153,19 @@ pub(super) async fn remove(app: &AppHandle, expected_account: Option<&str>) -> C
                 credentials::save(&inner.config.server_url, &next)?;
                 let next_access = next.access_token.clone();
                 inner.tokens = Some(next);
-                result = api.delete_account(&next_access, &pending.receipt).await;
+                result = api.delete_account(&next_access, &pending.receipt, email_code).await;
             }
         }
     }
     if let Err(error) = result {
+        // An explicit rejection precedes preparation. Lost responses still retain the receipt.
+        if error.0.starts_with("FRIENDS_EMAIL_CODE_INVALID:") {
+            settings_set(app.clone(), runtime::DELETE_RECEIPT_KEY.into(), None).await?;
+            inner.deletion_pending = false;
+            state.stopping.store(false, Ordering::SeqCst);
+            let _ = app.emit("friends-status-changed", inner.status());
+            return Err(error);
+        }
         inner.connected = false;
         inner.error = Some(
             "FRIENDS_DELETION_PENDING: 注销结果待确认，登录凭据已保留，请在设置中重试。".into(),

@@ -17,6 +17,30 @@ pub struct SyncValue {
     pub comment: String,
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct RemoteSubjectImages {
+    #[serde(default)]
+    pub common: String,
+    #[serde(default)]
+    pub large: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct RemoteSubject {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub name_cn: String,
+    #[serde(default)]
+    pub date: String,
+    #[serde(default)]
+    pub short_summary: String,
+    #[serde(default)]
+    pub score: Option<f64>,
+    #[serde(default)]
+    pub images: Option<RemoteSubjectImages>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RemoteCollection {
     pub subject_id: i64,
@@ -28,6 +52,8 @@ pub struct RemoteCollection {
     pub comment: String,
     #[serde(default)]
     pub private: bool,
+    #[serde(default)]
+    pub subject: Option<RemoteSubject>,
 }
 
 /// Bangumi uses JSON null for a collection without a short comment. Keep the

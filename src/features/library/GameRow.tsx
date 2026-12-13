@@ -1,3 +1,5 @@
+import { useTranslate } from "@/lib/i18n";
+import { formatLocalDate } from "../../lib/date-format.ts";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import type { HTMLAttributes, KeyboardEvent, MouseEvent, MouseEvent as ReactMouseEvent } from 'react';
@@ -59,7 +61,7 @@ function formatLastPlayed(iso: string | null): string {
   if (!iso) return "—";
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
-  return date.toLocaleDateString("zh-CN", {
+  return formatLocalDate(date, {
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
@@ -97,6 +99,7 @@ export function GameRow({
   highlightTagIds,
   searchNeedle = "",
 }: GameRowProps) {
+  const t = useTranslate();
   const favorite = isFavorite(game);
   const [starPop, setStarPop] = useState(false);
   const starPopTimer = useRef<number | null>(null);
@@ -154,7 +157,7 @@ export function GameRow({
         >
           <Highlighted text={game.title} needle={searchNeedle} />
         </Link>
-        {archived ? <Badge variant="secondary" className="shrink-0">已卸载</Badge> : null}
+        {archived ? <Badge variant="secondary" className="shrink-0">{t("detailHeader.uninstalled")}</Badge> : null}
       </div>
       {stacked ? (
         <p className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
@@ -167,7 +170,7 @@ export function GameRow({
           {!hasColumn('rating') ? (
             <>
               {!hasColumn('developer') ? <span aria-hidden="true">·</span> : null}
-              <span className="tabular-nums">评分 {formatRating(game.rating)}</span>
+              <span className="tabular-nums">{t("relations.rating")} {formatRating(game.rating)}</span>
             </>
           ) : null}
           {!hasColumn('playTime') ? (
@@ -179,7 +182,7 @@ export function GameRow({
           {!hasColumn('lastPlayed') ? (
             <>
               <span aria-hidden="true">·</span>
-              <span className="tabular-nums" title="最近游玩">{formatLastPlayed(game.lastPlayedAt)}</span>
+              <span className="tabular-nums" title={t("detailSummary.lastPlayed")}>{formatLastPlayed(game.lastPlayedAt)}</span>
             </>
           ) : null}
         </p>
@@ -207,7 +210,7 @@ export function GameRow({
                   event.stopPropagation();
                   onTagClick(tag.id);
                 }}
-                title={`按标签筛选：${tag.name}`}
+                title={t("gameCard.filterByTag", { count: tag.name })}
                 className="shrink-0 cursor-pointer rounded-full transition-[filter] duration-120 hover:brightness-110"
               >
                 {chip}
@@ -247,7 +250,7 @@ export function GameRow({
           onClick={select}
           role="checkbox"
           aria-checked={selected}
-          aria-label={`选择「${game.title}」`}
+          aria-label={t("gameCard.select", { count: game.title })}
           className={cn(
             "flex h-4 w-4 shrink-0 items-center justify-center rounded border text-[10px] font-bold",
             selected
@@ -316,8 +319,8 @@ export function GameRow({
 
       <button
         type="button"
-        title={favorite ? "取消收藏" : "加入收藏"}
-        aria-label={favorite ? `取消收藏「${game.title}」` : `收藏「${game.title}」`}
+        title={favorite ? t("gameCard.removeFromFavorites") : t("gameCard.addToFavorites")}
+        aria-label={favorite ? t("gameCard.removeFromFavorites2", { count: game.title }) : t("gameCard.addToFavorites2", { count: game.title })}
         aria-pressed={favorite}
         onClick={() => {
           if (starPopTimer.current !== null) window.clearTimeout(starPopTimer.current);
@@ -346,8 +349,8 @@ export function GameRow({
       {stacked && !selectable && onOpenContextMenu ? (
         <button
           type="button"
-          title="更多操作"
-          aria-label={`更多操作「${game.title}」`}
+          title={t("detailHeader.moreActions")}
+          aria-label={t("gameRow.moreActionsFor", { count: game.title })}
           aria-haspopup="menu"
           data-game-context-trigger
           onClick={(event) => onOpenContextMenu(game, event)}

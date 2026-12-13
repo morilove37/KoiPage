@@ -351,6 +351,7 @@ mod tests {
                     rate: v.rate,
                     comment: v.comment,
                     private: true,
+                    subject: None,
                 })
         }
     }

@@ -1478,14 +1478,16 @@ dependencies = [
 
 [[package]]
 name = "galgame-manager"
-version = "0.8.3"
+version = "0.8.4"
 dependencies = [
  "base64 0.22.1",
  "encoding_rs",
  "image",
  "lofty",
+ "quick-xml 0.42.0",
  "regex",
  "reqwest 0.12.28",
+ "ring",
  "scraper",
  "serde",
  "serde_json",
@@ -1499,6 +1501,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-sql",
  "tauri-plugin-updater",
+ "tempfile",
  "time",
  "tokio",
  "windows-sys 0.61.2",

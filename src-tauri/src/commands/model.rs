@@ -105,7 +105,10 @@ pub struct GameDetail {
 #[serde(rename_all = "camelCase")]
 pub struct GameInput {
     pub title: String,
+    #[serde(default)]
     pub install_path: String,
+    #[serde(default)]
+    pub archived: bool,
     #[serde(default)]
     pub original_title: Option<String>,
     #[serde(default)]

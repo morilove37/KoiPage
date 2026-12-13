@@ -152,7 +152,7 @@ fn request_with_token(
     Ok(request)
 }
 
-fn request(method: reqwest::Method, url: &str) -> super::CmdResult<reqwest::RequestBuilder> {
+pub(crate) fn request(method: reqwest::Method, url: &str) -> super::CmdResult<reqwest::RequestBuilder> {
     #[cfg(windows)]
     let token = crate::bangumi_sync::credentials::load()?;
     #[cfg(not(windows))]

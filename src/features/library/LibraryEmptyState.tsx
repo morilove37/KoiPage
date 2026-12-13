@@ -1,10 +1,10 @@
+import { useTranslate } from "@/lib/i18n";
 import { Button } from '@/components/ui/button';
-import { EmptyState } from '@/components/ui/card';
+import { GeometryIcon } from '@/components/ui/geometry-icon';
 
 export interface LibraryEmptyStateProps {
   /** Nothing imported at all — offer the scan flow. */
   libraryEmpty: boolean;
-  folderPage: boolean;
   customFolderView: boolean;
   /** No filter is narrowing the result, so the folder itself is empty. */
   unfiltered: boolean;
@@ -20,7 +20,6 @@ export interface LibraryEmptyStateProps {
  */
 export function LibraryEmptyState({
   libraryEmpty,
-  folderPage,
   customFolderView,
   unfiltered,
   foldersReady,
@@ -28,31 +27,51 @@ export function LibraryEmptyState({
   onPickFolderGames,
   onResetFilters,
 }: LibraryEmptyStateProps) {
-  if (libraryEmpty) {
-    return (
-      <EmptyState
-        title="游戏库还是空的"
-        description="选择一个或多个 exe，或者扫描装着 galgame 的目录。"
-        action={<Button onClick={onAddGame}>添加游戏</Button>}
-      />
-    );
-  }
+  const t = useTranslate();
+  const folderEmpty = !libraryEmpty && customFolderView && unfiltered;
+  const state = libraryEmpty
+    ? {
+        icon: 'library',
+        title: t("libraryEmptyState.yourLibraryIsEmpty"),
+        description: t("libraryEmptyState.chooseAnExecutableScanAGame"),
+        label: t("libraryEmptyState.addGame"),
+        onClick: onAddGame,
+      } as const
+    : folderEmpty
+      ? {
+          icon: 'folder',
+          title: t("libraryEmptyState.thisFolderIsEmpty"),
+          description: t("libraryEmptyState.chooseGamesFromYourLibraryTo"),
+          label: t("libraryEmptyState.addFromLibrary"),
+          onClick: onPickFolderGames,
+        } as const
+      : {
+          icon: 'search',
+          title: t("libraryEmptyState.noMatchingGames"),
+          description: t("libraryEmptyState.tryAnotherKeywordOrClearThe"),
+          label: t("libraryEmptyState.clearFilters"),
+          onClick: onResetFilters,
+        } as const;
 
-  const folderIsEmpty = folderPage && customFolderView && unfiltered;
-  const pickFolderGames = customFolderView && unfiltered;
   return (
-    <EmptyState
-      title={folderIsEmpty ? '此文件夹内暂无游戏' : '没有匹配的游戏'}
-      description={pickFolderGames ? '点击「直接添加游戏」，从库中选择游戏加入当前文件夹。' : '换个关键词，或清除当前筛选条件。'}
-      action={
-        <Button
-          variant="outline"
-          disabled={pickFolderGames && !foldersReady}
-          onClick={pickFolderGames ? onPickFolderGames : onResetFilters}
-        >
-          {pickFolderGames ? '直接添加游戏' : '清除筛选'}
-        </Button>
-      }
-    />
+    <div className="flex flex-col items-center rounded-2xl border border-border bg-gradient-to-b from-primary/5 to-transparent px-5 py-10 text-center">
+      <div className="mb-4 grid size-12 place-items-center rounded-2xl bg-primary/10 text-primary">
+        <GeometryIcon name={state.icon} className="size-6" />
+      </div>
+      <div role="status">
+        <h2 className="text-base font-semibold text-foreground">{state.title}</h2>
+        <p className="mt-1.5 max-w-md text-balance text-sm leading-6 text-muted-foreground">
+          {state.description}
+        </p>
+      </div>
+      <Button
+        className="mt-5"
+        variant={libraryEmpty || folderEmpty ? 'default' : 'outline'}
+        disabled={folderEmpty && !foldersReady}
+        onClick={state.onClick}
+      >
+        {folderEmpty && !foldersReady ? t("libraryEmptyState.updatingFolder") : state.label}
+      </Button>
+    </div>
   );
 }

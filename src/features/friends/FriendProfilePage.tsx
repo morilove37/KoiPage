@@ -1,3 +1,4 @@
+import { formatDateTime } from "../../lib/date-format.ts";
 /**
  * i18n 状态：返回链接、刷新按钮、登录/不可用空态、主页徽标、在线状态、统计三卡、
  * 公开游戏库区块标题与筛选、分页、作品卡片的固定文案、区块导航与错误分类文案都已接入 `t()`。
@@ -40,7 +41,7 @@ type Translate = (key: string, params?: Record<string, string | number>) => stri
 /** 时间格式属于本地化数据，不是界面文案，所以只把「尚未同步」这句交给字典。 */
 function syncTime(value:number|null,t:Translate){
   if(value===null||!Number.isFinite(value))return t('friends.notSynced');
-  return new Date(value*1000).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
+  return formatDateTime(new Date(value*1000),{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
 }
 
 /** 按错误码分四类文案；`t` 从调用点传入，避免在模块级写死语言。 */

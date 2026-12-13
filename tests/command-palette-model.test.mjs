@@ -30,6 +30,7 @@ const loaded = { exports: {} };
 new Function("module", "exports", "require", compiled.outputFiles[0].text)(loaded, loaded.exports, require);
 const {
   PALETTE_PAGES,
+  actionToPaletteItem,
   gameToPaletteItem,
   moveSelection,
   pageToPaletteItem,
@@ -159,4 +160,32 @@ test("gameToPaletteItem：run 触发 onOpenGame(id)", () => {
 test("gameToPaletteItem：没有开发商时 hint 为 undefined", () => {
   const entry = gameToPaletteItem({ id: 1, title: "X", developer: "" }, () => {});
   assert.equal(entry.hint, undefined);
+});
+
+test("gameToPaletteItem：传入 onLaunchGame 时绑定 secondaryRun 与提示", () => {
+  const launched = [];
+  const entry = gameToPaletteItem(
+    { id: 9, title: "千恋万花", developer: "柚子社" },
+    () => {},
+    (id) => launched.push(id),
+  );
+  assert.equal(entry.secondaryHint, "Shift+Enter 启动");
+  assert.equal(typeof entry.secondaryRun, "function");
+  entry.secondaryRun();
+  assert.deepEqual(launched, [9]);
+});
+
+test("actionToPaletteItem 与 keywords 搜索支持", () => {
+  const ran = [];
+  const act = actionToPaletteItem({
+    id: "action:backup",
+    label: "立即备份",
+    hint: "数据安全",
+    keywords: "beifen snapshot",
+    run: () => ran.push("ok"),
+  });
+  assert.equal(act.kind, "action");
+  assert.deepEqual(rankItems([act], "snapshot").map((entry) => entry.id), ["action:backup"]);
+  act.run();
+  assert.deepEqual(ran, ["ok"]);
 });

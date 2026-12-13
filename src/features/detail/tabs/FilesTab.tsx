@@ -1,3 +1,4 @@
+import { useTranslate } from "@/lib/i18n";
 /**
  * 「路径与启动」分区。
  *
@@ -35,6 +36,7 @@ export interface FilesTabProps {
 export function FilesTab({
   gameId, form, onFormChange, error, saving, choosingLauncher, onOpenInstallFolder, onOpenPatches, sectionActions,
 }: FilesTabProps) {
+  const t = useTranslate();
   const [patchSummary, setPatchSummary] = useState<{ enabled: number; total: number } | null>(null);
 
   useEffect(() => {
@@ -54,23 +56,29 @@ export function FilesTab({
     <>
       <Card>
         <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
-          <CardTitle>路径与启动</CardTitle>
-          <Button size="sm" variant="outline" onClick={onOpenInstallFolder}>打开安装目录</Button>
+          <CardTitle>{t("detailHeader.pathsAndLaunch")}</CardTitle>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={!form.installPath.trim()}
+            title={!form.installPath.trim() ? t("files.noInstallationPathSet") : undefined}
+            onClick={onOpenInstallFolder}
+          >{t("files.openInstallationFolder")} </Button>
         </CardHeader>
         <CardContent className="space-y-4">
-          <fieldset disabled={saving} className="min-w-0 space-y-3">
-            <Field label="启动文件">
+          <fieldset disabled={saving} className="detail-paths min-w-0 space-y-3">
+            <Field label={t("files.launchFile")}>
               <PathInput
-                label="可执行文件"
+                label={t("files.executable")}
                 kind="file"
                 value={form.exePath}
                 disabled={saving || choosingLauncher}
                 onChange={value => onFormChange(before => ({ ...before, exePath: value }))}
               />
             </Field>
-            <Field label="安装路径">
+            <Field label={t("files.installationPath")}>
               <PathInput
-                label="安装路径"
+                label={t("files.installationPath")}
                 kind="directory"
                 value={form.installPath}
                 disabled={saving}
@@ -78,13 +86,11 @@ export function FilesTab({
               />
             </Field>
             {isScriptPath(form.exePath) ? (
-              <p className="text-xs leading-relaxed text-muted-foreground">
-                当前使用 .bat/.cmd 启动脚本，恋页会跟踪脚本启动的游戏进程。需要转区时，请选择游戏 exe。
-              </p>
+              <p className="text-xs leading-relaxed text-muted-foreground">{t("files.koipageTracksGameProcessesStartedBy")} </p>
             ) : null}
-            <Field label="存档路径">
+            <Field label={t("files.savePath")}>
               <PathInput
-                label="存档路径"
+                label={t("files.savePath")}
                 kind="either"
                 value={form.savePath}
                 disabled={saving}
@@ -92,15 +98,15 @@ export function FilesTab({
               />
             </Field>
             <details className="rounded-lg border border-border">
-              <summary className="cursor-pointer rounded-lg px-3 py-2.5 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">高级启动设置</summary>
+              <summary className="cursor-pointer rounded-lg px-3 py-2.5 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{t("files.advancedLaunchSettings")}</summary>
               <div className="space-y-3 border-t border-border p-3">
                 <div className="grid gap-3 sm:grid-cols-2">
-                  <Field label="启动参数">
+                  <Field label={t("files.launchArguments")}>
                     <Input value={form.launchArgs} onChange={event => onFormChange(before => ({ ...before, launchArgs: event.target.value }))} />
                   </Field>
-                  <Field label="工作目录" hint="留空时使用可执行文件所在目录">
+                  <Field label={t("files.workingDirectory")} hint={t("files.defaultsToTheExecutableSFolder")}>
                     <PathInput
-                      label="工作目录"
+                      label={t("files.workingDirectory")}
                       kind="directory"
                       value={form.workdir}
                       disabled={saving}
@@ -114,7 +120,7 @@ export function FilesTab({
             </details>
           </fieldset>
           {error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null}
-          {sectionActions('files', '保存路径')}
+          {sectionActions('files', t("files.savePaths"))}
         </CardContent>
       </Card>
       <ArchivePanel key={gameId} gameId={gameId} />
@@ -123,12 +129,10 @@ export function FilesTab({
           <CardContent className="flex flex-wrap items-center justify-between gap-2 py-3 text-xs">
             <span className="text-muted-foreground">
               {patchSummary && patchSummary.total > 0
-                ? `补丁管理：已启用 ${patchSummary.enabled} 个补丁（共记录 ${patchSummary.total} 个）`
-                : '补丁管理：可查找汉化/R18/官方补丁，支持安全备份、差分与一键回滚'}
+                ? t("files.patchesEnabledOf", { count: patchSummary.enabled, v1: patchSummary.total })
+                : t("files.findTranslationR18AndOfficialPatches")}
             </span>
-            <Button size="sm" variant="outline" onClick={onOpenPatches}>
-              管理 / 查找补丁
-            </Button>
+            <Button size="sm" variant="outline" onClick={onOpenPatches}>{t("files.manageFindPatches")} </Button>
           </CardContent>
         </Card>
       ) : null}

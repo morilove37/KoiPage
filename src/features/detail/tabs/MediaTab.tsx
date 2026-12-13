@@ -6,6 +6,7 @@
  */
 
 import { GameMediaPanel } from '@/features/media/GameMediaPanel';
+import { ScreenshotGalleryPanel } from '@/features/media/ScreenshotGalleryPanel';
 import type { GameDetail } from '@/types/game';
 
 export interface MediaTabProps {
@@ -13,5 +14,10 @@ export interface MediaTabProps {
 }
 
 export function MediaTab({ game }: MediaTabProps) {
-  return <GameMediaPanel key={game.id} game={game} />;
+  return (
+    <div className="space-y-4">
+      <GameMediaPanel key={game.id} game={game} />
+      <ScreenshotGalleryPanel key={`shots-${game.id}`} gameId={game.id} />
+    </div>
+  );
 }

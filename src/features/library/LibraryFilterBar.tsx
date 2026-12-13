@@ -1,3 +1,4 @@
+import { useTranslate, currentTranslate } from "@/lib/i18n";
 /**
  * 库页筛选工具栏。
  *
@@ -35,6 +36,7 @@ import type { SearchSuggestion } from '@/features/search/suggestions';
 import type { FilterPreset, LibraryFilters, SortDirection, SortKey, ViewMode } from './preferences';
 import type { TagMatchMode } from './tag-filter';
 import { SORT_OPTIONS, STATUS_OPTIONS } from './library-sort';
+import { CreditsSyncBadge } from './CreditsSyncBadge';
 
 export interface LibraryFilterBarProps {
   folderPage: boolean;
@@ -43,6 +45,8 @@ export interface LibraryFilterBarProps {
   search: string;
   installation: LibraryFilters['installation'];
   statuses: string[];
+  personFilter: import('./usePersonFilter').PersonFilter;
+  onPersonChange: (value?: string) => void;
   developerNames: string[];
   developerOptions: ReadonlyArray<{ value: string; label: string }>;
   activeTagIds: number[];
@@ -79,6 +83,8 @@ export interface LibraryFilterBarProps {
   onSubmitSearch?: (value: string) => void;
   onForgetHistory?: (value: string) => void;
   onClearHistory?: () => void;
+  /** 分页模式下用户开始交互搜索/筛选时提前补全剩余页。 */
+  onPrepareFullLibrary?: () => void;
 }
 
 /** 空数组常量：默认值必须是稳定引用，否则每次渲染都会重算联想。 */
@@ -89,9 +95,9 @@ const EMPTY_SUGGESTIONS: SearchSuggestion[] = [];
 const SEARCH_ID_PREFIX = 'library-search';
 
 const INSTALLATION_LABELS: Record<LibraryFilters['installation'], string> = {
-  all: '全部安装状态',
-  installed: '已安装',
-  archived: '已卸载 / 已归档',
+  all: currentTranslate("libraryFilterBar.allInstallationStates"),
+  installed: currentTranslate("libraryFilterBar.installed"),
+  archived: currentTranslate("gameCard.uninstalledArchived"),
 };
 
 /** 条件 chip 的统一样式：可点 × 移除，键盘可达。 */
@@ -110,6 +116,7 @@ export const LibraryFilterBar = forwardRef<LibraryFilterBarHandle, LibraryFilter
   search,
   installation,
   statuses,
+  personFilter, onPersonChange,
   developerNames,
   developerOptions,
   activeTagIds,
@@ -144,7 +151,9 @@ export const LibraryFilterBar = forwardRef<LibraryFilterBarHandle, LibraryFilter
   onSubmitSearch,
   onForgetHistory,
   onClearHistory,
+  onPrepareFullLibrary,
 }: LibraryFilterBarProps, ref) {
+  const t = useTranslate();
   const [panelOpen, setPanelOpen] = useState(false);
   const [presetName, setPresetName] = useState('');
   const panelId = useId();
@@ -189,6 +198,7 @@ export const LibraryFilterBar = forwardRef<LibraryFilterBarHandle, LibraryFilter
     ref,
     () => ({
       focusSearch: () => {
+        onPrepareFullLibrary?.();
         const input = searchRef.current;
         if (!input) return;
         input.focus();
@@ -200,17 +210,19 @@ export const LibraryFilterBar = forwardRef<LibraryFilterBarHandle, LibraryFilter
           setPanelOpen(false);
           toggleRef.current?.focus();
         } else {
+          onPrepareFullLibrary?.();
           setPanelOpen(true);
         }
       },
     }),
-    [panelOpen, hasDropdownData, dropdown],
+    [panelOpen, hasDropdownData, dropdown, onPrepareFullLibrary],
   );
 
   /** 已启用条件的条数：筛选按钮上的数字，用户据此判断有没有漏掉的条件。 */
   const activeCount =
     (installation !== 'all' ? 1 : 0) +
     statuses.length +
+    (personFilter.value ? 1 : 0) +
     developerNames.length +
     activeTagIds.length +
     (favoriteOnly ? 1 : 0);
@@ -223,7 +235,7 @@ export const LibraryFilterBar = forwardRef<LibraryFilterBarHandle, LibraryFilter
       {/* 主行 ---------------------------------------------------------- */}
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative flex min-w-44 flex-1 flex-col">
-          <span className="sr-only">搜索</span>
+          <span className="sr-only">{t("common.search")}</span>
           <div className="relative">
             <svg
               viewBox="0 0 24 24"
@@ -243,6 +255,7 @@ export const LibraryFilterBar = forwardRef<LibraryFilterBarHandle, LibraryFilter
               className="pl-9 pr-8"
               onChange={(event) => onSearchChange(event.target.value)}
               onFocus={() => {
+                onPrepareFullLibrary?.();
                 if (hasDropdownData) dropdown.setOpen(true);
               }}
               onBlur={dropdown.close}
@@ -251,9 +264,9 @@ export const LibraryFilterBar = forwardRef<LibraryFilterBarHandle, LibraryFilter
                 // 没选中下拉项时回车 = 认可当前关键词，交给上层记入历史。
                 if (event.key === 'Enter') onSubmitSearch?.(search);
               }}
-              placeholder="搜索标题 / 原名 / 开发商 / 标签 / 笔记"
-              title="随时按 / 回到这里"
-              aria-label="搜索游戏"
+              placeholder={t("libraryFilterBar.searchTitlesOriginalTitlesDevelopersTags")}
+              title={t("libraryFilterBar.pressToFocusSearch")}
+              aria-label={t("player.searchPlaceholder")}
               role="combobox"
               aria-expanded={dropdown.open && dropdown.rows.length > 0}
               aria-controls={
@@ -269,8 +282,8 @@ export const LibraryFilterBar = forwardRef<LibraryFilterBarHandle, LibraryFilter
             {search.length > 0 ? (
               <button
                 type="button"
-                aria-label="清空搜索"
-                title="清空搜索"
+                aria-label={t("libraryFilterBar.clearSearch")}
+                title={t("libraryFilterBar.clearSearch")}
                 onClick={() => {
                   onSearchChange('');
                   searchRef.current?.focus();
@@ -305,11 +318,16 @@ export const LibraryFilterBar = forwardRef<LibraryFilterBarHandle, LibraryFilter
           variant={panelOpen || activeCount > 0 ? 'secondary' : 'outline'}
           aria-expanded={panelOpen}
           aria-controls={panelId}
-          onClick={() => (panelOpen ? closePanel() : setPanelOpen(true))}
-          title="展开筛选条件"
-        >
-          筛选
-          {activeCount > 0 ? (
+          onClick={() => {
+            if (panelOpen) {
+              closePanel();
+            } else {
+              onPrepareFullLibrary?.();
+              setPanelOpen(true);
+            }
+          }}
+          title={t("libraryFilterBar.showFilters")}
+        >{t("common.filter")} {activeCount > 0 ? (
             <span className="rounded-full bg-primary px-1.5 text-[11px] font-semibold text-primary-foreground">
               {activeCount}
             </span>
@@ -317,7 +335,7 @@ export const LibraryFilterBar = forwardRef<LibraryFilterBarHandle, LibraryFilter
         </Button>
 
         <Select
-          aria-label="排序"
+          aria-label={t("common.sort")}
           className="w-32 shrink-0"
           value={sortKey}
           onValueChange={(next) => onSortChange(next)}
@@ -329,21 +347,19 @@ export const LibraryFilterBar = forwardRef<LibraryFilterBarHandle, LibraryFilter
             variant="outline"
             onClick={onResetManualOrder}
             disabled={manualSaving}
-            title="清除所有手动位置，恢复按标题排序"
-          >
-            重置排序
-          </Button>
+            title={t("libraryFilterBar.clearManualPositionsAndSortBy")}
+          >{t("libraryFilterBar.resetOrder")} </Button>
         ) : (
           <Button
             variant="outline"
             onClick={() => onSortChange(sortKey, sortDirection === 'asc' ? 'desc' : 'asc')}
-            title={sortDirection === 'asc' ? '当前升序，点击改为降序' : '当前降序，点击改为升序'}
+            title={sortDirection === 'asc' ? t("libraryFilterBar.ascendingClickForDescending") : t("libraryFilterBar.descendingClickForAscending")}
           >
-            {sortDirection === 'asc' ? '升序 ↑' : '降序 ↓'}
+            {sortDirection === 'asc' ? t("libraryFilterBar.ascending") : t("libraryFilterBar.descending")}
           </Button>
         )}
 
-        <div role="group" aria-label="游戏库视图" className="inline-grid shrink-0 grid-cols-2 rounded-md bg-muted p-1">
+        <div role="group" aria-label={t("libraryFilterBar.libraryView")} className="inline-grid shrink-0 grid-cols-2 rounded-md bg-muted p-1">
           <span
             aria-hidden="true"
             className={cn(
@@ -375,7 +391,7 @@ export const LibraryFilterBar = forwardRef<LibraryFilterBarHandle, LibraryFilter
                   <path d="M2.5 4h11M2.5 8h11M2.5 12h11" />
                 </svg>
               )}
-              {mode === 'grid' ? '网格' : '列表'}
+              {mode === 'grid' ? t("libraryFilterBar.grid") : t("libraryFilterBar.list")}
             </button>
           ))}
         </div>
@@ -383,7 +399,7 @@ export const LibraryFilterBar = forwardRef<LibraryFilterBarHandle, LibraryFilter
 
       {/* 条件条 -------------------------------------------------------- */}
       {activeCount > 0 ? (
-        <div className="flex flex-wrap items-center gap-1.5 text-xs" aria-label="已启用的筛选条件">
+        <div className="flex flex-wrap items-center gap-1.5 text-xs" aria-label={t("libraryFilterBar.activeFilters")}>
           {installation !== 'all' ? (
             <ConditionChip
               label={INSTALLATION_LABELS[installation]}
@@ -397,6 +413,9 @@ export const LibraryFilterBar = forwardRef<LibraryFilterBarHandle, LibraryFilter
               onRemove={() => onStatusesChange(statuses.filter((item) => item !== value))}
             />
           ))}
+          {personFilter.value && (
+            <ConditionChip label={personFilter.label} onRemove={() => onPersonChange()} />
+          )}
           {developerNames.map((value) => (
             <ConditionChip
               key={value}
@@ -408,10 +427,10 @@ export const LibraryFilterBar = forwardRef<LibraryFilterBarHandle, LibraryFilter
             <button
               type="button"
               onClick={() => onTagModeChange(tagMode === 'all' ? 'any' : 'all')}
-              title="切换标签匹配方式"
+              title={t("libraryFilterBar.switchTagMatchingMode")}
               className="rounded-full border border-border px-2 py-0.5 text-muted-foreground underline-offset-2 hover:border-primary/40 hover:text-primary hover:underline"
             >
-              {tagMode === 'all' ? '同时包含' : '任一标签'}
+              {tagMode === 'all' ? t("libraryFilterBar.allTagsRequired") : t("libraryFilterBar.anyTag")}
             </button>
           ) : null}
           {activeTagIds.map((tagId) => {
@@ -419,17 +438,15 @@ export const LibraryFilterBar = forwardRef<LibraryFilterBarHandle, LibraryFilter
             return <ConditionChip key={tagId} label={name} onRemove={() => onToggleTag(tagId)} />;
           })}
           {favoriteOnly ? (
-            <ConditionChip label="仅收藏" onRemove={() => onFavoriteOnlyChange(false)} />
+            <ConditionChip label={t("libraryFilterBar.favoritesOnly")} onRemove={() => onFavoriteOnlyChange(false)} />
           ) : null}
           <Button
             variant="ghost"
             size="sm"
             className="h-6 px-2 text-xs"
             onClick={onResetFilters}
-            title="清除全部筛选条件"
-          >
-            清除全部
-          </Button>
+            title={t("libraryFilterBar.clearAllFilters")}
+          >{t("libraryFilterBar.clearAll")} </Button>
         </div>
       ) : null}
 
@@ -438,7 +455,7 @@ export const LibraryFilterBar = forwardRef<LibraryFilterBarHandle, LibraryFilter
       <div
         id={panelId}
         ref={panelRef}
-        aria-label="筛选条件"
+        aria-label={t("libraryFilterBar.filters")}
         className="flex flex-col gap-3 rounded-xl border border-border/80 bg-card/90 p-4 shadow-sm"
         onKeyDown={(event) => {
           if (event.key === 'Escape') {
@@ -449,14 +466,14 @@ export const LibraryFilterBar = forwardRef<LibraryFilterBarHandle, LibraryFilter
       >
         <div className="flex flex-wrap items-end gap-2">
           <LabeledSelect
-            label="安装状态"
+            label={t("libraryFilterBar.installationStatus")}
             className="w-36 gap-1"
             value={installation}
             onValueChange={onInstallationChange}
             options={[
-              { value: 'all', label: '全部安装状态' },
-              { value: 'installed', label: '已安装' },
-              { value: 'archived', label: '已卸载 / 已归档' },
+              { value: 'all', label: t("libraryFilterBar.allInstallationStates") },
+              { value: 'installed', label: t("libraryFilterBar.installed") },
+              { value: 'archived', label: t("gameCard.uninstalledArchived") },
             ]}
           />
 
@@ -464,18 +481,18 @@ export const LibraryFilterBar = forwardRef<LibraryFilterBarHandle, LibraryFilter
               库页本体则用多选，允许一次勾选多个状态。 */}
           {folderPage && lockedStatus ? (
             <LabeledSelect
-              label="状态"
+              label={t("common.status")}
               className="w-32 gap-1"
               value={lockedStatus}
               disabled
               onValueChange={(value) => onStatusesChange(value ? [value] : [])}
-              options={[...STATUS_OPTIONS, ...(lockedStatus === 'waiting' ? [{ value: 'waiting', label: '待开始' }] : [])]}
+              options={[...STATUS_OPTIONS, ...(lockedStatus === 'waiting' ? [{ value: 'waiting', label: t("home.statUpNext") }] : [])]}
             />
           ) : (
             <MultiSelect
-              label="状态"
+              label={t("common.status")}
               className="w-32"
-              allLabel="全部状态"
+              allLabel={t("collectionImport.allStatuses")}
               values={statuses}
               onValuesChange={onStatusesChange}
               options={STATUS_OPTIONS.slice(1).map((option) => ({ value: option.value, label: option.label }))}
@@ -483,18 +500,30 @@ export const LibraryFilterBar = forwardRef<LibraryFilterBarHandle, LibraryFilter
           )}
 
           <MultiSelect
-            label="开发商"
+            label={t("libraryFilterBar.staffVoiceActor")}
+            className="w-52"
+            allLabel={t("libraryFilterBar.allPeople")}
+            searchable
+            values={personFilter.value ? [personFilter.value] : []}
+            onValuesChange={next => onPersonChange(next[next.length - 1])}
+            options={personFilter.options}
+          />
+          {/* 人物数据是后台逐部抓取的：这里给出进度与一键重刷入口，
+              用户不必挨个点进游戏等它自己补。 */}
+          <CreditsSyncBadge />
+          <MultiSelect
+            label={t("info.developer")}
             className="w-40"
-            allLabel="全部开发商"
+            allLabel={t("libraryFilterBar.allDevelopers")}
             values={developerNames}
             onValuesChange={onDevelopersChange}
             options={developerOptions}
           />
 
           <MultiSelect
-            label="标签"
+            label={t("tags.headerTag")}
             className="w-44"
-            allLabel="全部标签"
+            allLabel={t("libraryFilterBar.allTags")}
             searchable
             values={activeTagIds.map(String)}
             onValuesChange={(next) => onActiveTagIdsChange(next.map(Number))}
@@ -505,14 +534,10 @@ export const LibraryFilterBar = forwardRef<LibraryFilterBarHandle, LibraryFilter
             variant={favoriteOnly ? 'default' : 'outline'}
             onClick={() => onFavoriteOnlyChange((current) => !current)}
             aria-pressed={favoriteOnly}
-          >
-            ★ 仅收藏
-          </Button>
+          >{t("libraryFilterBar.favoritesOnly2")} </Button>
 
           {hasFilters ? (
-            <Button variant="ghost" onClick={onResetFilters}>
-              清除筛选
-            </Button>
+            <Button variant="ghost" onClick={onResetFilters}>{t("libraryEmptyState.clearFilters")} </Button>
           ) : null}
         </div>
 
@@ -520,11 +545,11 @@ export const LibraryFilterBar = forwardRef<LibraryFilterBarHandle, LibraryFilter
             不再占掉工具栏一整行。 --------------------------------- */}
         <div className="flex flex-col gap-2 border-t border-border pt-3">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-medium text-muted-foreground">常用筛选</span>
+            <span className="text-xs font-medium text-muted-foreground">{t("home.presets")}</span>
             <Input
               className="w-40"
-              aria-label="筛选名称"
-              placeholder="给当前筛选起个名字"
+              aria-label={t("libraryFilterBar.filterName")}
+              placeholder={t("libraryFilterBar.nameThisFilter")}
               maxLength={40}
               value={presetName}
               onChange={(event) => setPresetName(event.target.value)}
@@ -541,9 +566,7 @@ export const LibraryFilterBar = forwardRef<LibraryFilterBarHandle, LibraryFilter
                 onSavePreset(presetName);
                 setPresetName('');
               }}
-            >
-              保存当前筛选
-            </Button>
+            >{t("libraryFilterBar.saveCurrentFilter")} </Button>
           </div>
           {presets.length > 0 ? (
             <div className="flex flex-wrap items-center gap-1.5">
@@ -555,7 +578,7 @@ export const LibraryFilterBar = forwardRef<LibraryFilterBarHandle, LibraryFilter
                   <button
                     type="button"
                     className="hover:text-primary"
-                    title="应用这个常用筛选"
+                    title={t("libraryFilterBar.applySavedFilter")}
                     onClick={() => onApplyPreset(preset.filters)}
                   >
                     {preset.name}
@@ -563,7 +586,7 @@ export const LibraryFilterBar = forwardRef<LibraryFilterBarHandle, LibraryFilter
                   <button
                     type="button"
                     className="text-muted-foreground hover:text-destructive"
-                    aria-label={`删除筛选 ${preset.name}`}
+                    aria-label={t("libraryFilterBar.deleteFilter", { count: preset.name })}
                     onClick={() => onDeletePreset(preset.name)}
                   >
                     ×
@@ -572,7 +595,7 @@ export const LibraryFilterBar = forwardRef<LibraryFilterBarHandle, LibraryFilter
               ))}
             </div>
           ) : (
-            <p className="text-xs text-muted-foreground">还没有常用筛选。调好条件后在上面命名保存。</p>
+            <p className="text-xs text-muted-foreground">{t("libraryFilterBar.noSavedFiltersSetTheFilters")}</p>
           )}
         </div>
       </div>
@@ -582,6 +605,7 @@ export const LibraryFilterBar = forwardRef<LibraryFilterBarHandle, LibraryFilter
 });
 
 function ConditionChip({ label, onRemove }: { label: string; onRemove: () => void }) {
+  const t = useTranslate();
   return (
     <span className={CHIP_CLASS}>
       <span className="max-w-40 truncate" title={label}>
@@ -589,7 +613,7 @@ function ConditionChip({ label, onRemove }: { label: string; onRemove: () => voi
       </span>
       <button
         type="button"
-        aria-label={`移除条件 ${label}`}
+        aria-label={t("libraryFilterBar.removeFilter", { count: label })}
         onClick={onRemove}
         className="text-muted-foreground hover:text-destructive"
       >

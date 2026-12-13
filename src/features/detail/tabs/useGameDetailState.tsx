@@ -1,3 +1,5 @@
+import { GAME_STATUS_I18N_KEYS } from "@/features/i18n/status-label";
+import { useTranslate } from "@/lib/i18n";
 /**
  * GameDetailPage 的状态与副作用集合。
  *
@@ -37,7 +39,7 @@ import {
 import { useAppStore } from "@/store/app";
 import { useLocalizedTags } from "@/lib/localization";
 import { roundRating } from "@/lib/rating";
-import { GAME_STATUS_LABELS, isFavorite } from "@/types/game";
+import { isFavorite } from "@/types/game";
 import type { GameDetail, GamePatch, GameStatus, PlaySession, Tag } from "@/types/game";
 
 import { detailFields, detailPatchFor, launchPathUnavailable } from "../detail-edits";
@@ -49,6 +51,7 @@ import { detailTabs, requestedTab } from "./shared";
 import type { DetailTab } from "./shared";
 
 export function useGameDetailState() {
+  const t = useTranslate();
   const { id } = useParams<{ id: string }>();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
@@ -119,7 +122,7 @@ export function useGameDetailState() {
   const tagCatalog = useDetailTags(needsTags ? gameId : null, game?.tags);
   const allTags = tagCatalog.tags;
   const tagCatalogReady = !tagCatalog.loading && tagCatalog.error === null;
-  const { t } = useLocalizedTags(needsTags && allTags.length > 0);
+  const { t: translateTag } = useLocalizedTags(needsTags && allTags.length > 0);
   const visibleHistory = !loading && game?.id === gameId && tab === "history";
   const historyResult = sessionResult?.gameId === gameId ? sessionResult : null;
   const historySettled = historyResult?.revision === sessionRevision;
@@ -201,7 +204,7 @@ export function useGameDetailState() {
   const load = useCallback(async () => {
     const request = ++loadRequest.current;
     if (!Number.isFinite(gameId)) {
-      setError(`无效的游戏 ID：${id ?? ""}`);
+      setError(t("useGameDetailState.invalidGameID", { count: id ?? "" }));
       setLoading(false);
       return;
     }
@@ -232,7 +235,7 @@ export function useGameDetailState() {
         }
       }
     }
-  }, [gameId, id, refreshSavedGame]);
+  }, [gameId, id, refreshSavedGame, t]);
 
   useEffect(() => {
     const requestRef = loadRequest;
@@ -315,14 +318,14 @@ export function useGameDetailState() {
     if (saving || !tagCatalogReady) return;
     const name = newTagName.trim();
     if (!name) {
-      setTagError("请输入标签名称。");
+      setTagError(t("useGameDetailState.enterATagName"));
       return;
     }
     const key = name.toLowerCase();
     const original = allTags.find(tag => tag.name.toLowerCase() === key);
-    const translated = allTags.filter(tag => t(tag.name).toLowerCase() === key);
+    const translated = allTags.filter(tag => translateTag(tag.name).toLowerCase() === key);
     if (!original && translated.length > 1) {
-      setTagError("多个已有标签显示为这个名称，请在下方选择对应标签。");
+      setTagError(t("useGameDetailState.severalTagsShareThisNameSelect"));
       return;
     }
     const existing = original ?? translated[0];
@@ -392,14 +395,14 @@ export function useGameDetailState() {
     if (!game || !form || saving || statusPending.current) return;
     if (section === "tags" && !tagCatalogReady) return;
     if (section === "info") {
-      if (!form.title.trim()) { setError("标题不能为空。"); return; }
+      if (!form.title.trim()) { setError(t("useGameDetailState.titleIsRequired")); return; }
       const rating = Number(form.rating);
       if (form.rating.trim() && (!Number.isFinite(rating) || rating < 0 || rating > 10)) {
-        setError("评分必须是 0-10 的数字，支持小数。");
+        setError(t("useGameDetailState.enterARatingFrom0To"));
         return;
       }
     }
-    if (section === "files" && !form.installPath.trim()) { setError("安装路径不能为空。"); return; }
+    if (section === "files" && !installation.archived && !form.installPath.trim()) { setError(t("useGameDetailState.installationPathIsRequired")); return; }
     const patch = detailPatchFor(buildPatch() ?? {}, section);
     if (!Object.keys(patch).length) return;
 
@@ -422,7 +425,7 @@ export function useGameDetailState() {
         resetDraft(section, { ...updated, tags: game.tags });
         if (section === "info") closeInfoEditor();
       }
-      toast("已保存。");
+      toast(t("useGameDetailState.saved"));
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
@@ -450,13 +453,13 @@ export function useGameDetailState() {
       setGame(current => current?.id === updated.id ? { ...current, ...updated } : current);
       if (formBaseline.current) formBaseline.current = { ...formBaseline.current, twodfanId: subjectId };
       setForm(current => current ? { ...current, twodfanId: subjectId } : current);
-      toast("已绑定 2DFan 作品。");
+      toast(t("useGameDetailState.item2dfanGameLinked"));
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
       setSaving(false);
     }
-  }, [gameId, toast]);
+  }, [gameId, toast, t]);
 
   async function chooseLaunchFile() {
     if (!game || choosingLauncher) return;
@@ -465,9 +468,9 @@ export function useGameDetailState() {
     setError(null);
     try {
       const path = await open({
-        title: "选择游戏启动文件",
+        title: t("useGameDetailState.chooseTheGameExecutable"),
         defaultPath: game.installPath || undefined,
-        filters: [{ name: "可执行文件或启动脚本", extensions: ["exe", "bat", "cmd"] }],
+        filters: [{ name: t("ui.fileFilter"), extensions: ["exe", "bat", "cmd"] }],
       });
       if (typeof path === "string") setForm(current => current ? { ...current, exePath: path } : current);
     } catch (cause) {
@@ -498,7 +501,7 @@ export function useGameDetailState() {
     try {
       const queue = await backlogAdd(game.id);
       applyQueuedGameIdsWrite(queue);
-      toast(`已把「${game.title}」加入待玩队列。`);
+      toast(t("useGameDetailState.addedToYourBacklog", { count: game.title }));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
@@ -526,9 +529,9 @@ export function useGameDetailState() {
       setGame(current => current?.id === gameId
         ? { ...current, status: updated.status, updatedAt: updated.updatedAt }
         : current);
-      toast(`状态已更新为「${GAME_STATUS_LABELS[updated.status]}」。`);
+      toast(t("useGameDetailState.statusChangedTo", { count: t(GAME_STATUS_I18N_KEYS[updated.status]) }));
     } catch (cause) {
-      setError(`状态保存失败：${cause instanceof Error ? cause.message : String(cause)}`);
+      setError(t("useGameDetailState.couldNotSaveStatus", { count: cause instanceof Error ? cause.message : String(cause) }));
     } finally {
       statusPending.current = false;
       setStatusSaving(false);
@@ -572,7 +575,7 @@ export function useGameDetailState() {
     setMetadataOpen(false);
     if (!metadataDirty) return;
     setMetadataDirty(false);
-    toast("已更新资料。");
+    toast(t("useGameDetailState.detailsUpdated"));
     void load();
   };
 
@@ -604,9 +607,9 @@ export function useGameDetailState() {
   const sectionActions = (section: DetailSection, label: string) => {
     const changed = Object.keys(detailPatchFor(draftPatch, section)).length > 0;
     return <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
-      <span className="text-xs text-muted-foreground" aria-live="polite">{changed ? "有未保存的修改" : ""}</span>
+      <span className="text-xs text-muted-foreground" aria-live="polite">{changed ? t("gameDetail.unsavedChanges") : ""}</span>
       <div className="flex gap-2">
-        <Button size="sm" variant="outline" disabled={saving || (section !== "info" && !changed)} onClick={() => cancelEdits(section)}>取消</Button>
+        <Button size="sm" variant="outline" disabled={saving || (section !== "info" && !changed)} onClick={() => cancelEdits(section)}>{t("common.cancel")}</Button>
         <Button size="sm" loading={saving} disabled={!changed || statusSaving || (section === "tags" && !tagCatalogReady)} onClick={() => void save(section)}>{label}</Button>
       </div>
     </div>;
@@ -619,7 +622,7 @@ export function useGameDetailState() {
     launcher, tab, selectTab, contentRef, tabsRef, moreActions, editButton,
     editingInfo, setEditingInfo, expandedDescription, setExpandedDescription,
     expandedTags, setExpandedTags, description, longDescription, previewTags, visibleTags,
-    hiddenTagCount, needsTags, tagCatalog, tagCatalogReady, t, tags, allTags,
+    hiddenTagCount, needsTags, tagCatalog, tagCatalogReady, translateTag, tags, allTags,
     selectedTagIds, setSelectedTagIds, newTagName, setNewTagName, pendingTagNames,
     setPendingTagNames, tagError, setTagError, addTag, sectionActions, pathState,
     needsLauncher, goBack, changeStatus, toggleFavorite, openMetadata, closeMetadata,

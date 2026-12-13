@@ -1,3 +1,4 @@
+import { useTranslate } from "@/lib/i18n";
 /**
  * 详情页八个分区的公共零件。
  *
@@ -17,11 +18,12 @@ export function requestedTab(params: URLSearchParams): DetailTab {
 }
 
 export function DetailLoadStatus({ label, error, onRetry }: { label: string; error: string | null; onRetry: () => void }) {
+  const t = useTranslate();
   if (error === null) return <p role="status" className="text-xs text-muted-foreground">{label}</p>;
   return (
     <div className="flex flex-wrap items-center gap-2">
       <p role="alert" className="text-xs text-destructive">{error}</p>
-      <Button size="sm" variant="outline" onClick={onRetry}>重试</Button>
+      <Button size="sm" variant="outline" onClick={onRetry}>{t("common.retry")}</Button>
     </div>
   );
 }

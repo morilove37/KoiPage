@@ -1,7 +1,11 @@
 {
-  "version": "2026-11-16.1",
-  "effectiveDate": "2026-11-15",
+  "version": "2026-12-12.1",
+  "effectiveDate": "2026-12-12",
   "legacyDirectConsentVersion": "2026-11-14.1",
+  "compatiblePolicyVersions": [
+    "2026-11-16.1",
+    "2026-11-14.1"
+  ],
   "operator": "恋页开发者",
   "contactEmail": "3375482795@qq.com",
   "recipient": "恋页开发者自托管服务；雨云香港服务器基础设施",

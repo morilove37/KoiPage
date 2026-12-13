@@ -1,3 +1,4 @@
+import { useTranslate } from "@/lib/i18n";
 import { BackButton } from '@/components/ui/back-button';
 
 import { FolderPanel } from './FolderPanel';
@@ -65,6 +66,7 @@ export function LibraryFolderSection({
   onOpenStatusFolder,
   onOpenSociety,
 }: LibraryFolderSectionProps) {
+  const t = useTranslate();
   return (
     <>
       <FolderPanel
@@ -85,27 +87,27 @@ export function LibraryFolderSection({
       />
       {customFolderView ? (
         childFolders.length ? (
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-3" aria-label="子文件夹">
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,200px),1fr))] gap-4" aria-label={t("libraryFolder.subfolders")}>
             {childFolders.map((folder) => (
               <FolderTile
                 key={folder.id}
                 name={folder.name}
                 count={folderStats.get(folder.id)?.gameCount ?? 0}
                 interaction={dropProps(folder.id)}
-                description={`${folderStats.get(folder.id)?.childCount ?? 0} 个子文件夹 · 共 ${folderStats.get(folder.id)?.gameCount ?? 0} 部游戏`}
+                description={t("libraryFolder.subfolders2", { count: folderStats.get(folder.id)?.childCount ?? 0 })}
                 onClick={() => onOpenFolder(folder.id)}
               />
             ))}
           </div>
         ) : null
       ) : folderOverview && folderTab === 'status' ? (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-3">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,200px),1fr))] gap-4">
           {statusFolders.map((folder) => (
-            <FolderTile key={folder.value} name={folder.name} count={folder.count} onClick={() => onOpenStatusFolder(folder.value)} />
+            <FolderTile key={folder.value} name={folder.name} count={folder.count} status={folder.value} total={gameCount} onClick={() => onOpenStatusFolder(folder.value)} />
           ))}
         </div>
       ) : folderOverview ? (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-3">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,200px),1fr))] gap-4">
           {societyFolders.map((folder) => (
             <SocietyFolderTile
               key={folder.value}
@@ -115,15 +117,15 @@ export function LibraryFolderSection({
               onClick={() => onOpenSociety(folder.value)}
             />
           ))}
-          {!loading && gameCount === 0 ? <p className="text-sm text-muted-foreground">添加游戏后，会自动按社团分类。</p> : null}
+          {!loading && gameCount === 0 ? <p className="text-sm text-muted-foreground">{t("libraryFolder.gamesAreGroupedByStudioAutomatically")}</p> : null}
         </div>
       ) : folderTab === 'society' ? (
         <div className="flex items-center gap-3">
-          <BackButton onClick={onSocietyTab}>返回社团</BackButton>
+          <BackButton onClick={onSocietyTab}>{t("libraryFolder.backToStudios")}</BackButton>
         </div>
       ) : folderTab === 'status' ? (
         <div className="flex items-center gap-3">
-          <BackButton onClick={onStatusTab}>返回游玩状态</BackButton>
+          <BackButton onClick={onStatusTab}>{t("libraryFolder.backToPlayStatus")}</BackButton>
         </div>
       ) : null}
     </>

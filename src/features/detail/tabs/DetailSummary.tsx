@@ -1,3 +1,4 @@
+import { useTranslate } from "@/lib/i18n";
 import type { CSSProperties, ReactNode } from 'react';
 import { CoverImage } from '@/components/ui/cover-image';
 import { GeometryIcon } from '@/components/ui/geometry-icon';
@@ -46,6 +47,7 @@ function Horizon() {
 }
 
 export function DetailSummary({ game, reading, landscape, ratio, cropOverlay, cropControls, onDimensions, onHistory, children }: DetailSummaryProps) {
+  const t = useTranslate();
   return (
     <section className="detail-hero bg-card" data-detail-toolbar data-reading={reading} data-detail-layout={landscape ? 'landscape' : 'portrait'}
       style={{ '--detail-cover-ratio': ratio } as CSSProperties}>
@@ -69,16 +71,16 @@ export function DetailSummary({ game, reading, landscape, ratio, cropOverlay, cr
       </div>
       <dl data-detail-records className="detail-stats">
         <div>
-          <dt><GeometryIcon name="clock"/>游玩时长</dt>
+          <dt><GeometryIcon name="clock"/>{t("detailSummary.playtime")}</dt>
           <dd>{formatPlayTime(game.playTimeSeconds)}</dd>
         </div>
         <div>
-          <dt><GeometryIcon name="heart"/>评分</dt>
-          <dd>{game.rating === null ? '未评分' : formatRating(game.rating)}</dd>
+          <dt><GeometryIcon name="heart"/>{t("relations.rating")}</dt>
+          <dd>{game.rating === null ? t("friends.unrated") : formatRating(game.rating)}</dd>
         </div>
         <div>
-          <dt><GeometryIcon name="history"/>最近游玩</dt>
-          <dd><button type="button" onClick={onHistory} title="查看游玩历史">
+          <dt><GeometryIcon name="history"/>{t("detailSummary.lastPlayed")}</dt>
+          <dd><button type="button" onClick={onHistory} title={t("detailSummary.viewPlayHistory")}>
             {formatDateTime(game.lastPlayedAt)} <GeometryIcon name="arrow-left" className="rotate-180"/>
           </button></dd>
         </div>
@@ -86,7 +88,7 @@ export function DetailSummary({ game, reading, landscape, ratio, cropOverlay, cr
       <div className="detail-actions">
         {children}
         <details className="detail-cover-menu">
-          <summary><GeometryIcon name="settings" className="size-4"/>封面设置</summary>
+          <summary><GeometryIcon name="settings" className="size-4"/>{t("detailSummary.coverSettings")}</summary>
           <CoverControls gameId={game.id} sourcePath={game.coverPath} title={game.title} cropControls={cropControls} />
         </details>
       </div>

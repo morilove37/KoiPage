@@ -1,3 +1,4 @@
+import { useTranslate } from "@/lib/i18n";
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Button } from "@/components/ui/button";
@@ -39,6 +40,7 @@ async function savedPosition(mediaId: number): Promise<number> {
 }
 
 export default function SoundtrackPlayer() {
+  const t = useTranslate();
   const soundtrack = useSoundtrack();
   const track = soundtrack.tracks[soundtrack.index];
   const { request, pauseVersion, playPauseVersion, toggleVersion } = soundtrack;
@@ -202,13 +204,13 @@ export default function SoundtrackPlayer() {
 
   if (!track) return null;
   const percentage = duration ? Math.min(100, (position / duration) * 100) : 0;
-  const playLabel = soundtrack.playing ? "暂停" : "播放";
+  const playLabel = soundtrack.playing ? t("player.pause") : t("player.play");
   const canStep = (direction: -1 | 1) => nextTrackIndex(soundtrack.index, soundtrack.tracks.length, direction, soundtrack.loop) !== null;
   const currentLine = activeLine(lyrics, position);
   const lyricsAvailable = track.source === "file";
 
   return (
-    <section aria-label="原声带播放器" className="shrink-0 space-y-1.5 border-t border-border bg-card px-3 pb-2 pt-2 sm:px-5">
+    <section aria-label={t("app.soundtrackPlayer")} className="shrink-0 space-y-1.5 border-t border-border bg-card px-3 pb-2 pt-2 sm:px-5">
       <audio
         ref={audioRef}
         preload="metadata"
@@ -239,7 +241,7 @@ export default function SoundtrackPlayer() {
           if (!audio.getAttribute("src")) return;
           soundtrack.setPlaying(false);
           if (!compatible && canRetryLocalDecode(audio.error?.code)) setCompatibleRequest(request);
-          else setError("音频无法播放。");
+          else setError(t("soundtrackPlayer.cannotPlayAudio"));
         }}
       />
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -248,23 +250,20 @@ export default function SoundtrackPlayer() {
           {/* The bar outlives the page: name the game *and* the album so a track
               from another title is never mistaken for the one on screen. */}
           <p className="truncate text-xs text-muted-foreground" data-playing-game={track.gameId} title={[trackGameTitle, track.album].filter(Boolean).join(" · ")}>
-            {[trackGameTitle, track.album].filter(Boolean).join(" · ") || "游戏原声带"}
-            {playingOtherGame ? <span className="text-primary"> · 正在播放另一部作品</span> : null}
+            {[trackGameTitle, track.album].filter(Boolean).join(" · ") || t("gameMedia.gameSoundtrack")}
+            {playingOtherGame ? <span className="text-primary"> {t("soundtrackPlayer.playingADifferentGame")}</span> : null}
           </p>
         </div>
         <div className="flex items-center gap-1">
           <Button size="sm" variant="ghost" disabled={!canStep(-1)} onClick={() => soundtrack.step(-1)}>
-            <GeometryIcon name="skip-prev" className="size-4" />上一首
-          </Button>
+            <GeometryIcon name="skip-prev" className="size-4" />{t("player.previous")} </Button>
           <Button size="icon" aria-label={playLabel} title={playLabel} disabled={preparing} onClick={soundtrack.togglePlayback}>
             <GeometryIcon name={soundtrack.playing ? "pause" : "play"} />
           </Button>
           <Button size="sm" variant="ghost" disabled={!canStep(1)} onClick={() => soundtrack.step(1)}>
-            <GeometryIcon name="skip-next" className="size-4" />下一首
-          </Button>
+            <GeometryIcon name="skip-next" className="size-4" />{t("player.next")} </Button>
           <Button size="sm" variant={soundtrack.loop ? "secondary" : "ghost"} aria-pressed={soundtrack.loop} onClick={soundtrack.toggleLoop}>
-            <GeometryIcon name="repeat" className="size-4" />循环
-          </Button>
+            <GeometryIcon name="repeat" className="size-4" />{t("player.repeat")} </Button>
           {lyricsAvailable ? (
             <Button
               size="sm"
@@ -272,17 +271,15 @@ export default function SoundtrackPlayer() {
               aria-pressed={showLyrics}
               aria-expanded={showLyrics}
               onClick={() => setShowLyrics((current) => !current)}
-            >
-              歌词
-            </Button>
+            >{t("player.lyrics")} </Button>
           ) : null}
         </div>
         <div className="ml-auto flex items-center gap-1">
-          <Button size="icon" variant="ghost" aria-label={volume ? "静音" : "取消静音"} onClick={() => setAudioVolume(volume ? 0 : previousVolume.current)}>
+          <Button size="icon" variant="ghost" aria-label={volume ? t("soundtrackPlayer.mute") : t("soundtrackPlayer.unmute")} onClick={() => setAudioVolume(volume ? 0 : previousVolume.current)}>
             <GeometryIcon name="volume" className={volume ? "size-4" : "size-4 opacity-45"} />
           </Button>
-          <input type="range" min={0} max={1} step={0.01} value={volume} aria-label="音量" className="w-14 cursor-pointer accent-primary sm:w-20" onChange={(event) => setAudioVolume(Number(event.target.value))} />
-          <Button size="icon" variant="ghost" onClick={soundtrack.close} aria-label="关闭原声带播放器" title="关闭播放器"><GeometryIcon name="close" className="size-4" /></Button>
+          <input type="range" min={0} max={1} step={0.01} value={volume} aria-label={t("player.volume")} className="w-14 cursor-pointer accent-primary sm:w-20" onChange={(event) => setAudioVolume(Number(event.target.value))} />
+          <Button size="icon" variant="ghost" onClick={soundtrack.close} aria-label={t("soundtrackPlayer.closeSoundtrackPlayer")} title={t("mediaPreview.closePlayer")}><GeometryIcon name="close" className="size-4" /></Button>
         </div>
       </div>
       <div className="flex items-center gap-2 text-[11px] tabular-nums text-muted-foreground">
@@ -294,7 +291,7 @@ export default function SoundtrackPlayer() {
           step={0.1}
           value={Math.min(position, duration)}
           disabled={!duration}
-          aria-label="播放进度"
+          aria-label={t("soundtrackPlayer.playbackPosition")}
           aria-valuetext={playbackTime(position) + " / " + playbackTime(duration)}
           className={progressStyles}
           style={{
@@ -326,7 +323,7 @@ export default function SoundtrackPlayer() {
                 <button
                   type="button"
                   className="w-full truncate text-left hover:underline"
-                  title="跳到这一句"
+                  title={t("soundtrackPlayer.jumpToThisLine")}
                   onClick={() => {
                     const audio = audioRef.current;
                     if (!audio) return;
@@ -340,13 +337,13 @@ export default function SoundtrackPlayer() {
             ))}
           </ol>
         ) : (
-          <p className="text-xs text-muted-foreground">这首歌还没有歌词。把同名的 .lrc 文件放在音频旁边就会显示。</p>
+          <p className="text-xs text-muted-foreground">{t("soundtrackPlayer.noLyricsYetPutAnLrc")}</p>
         )
       ) : null}
-      {preparing ? <p role="status" className="text-xs text-muted-foreground">正在转换为播放器兼容格式…</p> : null}
+      {preparing ? <p role="status" className="text-xs text-muted-foreground">{t("mediaPreview.convertingToACompatibleFormat")}</p> : null}
       {error ? <p role="status" className="text-xs text-destructive">{error}
-        {" "}{!compatible ? <button className="mr-2 text-primary underline" type="button" onClick={() => setCompatibleRequest(request)}>兼容播放</button> : null}
-        <button className="text-primary underline" type="button" onClick={() => void openMediaSource(track).catch((cause) => setError(mediaError(cause)))}>用系统播放器打开</button>
+        {" "}{!compatible ? <button className="mr-2 text-primary underline" type="button" onClick={() => setCompatibleRequest(request)}>{t("mediaPreview.compatibilityMode")}</button> : null}
+        <button className="text-primary underline" type="button" onClick={() => void openMediaSource(track).catch((cause) => setError(mediaError(cause)))}>{t("mediaPreview.openInSystemPlayer")}</button>
       </p> : null}
     </section>
   );

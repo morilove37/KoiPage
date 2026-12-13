@@ -1,3 +1,4 @@
+import { currentTranslate } from "../lib/i18n-runtime.ts";
 /**
  * Domain types for the galgame manager.
  *
@@ -112,10 +113,12 @@ export interface GameStats {
   byStatus: Array<[GameStatus, number]>;
 }
 
-/** Payload for `game_create`. `title` and `installPath` are required. */
+/** Payload for `game_create`. `title` and `installPath` are required unless `archived` is true. */
 export interface GameInput {
   title: string;
   installPath: string;
+  /** Create without local files and mark as archived in the same transaction. */
+  archived?: boolean;
   originalTitle?: string | null;
   developer?: string | null;
   releaseDate?: string | null;
@@ -188,9 +191,9 @@ export function isFavorite(game: Pick<Game, 'favorite'>): boolean {
 
 /** Convenience helper: format a duration for display. */
 export function formatPlayTime(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds <= 0) return '0 分钟';
+  if (!Number.isFinite(seconds) || seconds <= 0) return currentTranslate("playHistory.minutes", { count: 0 });
   const hours = Math.floor(seconds / 3600);
   const minutes = Math.floor((seconds % 3600) / 60);
-  if (hours > 0) return minutes > 0 ? `${hours} 小时 ${minutes} 分钟` : `${hours} 小时`;
-  return `${minutes} 分钟`;
+  if (hours > 0) return minutes > 0 ? [currentTranslate("playHistory.hours", { count: hours }), currentTranslate("playHistory.minutes", { count: minutes })].join(" ") : currentTranslate("playHistory.hours", { count: hours });
+  return currentTranslate("playHistory.minutes", { count: minutes });
 }

@@ -1,3 +1,4 @@
+import { useTranslate, currentTranslate } from "@/lib/i18n";
 /**
  * 搜索框下方的历史 / 联想下拉。
  *
@@ -8,6 +9,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 
+import { GeometryIcon } from '@/components/ui/geometry-icon';
 import { cn } from '@/lib/utils';
 
 import type { SearchSuggestion } from './suggestions';
@@ -49,7 +51,7 @@ export function suggestionListboxId(idPrefix: string): string {
  * 把两组来源拼成一条扁平列表：历史在前（用户最可能想复用上次的搜索），
  * 建议在后。id 带上来源，避免开发商名和标签名相同时 key 撞车。
  */
-export function buildRows(history: readonly string[], suggestions: readonly SearchSuggestion[], query: string): SuggestionRow[] {
+export function buildRows(history: readonly string[], suggestions: readonly SearchSuggestion[], query: string, translate = currentTranslate): SuggestionRow[] {
   const needle = query.trim().toLowerCase();
   const historyRows: SuggestionRow[] = [];
   const seen = new Set<string>();
@@ -61,7 +63,7 @@ export function buildRows(history: readonly string[], suggestions: readonly Sear
     // 已经在打字了，就把明显不相关的历史收起来，只留能接上的。
     if (needle && !key.includes(needle)) continue;
     seen.add(key);
-    historyRows.push({ id: `history:${key}`, value: trimmed, kind: 'history', hint: '历史' });
+    historyRows.push({ id: `history:${key}`, value: trimmed, kind: 'history', hint: translate("searchSuggestions.history") });
   }
   const suggestionRows: SuggestionRow[] = [];
   for (const suggestion of suggestions) {
@@ -113,7 +115,8 @@ export function useSearchSuggestions(
    */
   const dismissed = useRef(false);
 
-  const rows = useMemo(() => buildRows(history, suggestions, query), [history, suggestions, query]);
+  const t = useTranslate();
+  const rows = useMemo(() => buildRows(history, suggestions, query, t), [history, suggestions, query, t]);
 
   const close = useCallback(() => {
     dismissed.current = true;
@@ -217,30 +220,40 @@ export function SearchSuggestions({
   onForgetHistory,
   onClearHistory,
 }: SearchSuggestionsProps) {
+  const t = useTranslate();
+  const listRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const list = listRef.current;
+    const option = list?.querySelector('[aria-selected="true"]');
+    if (!list || !option) return;
+    const bounds = list.getBoundingClientRect();
+    const row = option.getBoundingClientRect();
+    if (activeIndex === 0) list.scrollTop = 0;
+    else if (row.bottom > bounds.bottom) list.scrollTop += row.bottom - bounds.bottom + 4;
+    else if (row.top < bounds.top) list.scrollTop += row.top - bounds.top - 4;
+  }, [activeIndex, open, rows.length]);
+
   if (!open || rows.length === 0) return null;
   const hasHistory = rows.some((row) => row.kind === 'history');
   return (
     <div
+      ref={listRef}
       id={suggestionListboxId(idPrefix)}
       role="listbox"
-      aria-label="搜索建议"
-      className="absolute left-0 right-0 top-full z-50 mt-1 max-h-72 overflow-y-auto overscroll-contain rounded-md border border-border bg-card p-1 text-card-foreground shadow-xl animate-fade-in"
+      aria-label={t("searchSuggestions.searchSuggestions")}
+      className="absolute left-0 right-0 top-full z-50 mt-1 max-h-72 overflow-y-auto overscroll-contain rounded-xl border border-border bg-card p-1.5 text-card-foreground shadow-xl animate-fade-in"
     >
       {hasHistory ? (
         <div className="flex items-center justify-between px-2 py-1 text-[11px] text-muted-foreground">
-          <span>历史</span>
+          <span>{t("searchSuggestions.searchHistory")}</span>
           {onClearHistory ? (
             // mousedown 会先让输入框失焦，所以这里用 onMouseDown + preventDefault 兜住。
             <button
               type="button"
-              className="hover:text-destructive"
-              onMouseDown={(event) => {
-                event.preventDefault();
-                onClearHistory();
-              }}
-            >
-              清空
-            </button>
+              className="rounded-md px-2 py-1 hover:bg-destructive/10 hover:text-destructive"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={onClearHistory}
+            >{t("searchSuggestions.clear")} </button>
           ) : null}
         </div>
       ) : null}
@@ -253,26 +266,26 @@ export function SearchSuggestions({
             aria-selected={index === activeIndex}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => onPick(row.value)}
-            onMouseEnter={() => onActiveIndexChange(index)}
+            onMouseMove={() => onActiveIndexChange(index)}
             className={cn(
               'flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm transition-colors duration-120',
               index === activeIndex ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/60',
             )}
           >
-            <span className="truncate">{row.value}</span>
+            <GeometryIcon name={row.kind === 'history' ? 'clock' : row.kind === 'tag' ? 'tags' : 'search'} className="size-4 shrink-0 text-muted-foreground" />
+            <span title={row.value} className="truncate">{row.value}</span>
             <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">{row.hint}</span>
           </button>
           {row.kind === 'history' && onForgetHistory ? (
             <button
               type="button"
-              aria-label={`删除历史 ${row.value}`}
-              className="shrink-0 px-1.5 text-xs text-muted-foreground hover:text-destructive"
-              onMouseDown={(event) => {
-                event.preventDefault();
-                onForgetHistory(row.value);
-              }}
+              aria-label={t("searchSuggestions.removeFromHistory", { count: row.value })}
+              title={t("searchSuggestions.removeThisHistoryEntry")}
+              className="grid size-8 shrink-0 place-items-center rounded-lg text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => onForgetHistory(row.value)}
             >
-              ×
+              <GeometryIcon name="close" className="size-4" />
             </button>
           ) : null}
         </div>

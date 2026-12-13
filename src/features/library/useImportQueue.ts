@@ -3,15 +3,37 @@ import { useCallback, useState } from 'react';
 import type { PendingImport } from '@/features/scan/BatchImportDialog';
 import type { Game, GameInput } from '@/types/game';
 
+interface QueuedImport {
+  key: string;
+  draft: GameInput;
+  manual: boolean;
+}
+
+let nextImportSeq = 0;
+
+function makeQueuedImport(draft: GameInput, manual: boolean): QueuedImport {
+  return {
+    key: `${++nextImportSeq}:${draft.installPath}`,
+    draft,
+    manual,
+  };
+}
+
 export interface ImportQueue {
   /** First draft waiting for its metadata step; drives the import dialog. */
   metadataGame: GameInput | null;
+  /** Unique key for the current queued item (supports multiple fileless drafts). */
+  metadataKey: string;
+  /** Whether the current queued item should skip online search and open manual entry. */
+  metadataManual: boolean;
   batchDrafts: GameInput[] | null;
-  /** Paths the user chose to fill in by hand; those skip the auto search. */
-  customImportPaths: ReadonlySet<string>;
   /** `导入 N / total` progress label for the current queue. */
   progressLabel: string;
-  handleConfirmed: (drafts: GameInput[], mode: 'manual' | 'automatic') => void;
+  handleConfirmed: (
+    drafts: GameInput[],
+    mode: 'manual' | 'automatic',
+    options?: { initialManual?: boolean },
+  ) => void;
   handleBatchFinished: () => void;
   handleBatchManual: (remaining: PendingImport[]) => void;
   finishMetadataStep: () => void;
@@ -33,18 +55,28 @@ export interface ImportQueueOptions {
  * Keeping the queue here means the page only wires callbacks together.
  */
 export function useImportQueue({ reload, setImportNotice }: ImportQueueOptions): ImportQueue {
-  const [metadataQueue, setMetadataQueue] = useState<GameInput[]>([]);
+  const [metadataQueue, setMetadataQueue] = useState<QueuedImport[]>([]);
   const [batchDrafts, setBatchDrafts] = useState<GameInput[] | null>(null);
-  const [customImportPaths, setCustomImportPaths] = useState<Set<string>>(() => new Set());
   const [importTotal, setImportTotal] = useState(0);
 
-  const metadataGame = metadataQueue[0] ?? null;
+  const head = metadataQueue[0] ?? null;
+  const metadataGame = head?.draft ?? null;
+  const metadataKey = head?.key ?? '';
+  const metadataManual = head?.manual ?? false;
 
   const handleConfirmed = useCallback(
-    (drafts: GameInput[], mode: 'manual' | 'automatic') => {
-      if (mode === 'automatic') setBatchDrafts(drafts);
-      else setMetadataQueue(drafts);
-      setCustomImportPaths(new Set());
+    (
+      drafts: GameInput[],
+      mode: 'manual' | 'automatic',
+      options?: { initialManual?: boolean },
+    ) => {
+      if (mode === 'automatic') {
+        setBatchDrafts(drafts);
+        setMetadataQueue([]);
+      } else {
+        const manual = Boolean(options?.initialManual);
+        setMetadataQueue(drafts.map((draft) => makeQueuedImport(draft, manual)));
+      }
       setImportTotal(drafts.length);
       setImportNotice(null);
     },
@@ -57,8 +89,7 @@ export function useImportQueue({ reload, setImportNotice }: ImportQueueOptions):
 
   const handleBatchManual = useCallback((remaining: PendingImport[]) => {
     setBatchDrafts(null);
-    setMetadataQueue(remaining.map((item) => item.draft));
-    setCustomImportPaths(new Set(remaining.filter((item) => item.manual).map((item) => item.draft.installPath)));
+    setMetadataQueue(remaining.map((item) => makeQueuedImport(item.draft, item.manual)));
     setImportTotal(remaining.length);
   }, []);
 
@@ -68,11 +99,16 @@ export function useImportQueue({ reload, setImportNotice }: ImportQueueOptions):
 
   const handleCreated = useCallback(
     (created: Game) => {
-      setImportNotice(`已导入「${created.title}」。`);
+      const archived = Boolean(metadataQueue[0]?.draft.archived);
+      setImportNotice(
+        archived
+          ? `已添加已归档游戏「${created.title}」。`
+          : `已导入「${created.title}」。`,
+      );
       finishMetadataStep();
       void reload();
     },
-    [finishMetadataStep, reload, setImportNotice],
+    [finishMetadataStep, metadataQueue, reload, setImportNotice],
   );
 
   const closeBatch = useCallback(() => setBatchDrafts(null), []);
@@ -80,8 +116,9 @@ export function useImportQueue({ reload, setImportNotice }: ImportQueueOptions):
 
   return {
     metadataGame,
+    metadataKey,
+    metadataManual,
     batchDrafts,
-    customImportPaths,
     progressLabel: `导入 ${importTotal - metadataQueue.length + 1} / ${importTotal}`,
     handleConfirmed,
     handleBatchFinished,

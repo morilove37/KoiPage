@@ -53,8 +53,8 @@ function gamesListPage(input: { cursor: string | null; limit?: number }): Promis
   });
 }
 
-/** 一次刷新最多补读多少页，防止异常游标把刷新拖成无限循环。 */
-const MAX_PAGES_PER_REFRESH = 50;
+/** 一次刷新或全量补读最多拉取多少页，防止异常游标把读取拖成无限循环。 */
+const MAX_PAGES_PER_READ = 200;
 
 /**
  * 按「刷新前已经加载了多少行」重新读满。
@@ -68,7 +68,7 @@ async function readPages(targetRows: number): Promise<GamePage> {
   const rows = [...first.rows];
   let nextCursor = first.nextCursor;
   let pages = 1;
-  while (nextCursor !== null && rows.length < targetRows && pages < MAX_PAGES_PER_REFRESH) {
+  while (nextCursor !== null && rows.length < targetRows && pages < MAX_PAGES_PER_READ) {
     const page = await gamesListPage({ cursor: nextCursor });
     // 游标实现出错时可能原地打转；宁可少读也不要死循环。
     if (page.rows.length === 0) {
@@ -130,6 +130,8 @@ interface LibraryDataState {
   nextCursor: string | null;
   /** 正在追加下一页——用来禁用「加载更多」按钮，避免重复请求。 */
   loadingMore: boolean;
+  /** 正在补齐剩余全部页（搜索、筛选、全选或需要全库数据的页面触发）。 */
+  loadingAll: boolean;
   /** 分页模式下整个筛选结果的行数，用于「已加载 x / y」。 */
   pagedTotal: number | null;
 }
@@ -151,6 +153,7 @@ export const useLibraryDataStore = create<LibraryDataState>(() => ({
   paging: false,
   nextCursor: null,
   loadingMore: false,
+  loadingAll: false,
   pagedTotal: null,
 }));
 
@@ -199,6 +202,7 @@ export function refreshLibraryData(): Promise<void> {
   // `writeSequence` 回来被丢弃，而刷新只读第一页——用户已经翻到第 5 页的
   // 列表会当场缩回 200 行。等它落地再刷新，刷新就能按「已加载几页」重新读满。
   if (moreInFlight) return moreInFlight.then(() => refreshLibraryData());
+  if (loadAllInFlight) return loadAllInFlight.then(() => refreshLibraryData());
   const startedAt = writeSequence;
   const state = useLibraryDataStore.getState();
   const blank = !state.loaded;
@@ -221,10 +225,13 @@ export function refreshLibraryData(): Promise<void> {
   const read = (async () => {
     const stats = await gamesStats();
     const paged = state.paging || shouldStartPaging(stats.total);
+    const targetRows = state.games.length > 0 && !state.paging
+      ? Math.max(state.games.length, stats.total)
+      : state.games.length;
     const [tags, links, page] = await Promise.all([
       tagsList(),
       gamesTagsGet(),
-      paged ? readPages(state.games.length) : gamesList().then((games): GamePage => ({ rows: games, nextCursor: null, total: games.length })),
+      paged ? readPages(targetRows) : gamesList().then((games): GamePage => ({ rows: games, nextCursor: null, total: games.length })),
     ]);
     return { games: page.rows, tags, links, stats, nextCursor: page.nextCursor, total: page.total };
   })();
@@ -245,6 +252,7 @@ export function refreshLibraryData(): Promise<void> {
         nextCursor: result.nextCursor,
         pagedTotal: result.nextCursor === null ? null : result.total,
         loadingMore: false,
+        loadingAll: false,
       }));
     })
     .catch(cause => {
@@ -287,6 +295,7 @@ export function mergeGamePage(current: readonly Game[], incoming: readonly Game[
 }
 
 let moreInFlight: Promise<void> | null = null;
+let loadAllInFlight: Promise<void> | null = null;
 
 /**
  * 追加下一页。
@@ -296,6 +305,7 @@ let moreInFlight: Promise<void> | null = null;
  */
 export function loadMoreLibraryGames(): Promise<void> {
   if (moreInFlight) return moreInFlight;
+  if (loadAllInFlight) return loadAllInFlight;
   const state = useLibraryDataStore.getState();
   // 用 `=== null` 而不是 `!state.nextCursor`：空串不是「到底了」，它是游标
   // 编码出的一个合法字符串边界值，用真值判断会把它误当成最后一页。
@@ -322,6 +332,73 @@ export function loadMoreLibraryGames(): Promise<void> {
       useLibraryDataStore.setState({ loadingMore: false });
     });
   return moreInFlight;
+}
+
+/**
+ * 补齐分页模式下尚未读取的剩余全部页。
+ *
+ * 搜索、筛选、非默认排序、全选、文件夹与首页统计都需要完整库行；
+ * 复用同一个在途 Promise，避免多处同时触发重复游标读取。
+ */
+export function loadAllLibraryGames(): Promise<void> {
+  if (loadAllInFlight) return loadAllInFlight;
+  if (fetchInFlight) {
+    return fetchInFlight.then(() => (useLibraryDataStore.getState().error ? undefined : loadAllLibraryGames()));
+  }
+  if (moreInFlight) {
+    return moreInFlight.then(() => (useLibraryDataStore.getState().error ? undefined : loadAllLibraryGames()));
+  }
+  const state = useLibraryDataStore.getState();
+  if (!state.paging || state.nextCursor === null) return Promise.resolve();
+  const startedAt = writeSequence;
+  let cursor: string | null = state.nextCursor;
+  let total = state.pagedTotal ?? state.games.length;
+  const accumulated: Game[] = [];
+  let pages = 0;
+  useLibraryDataStore.setState({ loadingMore: true, loadingAll: true, error: null });
+  loadAllInFlight = (async () => {
+    while (cursor !== null && pages < MAX_PAGES_PER_READ) {
+      const page = await gamesListPage({ cursor });
+      if (writeSequence !== startedAt) return;
+      total = page.total;
+      if (page.rows.length === 0) {
+        cursor = page.nextCursor;
+        break;
+      }
+      accumulated.push(...page.rows);
+      cursor = page.nextCursor;
+      pages += 1;
+    }
+    if (writeSequence !== startedAt) return;
+    useLibraryDataStore.setState(current => ({
+      games: mergeGamePage(current.games, accumulated),
+      nextCursor: cursor,
+      paging: cursor !== null,
+      pagedTotal: cursor === null ? null : total,
+      revision: current.revision + 1,
+    }));
+  })()
+    .catch(cause => {
+      if (writeSequence !== startedAt) return;
+      const message = cause instanceof Error ? cause.message : String(cause);
+      if (accumulated.length > 0) {
+        useLibraryDataStore.setState(current => ({
+          games: mergeGamePage(current.games, accumulated),
+          nextCursor: cursor,
+          paging: cursor !== null,
+          pagedTotal: cursor === null ? null : total,
+          revision: current.revision + 1,
+          error: message,
+        }));
+      } else {
+        useLibraryDataStore.setState({ error: message });
+      }
+    })
+    .finally(() => {
+      loadAllInFlight = null;
+      useLibraryDataStore.setState({ loadingMore: false, loadingAll: false });
+    });
+  return loadAllInFlight;
 }
 
 /**

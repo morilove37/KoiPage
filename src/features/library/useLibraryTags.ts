@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { gamesList } from '@/lib/db';
 import { useLocalizedTags } from '@/lib/localization';
-import type { Tag } from '@/types/game';
+import type { Game, Tag } from '@/types/game';
 
 export interface LibraryTags {
   /** gameId -> tagIds, built once per link change instead of per card. */
@@ -10,8 +10,8 @@ export interface LibraryTags {
   usedTags: Tag[];
   tagById: ReadonlyMap<number, Tag>;
   tagFilterOptions: ReadonlyArray<{ value: string; label: string; hint: string }>;
-  /** Backend hit set for the current keyword; `null` while pending or empty. */
-  searchHits: { needle: string; ids: Set<number> } | null;
+  /** Backend hit set and full rows for the current keyword; `null` while pending or empty. */
+  searchHits: { needle: string; ids: Set<number>; rows: Game[] } | null;
   /** Localized tag name for display. */
   t: (name: string) => string;
 }
@@ -87,7 +87,7 @@ export function useLibraryTags({
       .map((tag) => ({ value: String(tag.id), label: tag.name, hint: String(tag.count) }));
   }, [usedTags, tagById, tagsByGame]);
 
-  const [searchHits, setSearchHits] = useState<{ needle: string; ids: Set<number> } | null>(null);
+  const [searchHits, setSearchHits] = useState<{ needle: string; ids: Set<number>; rows: Game[] } | null>(null);
   useEffect(() => {
     const needle = search.trim();
     if (!needle) {
@@ -101,7 +101,7 @@ export function useLibraryTags({
           if (cancelled) return;
           // Stamp the query: hits computed for an older keyword must never
           // surface a row the current keyword does not actually match.
-          setSearchHits({ needle: needle.toLowerCase(), ids: new Set(rows.map((row) => row.id)) });
+          setSearchHits({ needle: needle.toLowerCase(), ids: new Set(rows.map((row) => row.id)), rows });
         })
         .catch((cause) => {
           if (!cancelled) console.warn('[library] search:', cause);

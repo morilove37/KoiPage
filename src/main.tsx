@@ -14,6 +14,7 @@ import { initLogging } from './lib/logging';
 import { toSettingsSnapshot } from './lib/settings-snapshot';
 import type { SettingsSnapshot } from './lib/settings-snapshot';
 import { runStartup, warmPages } from './lib/startup';
+import { startStartupTheater } from './lib/startup-theater';
 import { markAppearanceApplied } from './lib/startup-appearance';
 import { initTheme } from './lib/theme';
 import { backgroundPages, home, pageForPath } from './routes/pages';
@@ -31,8 +32,9 @@ const root = document.getElementById('root') as HTMLElement;
 const splash = document.getElementById('startup-splash');
 const initialPage = pageForPath(location.pathname) ?? home;
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-const fadeMs = reducedMotion ? 0 : 290;
-const opening = Promise.allSettled(splash?.getAnimations({ subtree: true }).map(animation => animation.finished) ?? []);
+const fadeMs = reducedMotion ? 0 : 320;
+const theater = startStartupTheater(splash, { reducedMotion });
+const opening = theater.finished;
 
 function idleTurn(): Promise<void> {
   return new Promise(resolve => {
@@ -78,7 +80,10 @@ function mount(): Promise<void> {
       <React.StrictMode>
         <ToastProvider>
           <BrowserRouter>
-            <App onPageReady={resolve} />
+            <App onPageReady={() => {
+              theater.markAppReady();
+              resolve();
+            }} />
           </BrowserRouter>
         </ToastProvider>
       </React.StrictMode>,
@@ -89,16 +94,18 @@ function mount(): Promise<void> {
 function reveal() {
   root.inert = false;
   if (splash) {
-    splash.setAttribute('aria-hidden', 'true');
-    splash.dataset.leaving = '';
-    const remove = () => splash.remove();
-    if (fadeMs) {
+    if (theater.isComplete() || !fadeMs) {
+      theater.destroy();
+      splash.remove();
+    } else {
+      theater.destroy();
+      splash.setAttribute('aria-hidden', 'true');
+      splash.dataset.leaving = '';
+      const remove = () => splash.remove();
       splash.addEventListener('transitionend', event => {
         if (event.target === splash && event.propertyName === 'opacity') remove();
       });
       window.setTimeout(remove, fadeMs + 80);
-    } else {
-      remove();
     }
   }
 
@@ -115,5 +122,5 @@ void runStartup({
   mount,
   reveal,
   opening,
-  maximumMs: Math.max(250, 2800 - elapsed),
+  maximumMs: Math.max(400, 4200 - elapsed),
 }).catch(error => console.error('[startup] could not mount the application:', error));

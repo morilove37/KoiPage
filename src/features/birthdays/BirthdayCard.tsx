@@ -1,3 +1,4 @@
+import { formatLocalDate } from "../../lib/date-format.ts";
 import { useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { GeometryIcon } from '@/components/ui/geometry-icon';
@@ -53,7 +54,7 @@ export function BirthdayCard({ games }: { games: Game[] }) {
           <div className="flex min-w-0 items-center gap-2"><p role="status" className="min-w-0 flex-1 truncate text-[11px] text-muted-foreground">{p.cancelling ? '正在取消…' : `同步 ${p.completed} / ${p.total}${p.current ? ` · ${p.current}` : ''}`}</p><button type="button" disabled={p.cancelling} onClick={() => void cancel()} className="shrink-0 rounded text-[11px] text-primary disabled:opacity-50">取消</button></div>
           <div role="progressbar" aria-label="角色生日同步进度" aria-valuenow={p.completed} aria-valuemin={0} aria-valuemax={p.total} className="h-1 overflow-hidden rounded-full bg-primary/10"><div className="h-full bg-primary transition-[width]" style={{ width: `${p.total ? p.completed / p.total * 100 : 0}%` }} /></div>
         </div> : <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
-          <span>{syncedAt ? `更新于 ${new Date(syncedAt).toLocaleDateString('zh-CN')} · 本地缓存` : '生日资料来自 VNDB / Bangumi'}</span>
+          <span>{syncedAt ? `更新于 ${formatLocalDate(new Date(syncedAt))} · 本地缓存` : '生日资料来自 VNDB / Bangumi'}</span>
           {snapshot?.enabled || snapshot?.characters.length ? <button type="button" disabled={starting || matched === 0} onClick={() => void sync(true)} className="shrink-0 rounded text-primary disabled:opacity-50">{starting ? '准备中…' : '更新资料'}</button> : null}
         </div>}
         {error || failures > 0 || p?.error ? <p role="status" className="text-[11px] leading-relaxed text-muted-foreground">{error ?? (failures ? `${failures} 部作品同步失败，已有资料仍可查看。` : p?.error)} <button type="button" className="text-primary hover:underline" onClick={() => { if (error) void refresh(); else setListOpen(true); }}>{error ? '重试' : '查看详情'}</button></p> : null}

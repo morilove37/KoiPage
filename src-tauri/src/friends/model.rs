@@ -47,6 +47,10 @@ pub struct Account {
     // Older servers do not send titles at all; an absent list simply means "no badge".
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub titles: Vec<String>,
+    #[serde(default)]
+    pub email_bound: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email_masked: Option<String>,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -241,6 +245,16 @@ pub fn validate_project(address: &str, key: &str) -> CmdResult<String> {
     Ok(url.as_str().trim_end_matches('/').to_owned())
 }
 
+pub fn validate_password(password: &str) -> CmdResult<()> {
+    if password.len() < 12 || password.len() > 72 || !password.bytes().all(|b| b.is_ascii_graphic())
+    {
+        return Err(CmdError(
+            "FRIENDS_INPUT: 密码需为 12–72 位英文字母、数字或符号，不支持中文和空格".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub fn validate_login(username: &str, password: &str) -> CmdResult<String> {
     let username = username.trim().to_ascii_lowercase();
     if !(3..=32).contains(&username.len())
@@ -252,13 +266,57 @@ pub fn validate_login(username: &str, password: &str) -> CmdResult<String> {
             "FRIENDS_INPUT: 用户名需为 3–32 位字母、数字或下划线".into(),
         ));
     }
-    if password.len() < 12 || password.len() > 72 || !password.bytes().all(|b| b.is_ascii_graphic())
-    {
-        return Err(CmdError(
-            "FRIENDS_INPUT: 密码需为 12–72 位英文字母、数字或符号，不支持中文和空格".into(),
-        ));
-    }
+    validate_password(password)?;
     Ok(username)
+}
+
+pub fn validate_email(raw: &str) -> CmdResult<String> {
+    let email = raw.trim();
+    let Some((local, domain)) = email.split_once('@') else {
+        return Err(CmdError("FRIENDS_INPUT: 请输入有效的邮箱地址".into()));
+    };
+    let domain_lower = domain.to_ascii_lowercase();
+    let valid_local = !local.is_empty()
+        && local.len() <= 64
+        && local
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+/=?^_`{|}~.-".contains(&b));
+    let valid_domain = !domain.is_empty()
+        && domain.len() <= 253
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+        && domain
+            .split('.')
+            .all(|label| {
+                !label.is_empty()
+                    && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+            })
+        && !domain_lower.ends_with(".invalid");
+    if !(5..=254).contains(&email.len()) || !valid_local || !valid_domain {
+        return Err(CmdError("FRIENDS_INPUT: 请输入有效的邮箱地址".into()));
+    }
+    Ok(email.to_string())
+}
+
+pub fn validate_email_code(raw: &str) -> CmdResult<String> {
+    let code = raw.trim();
+    if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(CmdError("FRIENDS_INPUT: 请输入 6 位数字邮箱验证码".into()));
+    }
+    Ok(code.to_string())
+}
+
+pub fn validate_login_identifier(identifier: &str, password: &str) -> CmdResult<String> {
+    let trimmed = identifier.trim();
+    if trimmed.contains('@') {
+        validate_password(password)?;
+        Ok(validate_email(trimmed)?.to_ascii_lowercase())
+    } else {
+        validate_login(trimmed, password)
+    }
 }
 
 pub fn now() -> i64 {
@@ -534,6 +592,32 @@ mod tests {
         ] {
             assert!(!valid_uuid(invalid), "{invalid}");
         }
+    }
+
+    #[test]
+    fn email_and_login_identifier_validation_accepts_emails_and_rejects_invalid_inputs() {
+        assert_eq!(validate_email(" Alice@Example.COM ").unwrap(), "Alice@Example.COM");
+        assert!(validate_email("alice@accounts.koipage.invalid").is_err());
+        assert!(validate_email("not-an-email").is_err());
+        assert_eq!(validate_email_code(" 123456 ").unwrap(), "123456");
+        assert!(validate_email_code("12345").is_err());
+        assert!(validate_email_code("12345a").is_err());
+        assert_eq!(
+            validate_login_identifier(" Alice@Example.COM ", "twelve-chars!x").unwrap(),
+            "alice@example.com"
+        );
+        assert_eq!(
+            validate_login_identifier(" Alice ", "twelve-chars!x").unwrap(),
+            "alice"
+        );
+        assert!(validate_login_identifier("ab", "twelve-chars!x").is_err());
+
+        let legacy: Account = serde_json::from_str(
+            r#"{"id":"1","username":"alice","nickname":"Alice","avatar":0,"friendCode":"CODE"}"#,
+        )
+        .unwrap();
+        assert!(!legacy.email_bound);
+        assert!(legacy.email_masked.is_none());
     }
 
     fn candidate(id: i64, session: i64) -> RunningCandidate {

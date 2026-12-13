@@ -1,3 +1,4 @@
+import {requestEmailProof} from './email-verification';
 import {invoke} from '@/lib/logging';
 import {initDatabase} from '@/lib/db';
 import type {FriendsStatus,Privacy,Snapshot,HideableGame,FriendProfile,ProfileFilters,UserSearchResult,FriendRelation,FriendHistory,HistorySession,CoverStatus,SharedLibraryGame,TitleState,TitleBadgeState,TitleClaimResult,FriendTitle} from './types';
@@ -62,12 +63,19 @@ export const friendsLibraryGames=()=>call<HideableGame[]>('friends_library_games
 export const friendsProfile=({target,query,status,offset}:ProfileFilters)=>call<FriendProfile>('friends_profile',{target,query,status,offset});
 export const friendsHistoryCovers=(target:string)=>call<SharedLibraryGame[]>('friends_history_covers',{target});
 export const friendsSyncLibrary=()=>call<FriendsStatus>('friends_sync_library');
-export const authenticateFriends=(input:{mode:'login'|'register'|'reset';username:string;password:string;nickname?:string;resetCode?:string;consent?:RegistrationConsentValue})=>call<FriendsStatus>('friends_authenticate',{input});
+export const authenticateFriends=(input:{mode:'login'|'register'|'reset';username:string;password:string;nickname?:string;resetCode?:string;email?:string;emailCode?:string;resetMethod?:'admin'|'email';consent?:RegistrationConsentValue})=>call<FriendsStatus>('friends_authenticate',{input});
+export async function sendFriendsEmailCode(input:{purpose:'register'|'bind'|'change'|'reset'|'password'|'delete';email?:string;identifier?:string;username?:string}){
+  const send=(turnstileToken?:string)=>call<{verificationRequired?:boolean;ok?:boolean}>('friends_send_email_code',{...input,turnstileToken});
+  let result=await send();
+  if(result.verificationRequired)result=await send(await requestEmailProof(input.purpose));
+  if(!result.ok)throw new Error('FRIENDS_PROTOCOL');
+}
+export const bindFriendsEmail=(input:{email:string;code:string;currentPassword?:string})=>call<FriendsStatus>('friends_bind_email',input);
 export const logoutFriends=()=>call<FriendsStatus>('friends_logout');
 export const friendsSnapshot=(revision:string|null)=>call<Snapshot>('friends_snapshot',{revision});
 export const friendsAction=(action:string,target:string|null=null,value:Record<string,unknown>={})=>call<FriendsStatus>('friends_action',{action,target,value});
 export const savePrivacy=(input:Privacy)=>call<FriendsStatus>('friends_preferences',{input});
-export const changeFriendsPassword=(password:string)=>call<void>('friends_change_password',{password});
+export const changeFriendsPassword=(password:string,emailCode?:string)=>call<void>('friends_change_password',{password,emailCode});
 
 /** Username / friend-code lookup. Never add a friend straight from a returned row. */
 export async function friendsSearchUsers(query:string):Promise<UserSearchResult[]>{
@@ -90,8 +98,8 @@ export async function friendsHistory({target,days=7}:{target:string;days?:number
   const sessions=Array.isArray(record.sessions)?record.sessions:[];
   return{enabled:record.enabled===true,sessions:sessions.map(historySession).filter((session):session is HistorySession=>session!==null)};
 }
-export async function friendsDeleteAccount(expectedAccount?:string):Promise<void>{
-  const value=await call<unknown>('friends_delete_account',{expectedAccount:expectedAccount??null});
+export async function friendsDeleteAccount(expectedAccount?:string,emailCode?:string):Promise<void>{
+  const value=await call<unknown>('friends_delete_account',{expectedAccount:expectedAccount??null,emailCode});
   if(!isRecord(value)||value.ok!==true||value.authDeleted!==true)throw Error('账号注销尚未确认完成，请保留登录状态并重试。');
 }
 export async function friendsResumeDeletion(password:string,expectedAccount:string):Promise<void>{

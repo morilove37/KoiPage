@@ -1,3 +1,4 @@
+import { useTranslate } from "@/lib/i18n";
 import {
   createContext,
   useCallback,
@@ -22,6 +23,7 @@ let nextId = 1;
  * a few seconds and can be closed immediately with the button.
  */
 export function ToastProvider({ children }: { children: ReactNode }) {
+  const t = useTranslate();
   const [items, setItems] = useState<ToastItem[]>([]);
   const timers = useRef<number[]>([]);
 
@@ -68,7 +70,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             <span className="toast-text">{item.text}</span>
             <button
               type="button"
-              aria-label="关闭提示"
+              aria-label={t("toast.dismissNotification")}
               className="toast-close"
               onClick={() => dismiss(item.id)}
             >

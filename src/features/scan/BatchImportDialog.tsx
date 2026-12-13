@@ -101,7 +101,7 @@ export default function BatchImportDialog({ drafts, onFinished, onClose, onManua
 
   return (
     <>
-    <Dialog open title="一键导入" className="max-w-2xl" onClose={requestDismiss}
+    <Dialog open title="批量自动导入" className="max-w-2xl" onClose={requestDismiss}
       description="优先采用设置中默认数据源的可信匹配，没有合适结果或资料读取失败时使用其他来源；不确定的匹配交由逐款确认。"
       footer={running ? (
         <Button variant="outline" disabled={stopping} onClick={() => { queue.stop(); setStopping(true); }}>

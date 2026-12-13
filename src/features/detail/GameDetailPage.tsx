@@ -1,3 +1,4 @@
+import { useTranslate } from "@/lib/i18n";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { MouseEvent } from "react";
 import { Link } from "react-router-dom";
@@ -30,6 +31,7 @@ import { useGameDetailState } from "./tabs/useGameDetailState";
  * 行为未变），这里只保留两处早返回和布局，改动 UI 时不必在千行文件里翻找。
  */
 export default function GameDetailPage() {
+  const t = useTranslate();
   const {
     gameId, game, setGame, form, setForm, formBaseline, loading, error, setError,
     saving, deleting, launching, choosingLauncher, running, statusSaving, favorite,
@@ -37,7 +39,7 @@ export default function GameDetailPage() {
     launcher, tab, selectTab, contentRef, tabsRef, moreActions, editButton,
     editingInfo, setEditingInfo, expandedDescription, setExpandedDescription,
     expandedTags, setExpandedTags, description, longDescription, previewTags, visibleTags,
-    hiddenTagCount, needsTags, tagCatalog, tagCatalogReady, t, tags, allTags,
+    hiddenTagCount, needsTags, tagCatalog, tagCatalogReady, translateTag, tags, allTags,
     selectedTagIds, setSelectedTagIds, newTagName, setNewTagName, pendingTagNames,
     setPendingTagNames, tagError, setTagError, addTag, sectionActions, pathState,
     needsLauncher, goBack, changeStatus, toggleFavorite, openMetadata, closeMetadata,
@@ -87,8 +89,8 @@ export default function GameDetailPage() {
   if (loading) {
     return (
       <div className="flex flex-col items-start gap-3 p-5" data-detail-state="loading" data-game-id={gameId}>
-        <BackButton onClick={goBack} title="返回上一页" />
-        <div className="text-sm text-muted-foreground">载入中…</div>
+        <BackButton onClick={goBack} title={t("gameDetail.goBack")} />
+        <div className="text-sm text-muted-foreground">{t("gameDetail.loading")}</div>
       </div>
     );
   }
@@ -96,17 +98,14 @@ export default function GameDetailPage() {
   if (!game || game.id !== gameId || !form) {
     return (
       <div className="flex flex-col items-start gap-3 p-5" data-detail-state="error" data-game-id={gameId}>
-        <BackButton onClick={goBack} title="返回上一页" />
-        <p className="text-sm text-destructive">
-          无法载入游戏：{error ?? "未找到记录"}
+        <BackButton onClick={goBack} title={t("gameDetail.goBack")} />
+        <p className="text-sm text-destructive">{t("gameDetail.couldNotLoadGame")}{error ?? t("gameDetail.recordNotFound")}
         </p>
         <Link
           to="/library"
           onClick={returnToLibrary}
           className="text-sm text-primary underline-offset-4 hover:underline"
-        >
-          返回游戏库
-        </Link>
+        >{t("gameDetail.backToLibrary")} </Link>
       </div>
     );
   }
@@ -151,13 +150,13 @@ export default function GameDetailPage() {
       />
 
       {installation.archived ? <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs">
-        <span>已卸载并归档 · 游戏资料、游玩历史和存档备份保留。</span>
-        <Button size="sm" variant="outline" onClick={() => selectTab("files")}>重新指定路径与安装状态</Button>
+        <span>{t("gameDetail.uninstalledAndArchivedGameDetailsPlay")}</span>
+        <Button size="sm" variant="outline" onClick={() => selectTab("files")}>{t("gameDetail.updatePathAndInstallationStatus")}</Button>
       </div> : null}
       {needsLauncher ? <p role="status" className="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs">
-        {pathState === "offline" ? "安装磁盘未连接，可重新连接磁盘或选择启动文件。"
-          : pathState === "missingFolder" ? "安装目录找不到，请核对安装路径和启动文件。"
-          : game.exePath ? "找不到启动文件，请重新选择并保存路径。" : "尚未设置启动文件。"}
+        {pathState === "offline" ? t("gameDetail.theInstallationDriveIsDisconnectedReconnect")
+          : pathState === "missingFolder" ? t("gameDetail.installationFolderMissingCheckThePath")
+          : game.exePath ? t("gameDetail.executableMissingChooseANewFile") : t("gameDetail.noExecutableSelected")}
       </p> : null}
       {launcher.error ? <p role="alert" className="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-xs text-destructive">{launcher.error}</p> : null}
       {error && tab !== "files" && !(tab === "info" && editingInfo) ? (
@@ -197,7 +196,7 @@ export default function GameDetailPage() {
             needsTags={needsTags}
             tagCatalogReady={tagCatalogReady}
             tagCatalog={tagCatalog}
-            translateTag={t}
+            translateTag={translateTag}
           />
         ) : null}
 
@@ -261,7 +260,7 @@ export default function GameDetailPage() {
             tagCatalog={tagCatalog}
             saving={saving}
             sectionActions={sectionActions}
-            translateTag={t}
+            translateTag={translateTag}
           />
         ) : null}
 
@@ -284,18 +283,18 @@ export default function GameDetailPage() {
         open={confirmDelete}
         destructive
         busy={deleting}
-        title="删除这个游戏？"
-        description={`「${game.title}」的记录、标签关联与游玩历史都会被删除，此操作不可撤销。`}
-        confirmText="删除"
+        title={t("gameDetail.deleteThisGame")}
+        description={t("gameDetail.thisPermanentlyDeletesItsTagAssociations", { count: game.title })}
+        confirmText={t("common.delete")}
         onConfirm={() => void remove()}
         onCancel={() => setConfirmDelete(false)}
       />
 
       <ConfirmDialog
         open={confirmMetadata}
-        title="有未保存的修改"
-        description="应用元数据后会重新载入本页，表单里未保存的修改会丢失。要先放弃它们吗？"
-        confirmText="放弃并继续"
+        title={t("gameDetail.unsavedChanges")}
+        description={t("gameDetail.applyingMetadataWillReloadThisPage")}
+        confirmText={t("gameDetail.discardAndContinue")}
         onConfirm={() => {
           setConfirmMetadata(false);
           setMetadataOpen(true);

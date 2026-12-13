@@ -361,7 +361,7 @@ mod tests {
     async fn reordering_a_subset_leaves_every_other_row_in_place() {
         let pool = test_pool().await;
         let a = seed(&pool, "A", r"E:\A").await;
-        let b = seed(&pool, "B", r"E:\B").await;
+        let _b = seed(&pool, "B", r"E:\B").await;
         let c = seed(&pool, "C", r"E:\C").await;
         let d = seed(&pool, "D", r"E:\D").await;
         let e = seed(&pool, "E", r"E:\E").await;

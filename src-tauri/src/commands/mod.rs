@@ -8,14 +8,18 @@ pub mod error;
 pub mod auto_backup;
 pub mod backlog;
 pub mod backup;
+pub mod webdav;
+pub mod collection_import;
 pub mod installation;
 pub mod save_backups;
+pub mod save_detect;
 pub mod launch_profiles;
 pub mod launch_presets;
 pub mod launch_preflight;
 pub mod hotkey;
 pub mod relocation;
 pub mod library_batch;
+pub mod library_dedupe;
 pub mod covers;
 pub mod resource_storage;
 pub mod data_storage;
@@ -33,8 +37,10 @@ pub mod metadata_refresh;
 pub mod model;
 pub mod network;
 pub mod play_sessions;
+pub mod credits;
 pub mod route_progress;
 pub mod scan_roots;
+pub mod screenshots;
 pub mod settings;
 pub mod tags;
 pub mod util;
@@ -130,6 +136,26 @@ pub fn migrations() -> Vec<tauri_plugin_sql::Migration> {
         version: 11,
         description: "game patches",
         sql: include_str!("../../migrations/0011_patches.sql"),
+        kind: MigrationKind::Up,
+    }, tauri_plugin_sql::Migration {
+        version: 12,
+        description: "allow empty install_path for archived games",
+        sql: include_str!("../../migrations/0012_archived_no_install_path.sql"),
+        kind: MigrationKind::Up,
+    }, tauri_plugin_sql::Migration {
+        version: 13,
+        description: "game screenshots gallery",
+        sql: include_str!("../../migrations/0013_game_screenshots.sql"),
+        kind: MigrationKind::Up,
+    }, tauri_plugin_sql::Migration {
+        version: 14,
+        description: "game staff and character voices",
+        sql: include_str!("../../migrations/0014_game_credits.sql"),
+        kind: MigrationKind::Up,
+    }, tauri_plugin_sql::Migration {
+        version: 15,
+        description: "credits localization cache and sync state",
+        sql: include_str!("../../migrations/0015_credits_localization_and_sync.sql"),
         kind: MigrationKind::Up,
     }]
 }

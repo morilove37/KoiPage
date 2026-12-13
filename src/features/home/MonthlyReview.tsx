@@ -1,3 +1,5 @@
+import { formatLocalDate } from "../../lib/date-format.ts";
+import { useTranslate, currentTranslate } from "@/lib/i18n";
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
@@ -11,7 +13,7 @@ import { usePeriodSessions } from './use-period-sessions';
 
 type Metric = { label: string; value: string };
 type PlayedWork = { gameId: number; title: string; duration: string; available: boolean };
-const months = [{ value: 'current', label: '本月' }, { value: 'previous', label: '上月' }];
+
 const exportLimit = 5;
 
 function renderReview(month: string, metrics: Metric[], works: PlayedWork[]): Promise<Blob> {
@@ -20,7 +22,7 @@ function renderReview(month: string, metrics: Metric[], works: PlayedWork[]): Pr
   canvas.width = 880;
   canvas.height = 332 + entries.length * 58 + (works.length > exportLimit ? 28 : 0);
   const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('无法生成回顾图片');
+  if (!ctx) throw new Error(currentTranslate("monthlyReview.couldNotCreateRecapImage"));
 
   const background = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
   background.addColorStop(0, '#fff9fb');
@@ -38,8 +40,8 @@ function renderReview(month: string, metrics: Metric[], works: PlayedWork[]): Pr
     ctx.fillText(value, x, y);
   };
 
-  drawText('恋页 KoiPage', 44, 56, 20, 600, '#755484');
-  drawText(`${month}游玩回顾`, 44, 116, 40, 700, '#32233d');
+  drawText(currentTranslate("monthlyReview.koipage"), 44, 56, 20, 600, '#755484');
+  drawText(currentTranslate("monthlyReview.playRecap", { count: month }), 44, 116, 40, 700, '#32233d');
   metrics.forEach(({ label, value }, index) => {
     const x = 44 + 268 * index;
     ctx.fillStyle = '#ffffff';
@@ -49,7 +51,7 @@ function renderReview(month: string, metrics: Metric[], works: PlayedWork[]): Pr
     drawText(label, x + 16, 177, 17, 500, '#755484');
     drawText(value, x + 16, 215, 26, 700, '#32233d', 224);
   });
-  drawText('最常游玩的作品', 44, 291, 24, 700, '#32233d');
+  drawText(currentTranslate("monthlyReview.mostPlayed"), 44, 291, 24, 700, '#32233d');
   entries.forEach(({ title, duration }, index) => {
     const y = 344 + 58 * index;
     drawText(`${index + 1}`, 44, y, 20, 600, '#755484');
@@ -58,10 +60,10 @@ function renderReview(month: string, metrics: Metric[], works: PlayedWork[]): Pr
     drawText(duration, 836, y, 20, 600, '#755484', 190);
     ctx.textAlign = 'left';
   });
-  if (works.length > exportLimit) drawText(`还有 ${works.length - exportLimit} 部作品`, 44, canvas.height - 27, 17, 500, '#755484');
+  if (works.length > exportLimit) drawText(currentTranslate("monthlyReview.moreGames", { count: works.length - exportLimit }), 44, canvas.height - 27, 17, 500, '#755484');
   return new Promise((resolve, reject) => canvas.toBlob(blob => {
     if (blob) resolve(blob);
-    else reject(new Error('无法生成 PNG 图片'));
+    else reject(new Error(currentTranslate("monthlyReview.couldNotCreatePNG")));
   }, 'image/png'));
 }
 
@@ -78,6 +80,8 @@ interface MonthlyReviewProps {
 }
 
 export function MonthlyReview({ now, setNow, refreshKey, gamesById, currentMonth, currentLoading, currentError, retryCurrent, onClose }: MonthlyReviewProps) {
+  const t = useTranslate();
+  const months = [{ value: 'current', label: t("monthlyReview.thisMonth") }, { value: 'previous', label: t("monthlyReview.lastMonth") }];
   const [month, setMonth] = useState('current');
   const [attempt, setAttempt] = useState(0);
   const [saving, setSaving] = useState(false);
@@ -88,15 +92,15 @@ export function MonthlyReview({ now, setNow, refreshKey, gamesById, currentMonth
   const loading = previous ? previousResult.loading : currentLoading;
   const error = previous ? previousResult.error : currentError;
   const result = previous && !loading && !error ? buildPlayTimeSummary(previousResult.sessions, now, previousMonth).month : currentMonth;
-  const label = (previous ? previousMonth : now).toLocaleDateString('zh-CN', { year: 'numeric', month: 'long' });
+  const label = formatLocalDate((previous ? previousMonth : now), { year: 'numeric', month: 'long' });
   const metrics = [
-    { label: '总游玩时长', value: formatPlayDuration(result.totalSeconds) },
-    { label: '游玩天数', value: `${result.activeDays} 天` },
-    { label: '游玩作品', value: `${result.gameCount} 部` },
+    { label: t("monthlyReview.totalPlaytime"), value: formatPlayDuration(result.totalSeconds) },
+    { label: t("monthlyReview.daysPlayed"), value: t("monthlyReview.days", { count: result.activeDays }) },
+    { label: t("monthlyReview.gamesPlayed"), value: t("tags.usedCount", { count: result.gameCount }) },
   ];
   const works = result.games.map(({ gameId, seconds }) => {
     const game = gamesById.get(gameId);
-    return { gameId, title: game?.title ?? '已移除的作品', duration: formatPlayDuration(seconds), available: Boolean(game) };
+    return { gameId, title: game?.title ?? t("monthlyReview.removedGame"), duration: formatPlayDuration(seconds), available: Boolean(game) };
   });
 
   const exportReview = async () => {
@@ -104,27 +108,27 @@ export function MonthlyReview({ now, setNow, refreshKey, gamesById, currentMonth
     setSaveStatus(null);
     try {
       const image = await renderReview(label, metrics, works);
-      if (await saveShare([image], `${label}游玩回顾`)) setSaveStatus({ error: false, text: '回顾图片已保存。' });
+      if (await saveShare([image], t("monthlyReview.playRecap", { count: label }))) setSaveStatus({ error: false, text: t("monthlyReview.recapImageSaved") });
     } catch (cause) {
-      setSaveStatus({ error: true, text: `保存失败：${String(cause)}` });
+      setSaveStatus({ error: true, text: t("monthlyReview.couldNotSave", { count: String(cause) }) });
     } finally {
       setSaving(false);
     }
   };
 
-  return <Dialog open title="月度游玩回顾" onClose={() => { if (!saving) onClose(); }} footer={
-    <Button size="sm" loading={saving} disabled={loading || Boolean(error) || !works.length} onClick={() => void exportReview()}>导出 PNG</Button>
+  return <Dialog open title={t("monthlyReview.monthlyRecap")} onClose={() => { if (!saving) onClose(); }} footer={
+    <Button size="sm" loading={saving} disabled={loading || Boolean(error) || !works.length} onClick={() => void exportReview()}>{t("monthlyReview.exportPNG")}</Button>
   }>
     <div className="flex flex-wrap items-center justify-between gap-2">
       <p className="text-lg font-semibold" aria-live="polite">{label}</p>
-      <Tabs label="回顾月份" className="w-40" value={month} items={months} onValueChange={value => {
+      <Tabs label={t("monthlyReview.recapMonth")} className="w-40" value={month} items={months} onValueChange={value => {
         if (!saving) { setMonth(value); setSaveStatus(null); }
       }} />
     </div>
-    {loading ? <p role="status" className="mt-4 text-sm text-muted-foreground">正在读取游玩记录…</p>
+    {loading ? <p role="status" className="mt-4 text-sm text-muted-foreground">{t("monthlyReview.loadingPlayHistory")}</p>
       : error ? <div role="alert" className="mt-4 space-y-2 text-sm">
-        <p className="text-destructive">读取回顾失败：{error}</p>
-        <Button size="sm" variant="outline" onClick={previous ? () => setAttempt(value => value + 1) : retryCurrent}>重试</Button>
+        <p className="text-destructive">{t("monthlyReview.couldNotLoadRecap")}{error}</p>
+        <Button size="sm" variant="outline" onClick={previous ? () => setAttempt(value => value + 1) : retryCurrent}>{t("common.retry")}</Button>
       </div> : <>
         <dl className="mt-4 grid grid-cols-3 gap-2">
           {metrics.map(metric => <div key={metric.label} className="stat-tile rounded-lg border border-border bg-primary/5 px-3 py-3">
@@ -133,7 +137,7 @@ export function MonthlyReview({ now, setNow, refreshKey, gamesById, currentMonth
           </div>)}
         </dl>
         {works.length ? <>
-          <h3 className="mt-4 text-sm font-semibold">最常游玩的作品</h3>
+          <h3 className="mt-4 text-sm font-semibold">{t("monthlyReview.mostPlayed")}</h3>
           <ol className="mt-2 divide-y divide-border">
             {works.map((work, index) => <li key={work.gameId} className="flex min-w-0 items-center gap-2 rounded px-1.5 py-2 text-sm transition-colors hover:bg-accent/50">
               <span className="w-6 shrink-0 text-xs tabular-nums text-muted-foreground">{index + 1}.</span>
@@ -142,7 +146,7 @@ export function MonthlyReview({ now, setNow, refreshKey, gamesById, currentMonth
               <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{work.duration}</span>
             </li>)}
           </ol>
-        </> : <p className="mt-4 text-sm text-muted-foreground">这个月还没有已结算的游玩记录。</p>}
+        </> : <p className="mt-4 text-sm text-muted-foreground">{t("monthlyReview.noCompletedSessionsThisMonth")}</p>}
       </>}
     {saveStatus ? <p role={saveStatus.error ? 'alert' : 'status'} className={`mt-3 text-xs ${saveStatus.error ? 'text-destructive' : 'text-muted-foreground'}`}>{saveStatus.text}</p> : null}
   </Dialog>;

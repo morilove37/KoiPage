@@ -1,3 +1,4 @@
+import { markGameArchived } from "@/features/installation/store";
 import { gameCreate, gameUpdate, metadataCoverCache } from "@/lib/db";
 import type { Game, GameInput, MetadataDetail, MetadataField } from "@/lib/db";
 import { errorMessage, metadataInput } from "./fields";
@@ -10,6 +11,7 @@ export async function createGameFromMetadata(
   useCover: boolean,
 ): Promise<{ game: Game; coverWarning: string | null }> {
   const game = await gameCreate(metadataInput(draft, detail, fields, useCover));
+  if (draft.archived) markGameArchived(game.id, true);
   let coverWarning: string | null = null;
   if (useCover && detail.coverUrl) {
     try {

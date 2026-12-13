@@ -1,8 +1,8 @@
 # 第三方服务与数据处理清单
 
-版本：2026-11-16.1
+版本：2026-12-12.1
 
-修订日期：2026 年 11 月 16 日。生效日期：2026 年 11 月 16 日。此次修订同步服务条款版本，不追溯改变既有同意。
+修订日期：2026 年 12 月 12 日。生效日期：2026 年 12 月 12 日。此次修订新增验证码邮件服务 Resend 说明，不追溯改变既有同意。
 
 维护者：恋页开发者。隐私及第三方服务咨询邮箱：3375482795@qq.com。
 
@@ -39,7 +39,19 @@ LunaTranslator：https://github.com/HIllya51/LunaTranslator。它独立获取游
 
 Locale Emulator、Magpie 和 7-Zip 用于本地转区、窗口缩放、解压等。恋页不会因启动这些工具就把游戏库上传到好友后台。工具可能拥有自己的更新或联网能力，请遵守其许可和配置。
 
-## 七、版本分发与主动反馈
+## 七、验证码邮件发送服务（按可用性自动调度）
+
+为确保注册、绑定邮箱、换绑邮箱及找回密码的 6 位数字一次性验证码邮件稳定送达，好友网关按服务端配置自动从以下第三方事务性邮件服务中调度发送（每次发送仅向实际承接本次投递的服务商发送目标邮箱、邮件主题与验证码正文；找回密码邮件同时包含对应 `@用户名` 以防遗忘）：
+
+- **Resend**：https://resend.com （隐私政策：https://resend.com/legal/privacy-policy ）
+- **Brevo**：https://www.brevo.com （隐私政策：https://www.brevo.com/legal/privacypolicy/ ）
+- **Mailjet**：https://www.mailjet.com （隐私政策：https://www.mailjet.com/legal/privacy-policy/ ）
+- **SMTP2GO**：https://www.smtp2go.com （隐私政策：https://www.smtp2go.com/privacy/ ）
+- **腾讯云邮件推送（SES）**：https://cloud.tencent.com/product/ses （隐私声明：https://cloud.tencent.com/document/product/301/11470 ）
+
+触发条件：仅当你在客户端主动点击「发送验证码」时触发。服务器本地仅保留加密加盐后的验证码摘要用于 10 分钟内的核验与防刷限流。
+
+## 八、版本分发与主动反馈
 
 GitHub：https://github.com/morilove37/KoiPage。版本检查、源码及安装包访问会向 GitHub 及其分发基础设施发送必要网络请求和请求头；恋页更新请求不包含完整游戏库。GitHub 隐私说明：https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement。
 

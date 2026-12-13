@@ -1,3 +1,4 @@
+import { useTranslate } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { Tag } from "@/types/game";
 
@@ -19,11 +20,12 @@ export function TagSelector({
   allTags,
   selectedIds,
   onChange,
-  emptyHint = "还没有标签，先到「标签管理」里创建。",
+  emptyHint,
   className,
 }: TagSelectorProps) {
+  const t = useTranslate();
   if (allTags.length === 0) {
-    return <p className={cn("text-xs text-muted-foreground", className)}>{emptyHint}</p>;
+    return <p className={cn("text-xs text-muted-foreground", className)}>{emptyHint ?? t("tagSelector.noTagsYetCreateOneOn")}</p>;
   }
 
   const toggle = (tagId: number) => {

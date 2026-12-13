@@ -1,3 +1,4 @@
+import { useTranslate } from "@/lib/i18n";
 import { memo, useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import type { HTMLAttributes, KeyboardEvent, MouseEvent } from "react";
@@ -80,6 +81,7 @@ export const GameCard = memo(function GameCard({
   highlightTagIds,
   searchNeedle = "",
 }: GameCardProps) {
+  const t = useTranslate();
   const favorite = isFavorite(game);
   // Plays the star pop only right after the user toggles it, not on every mount.
   const [starPop, setStarPop] = useState(false);
@@ -161,7 +163,7 @@ export const GameCard = memo(function GameCard({
             onClick={select}
             role="checkbox"
             aria-checked={selected}
-            aria-label={`选择「${game.title}」`}
+            aria-label={t("gameCard.select", { count: game.title })}
             className="absolute left-2 top-2 z-20 flex h-5 w-5 items-center justify-center rounded border border-white/75 bg-zinc-950/75 text-[11px] font-bold text-white shadow"
           >
             {selected ? "✓" : ""}
@@ -180,7 +182,7 @@ export const GameCard = memo(function GameCard({
           </Badge>
           {archived ? (
             <Badge variant="cover" className="max-w-full rounded-md px-1.5 py-[3px] text-[10px] leading-none">
-              <span className="truncate">已卸载 / 已归档</span>
+              <span className="truncate">{t("gameCard.uninstalledArchived")}</span>
             </Badge>
           ) : null}
         </div>
@@ -220,8 +222,8 @@ export const GameCard = memo(function GameCard({
 
           <button
             type="button"
-            title={favorite ? "取消收藏" : "加入收藏"}
-            aria-label={favorite ? `取消收藏「${game.title}」` : `收藏「${game.title}」`}
+            title={favorite ? t("gameCard.removeFromFavorites") : t("gameCard.addToFavorites")}
+            aria-label={favorite ? t("gameCard.removeFromFavorites2", { count: game.title }) : t("gameCard.addToFavorites2", { count: game.title })}
             aria-pressed={favorite}
             onClick={(event) => {
               event.preventDefault();
@@ -253,7 +255,7 @@ export const GameCard = memo(function GameCard({
         ) : null}
 
         <p className="line-clamp-1 text-[11.5px] text-muted-foreground/85">
-          {game.developer ?? "未知开发商"}
+          {game.developer ?? t("home.unknownDeveloper")}
           {game.releaseDate ? ` · ${game.releaseDate.slice(0, 4)}` : ""}
         </p>
 
@@ -291,7 +293,7 @@ export const GameCard = memo(function GameCard({
                     event.stopPropagation();
                     onTagClick(tag.id);
                   }}
-                  title={`按标签筛选：${tag.name}`}
+                  title={t("gameCard.filterByTag", { count: tag.name })}
                   className="min-w-0 shrink cursor-pointer rounded-md transition-colors duration-150"
                 >
                   {chip}

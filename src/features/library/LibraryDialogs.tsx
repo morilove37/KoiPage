@@ -1,4 +1,5 @@
-import { lazy, Suspense } from 'react';
+import { useTranslate, currentTranslate } from "@/lib/i18n";
+import { lazy, Suspense, useMemo } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog, Dialog } from '@/components/ui/dialog';
@@ -46,7 +47,11 @@ export interface LibraryDialogsProps {
   scanOpen: boolean;
   pendingScanPaths: string[] | null;
   onCloseScan: () => void;
-  onScanConfirmed: (games: GameInput[], mode: 'manual' | 'automatic') => void;
+  onScanConfirmed: (
+    games: GameInput[],
+    mode: 'manual' | 'automatic',
+    options?: { initialManual?: boolean },
+  ) => void;
 
   pickerFolder: LibraryFolder | null;
   games: Game[];
@@ -64,8 +69,10 @@ export interface LibraryDialogsProps {
   onCloseShare: () => void;
 
   metadataGame: GameInput | null;
-  /** Paths the user chose to fill in by hand; those skip the auto search. */
-  customImportPaths: ReadonlySet<string>;
+  /** Unique key per queued draft, distinguishing multiple fileless drafts. */
+  metadataKey: string;
+  /** Whether the queued item skips online search and opens manual entry. */
+  metadataManual: boolean;
   importProgressLabel: string;
   onFinishMetadataStep: () => void;
   onMetadataCreated: (game: Game) => void;
@@ -89,20 +96,20 @@ export interface LibraryDialogsProps {
 }
 
 const KEYBOARD_HELP: ReadonlyArray<readonly [string, string]> = [
-  ['← / →', '上一部 / 下一部'],
-  ['↑ / ↓', '上一行 / 下一行（列表视图为上一部 / 下一部）'],
-  ['Page Up / Page Down', '上翻 / 下翻十部'],
-  ['Home / End', '跳到第一部 / 最后一部'],
-  ['Enter', '打开详情'],
-  ['/', '跳到搜索框'],
-  ['Shift + F', '展开或收起筛选面板'],
-  ['L', '按已保存的启动配置启动'],
-  ['F', '收藏或取消收藏'],
-  ['X', '多选这一部（自动进入多选）'],
-  ['Ctrl / Cmd + A', '全选当前筛选结果（仅多选时）'],
-  ['1 – 6', `设为${GAME_STATUSES.map((status) => GAME_STATUS_LABELS[status]).join(' / ')}`],
-  ['Esc', '退出多选，或清除键盘焦点'],
-  ['? 或 F1', '打开这份说明'],
+  ['← / →', currentTranslate("libraryDialogs.previousNextGame")],
+  ['↑ / ↓', currentTranslate("libraryDialogs.previousNextRowPreviousNextGame")],
+  ['Page Up / Page Down', currentTranslate("libraryDialogs.backForwardTenGames")],
+  ['Home / End', currentTranslate("libraryDialogs.firstLastGame")],
+  ['Enter', currentTranslate("libraryDialogs.openDetails")],
+  ['/', currentTranslate("libraryDialogs.focusSearch")],
+  ['Shift + F', currentTranslate("libraryDialogs.toggleFilters")],
+  ['L', currentTranslate("libraryDialogs.launchWithSavedProfile")],
+  ['F', currentTranslate("libraryDialogs.toggleFavorite")],
+  ['X', currentTranslate("libraryDialogs.selectThisGameAndEnterMulti")],
+  ['Ctrl / Cmd + A', currentTranslate("libraryDialogs.selectAllFilteredGamesInMulti")],
+  ['1 – 6', currentTranslate("libraryDialogs.setStatusTo", { count: GAME_STATUSES.map((status) => GAME_STATUS_LABELS[status]).join(' / ') })],
+  ['Esc', currentTranslate("libraryDialogs.exitMultiSelectOrClearKeyboard")],
+  [currentTranslate("libraryDialogs.orF1"), currentTranslate("libraryDialogs.showThisHelp")],
 ];
 
 /**
@@ -140,7 +147,8 @@ export function LibraryDialogs({
   shareOpen,
   onCloseShare,
   metadataGame,
-  customImportPaths,
+  metadataKey,
+  metadataManual,
   importProgressLabel,
   onFinishMetadataStep,
   onMetadataCreated,
@@ -158,12 +166,22 @@ export function LibraryDialogs({
   onConfirmDelete,
   onCancelDelete,
 }: LibraryDialogsProps) {
+  const t = useTranslate();
+  const existingTitles = useMemo(() => {
+    const titles: string[] = [];
+    for (const game of games) {
+      if (game.title.trim()) titles.push(game.title);
+      if (game.originalTitle?.trim()) titles.push(game.originalTitle);
+    }
+    return titles;
+  }, [games]);
+
   return (
     <>
       {contextMenu && contextMenuCurrent && contextGames.length > 0 ? (
         <GameContextMenu
           key={contextMenu.key}
-          title={contextGames.length > 1 ? `已选 ${contextGames.length} 部游戏` : contextGames[0].title}
+          title={contextGames.length > 1 ? t("libraryDialogs.gamesSelected", { count: contextGames.length }) : contextGames[0].title}
           point={contextMenu.point}
           actions={contextActions}
           onClose={onCloseContextMenu}
@@ -189,6 +207,7 @@ export function LibraryDialogs({
         onClose={onCloseScan}
         onConfirmed={onScanConfirmed}
         initialPaths={pendingScanPaths ?? undefined}
+        existingTitles={existingTitles}
       />
       {pickerFolder ? (
         <FolderGamePicker
@@ -211,20 +230,21 @@ export function LibraryDialogs({
         />
       ) : null}
       {shareOpen ? (
-        <Suspense fallback={<p role="status" className="text-xs text-muted-foreground">正在打开分享…</p>}>
+        <Suspense fallback={<p role="status" className="text-xs text-muted-foreground">{t("libraryDialogs.openingShareDialog")}</p>}>
           <ShareDialog games={games} onClose={onCloseShare} />
         </Suspense>
       ) : null}
 
       {metadataGame ? (
         <MetadataDialog
-          key={metadataGame.installPath}
+          key={metadataKey}
           open
           draft={metadataGame}
+          draftKey={metadataKey}
           installPath={metadataGame.installPath}
           initialQuery={metadataGame.title}
-          autoSearchOnOpen={!customImportPaths.has(metadataGame.installPath)}
-          initialMode={customImportPaths.has(metadataGame.installPath) ? 'manual' : 'search'}
+          autoSearchOnOpen={!metadataManual && Boolean(metadataGame.title.trim())}
+          initialMode={metadataManual ? 'manual' : 'search'}
           progressLabel={importProgressLabel}
           onClose={onFinishMetadataStep}
           onCreated={onMetadataCreated}
@@ -250,13 +270,11 @@ export function LibraryDialogs({
       <Dialog
         open={keyboardHelp}
         onClose={onCloseKeyboardHelp}
-        title="键盘操作"
-        description="在游戏库或文件夹页按这些键，焦点所在的那部游戏会被操作。"
+        title={t("libraryDialogs.keyboardControls")}
+        description={t("libraryDialogs.useTheseKeysInTheLibrary")}
         className="max-w-md"
         footer={
-          <Button type="button" variant="outline" onClick={onCloseKeyboardHelp}>
-            关闭
-          </Button>
+          <Button type="button" variant="outline" onClick={onCloseKeyboardHelp}>{t("common.close")} </Button>
         }
       >
         <dl className="grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-2 text-sm">
@@ -267,9 +285,7 @@ export function LibraryDialogs({
             </div>
           ))}
         </dl>
-        <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
-          输入框和下拉框里不响应这些快捷键；全屏时 Esc 仍然用于退出全屏。
-        </p>
+        <p className="mt-3 text-xs leading-relaxed text-muted-foreground">{t("libraryDialogs.shortcutsAreInactiveInInputFields")} </p>
       </Dialog>
 
       {/*
@@ -280,14 +296,10 @@ export function LibraryDialogs({
       */}
       <ConfirmDialog
         open={confirmBulkDelete}
-        title={`删除选中的 ${selectedCount} 部游戏？`}
+        title={t("libraryDialogs.deleteSelectedGames", { count: selectedCount })}
         description={
           <span className="flex flex-col gap-2">
-            <span>
-              将删除这些游戏的库记录、标签关联与游玩历史。
-              <strong className="text-foreground">磁盘上的游戏文件不会被删除。</strong>
-              此操作不可撤销。
-            </span>
+            <span>{t("libraryDialogs.thisDeletesTheLibraryRecordsTag")} <strong className="text-foreground">{t("libraryDialogs.gameFilesOnDiskWillBe")}</strong>{t("libraryDialogs.thisActionCannotBeUndone")} </span>
             <span className="max-h-40 overflow-y-auto rounded border border-border bg-background/60 p-2 text-xs">
               {selectedGames.slice(0, 30).map((game) => (
                 <span key={game.id} className="block truncate">
@@ -295,15 +307,13 @@ export function LibraryDialogs({
                 </span>
               ))}
               {selectedGames.length > 30 ? (
-                <span className="mt-1 block text-muted-foreground">
-                  …以及其余 {selectedGames.length - 30} 部
-                </span>
+                <span className="mt-1 block text-muted-foreground">{t("libraryDialogs.and")} {selectedGames.length - 30} {t("friends.gamesUnit")} </span>
               ) : null}
             </span>
           </span>
         }
-        confirmText={deleting ? '删除中…' : '确认删除'}
-        cancelText="取消"
+        confirmText={deleting ? t("tags.deleting") : t("route.confirmDeletion")}
+        cancelText={t("common.cancel")}
         destructive
         busy={deleting}
         onConfirm={onConfirmDelete}

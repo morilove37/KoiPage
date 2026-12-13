@@ -77,6 +77,12 @@ impl Api {
             bytes.extend_from_slice(&chunk);
         }
         let value = serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
+        if status.as_u16() == 428
+            && path == "/functions/v1/friends-email-send-code"
+            && value["code"] == "FRIENDS_TURNSTILE_REQUIRED"
+        {
+            return Ok(json!({"verificationRequired": true}));
+        }
         if !status.is_success() {
             return Err(response_error(status.as_u16(), &value));
         }
@@ -99,13 +105,18 @@ impl Api {
         }
         Ok(value)
     }
-    pub async fn password_login(&self, username: &str, password: &str) -> CmdResult<Tokens> {
+    pub async fn password_login(&self, identifier: &str, password: &str) -> CmdResult<Tokens> {
+        let email = if identifier.contains('@') {
+            identifier.to_string()
+        } else {
+            format!("{identifier}@accounts.koipage.invalid")
+        };
         let value = self
             .request(
                 Method::POST,
                 "/auth/v1/token?grant_type=password",
                 None,
-                json!({"email":format!("{username}@accounts.koipage.invalid"),"password":password}),
+                json!({"email":email,"password":password}),
             )
             .await?;
         parse_tokens(value)
@@ -122,12 +133,12 @@ impl Api {
         )
     }
     /// Delete the Auth user through the Edge Function, which holds the service key.
-    pub async fn delete_account(&self, token: &str, receipt: &str) -> CmdResult<Value> {
+    pub async fn delete_account(&self, token: &str, receipt: &str, email_code: Option<&str>) -> CmdResult<Value> {
         let value = self.request(
             Method::POST,
             "/functions/v1/friends-delete-account",
             Some(token),
-            json!({"receipt":receipt}),
+            json!({"receipt":receipt,"emailCode":email_code}),
         )
         .await?;
         if value["ok"] != true || value["authDeleted"] != true {
@@ -187,6 +198,24 @@ fn response_error(status: u16, value: &Value) -> CmdError {
         ("UPDATE_REQUIRED", "客户端与服务端版本尚未同步，请重新编译开发版；已安装版请更新后重试")
     } else if auth_code == "FRIENDS_CONSENT_REQUIRED" {
         ("CONSENT_REQUIRED", "请先阅读并同意当前版本的服务协议、隐私政策和出境告知；旧版客户端请更新后注册")
+    } else if auth_code == "FRIENDS_EMAIL_REQUIRED" {
+        ("EMAIL_REQUIRED", "请填写邮箱并完成验证码校验后再继续")
+    } else if auth_code == "FRIENDS_EMAIL_TAKEN" {
+        ("EMAIL_TAKEN", "该邮箱已被其他账号绑定")
+    } else if auth_code == "FRIENDS_EMAIL_ALREADY_BOUND" {
+        ("EMAIL_ALREADY_BOUND", "当前账号已绑定邮箱，请使用换绑功能")
+    } else if auth_code == "FRIENDS_EMAIL_SAME" {
+        ("EMAIL_SAME", "新邮箱不能与当前绑定邮箱相同")
+    } else if auth_code == "FRIENDS_EMAIL_CODE_INVALID" {
+        ("EMAIL_CODE_INVALID", "邮箱验证码无效或已过期，请重新获取")
+    } else if auth_code == "FRIENDS_EMAIL_UNAVAILABLE" {
+        ("EMAIL_UNAVAILABLE", "邮件验证码服务暂时不可用，请稍后重试")
+    } else if auth_code == "FRIENDS_PASSWORD_INVALID" {
+        ("PASSWORD_INVALID", "当前密码不正确，请检查后重试")
+    } else if auth_code == "FRIENDS_USERNAME_TAKEN" {
+        ("USERNAME_TAKEN", "该用户名已被注册，请更换用户名")
+    } else if auth_code == "FRIENDS_IP_LIMIT" {
+        ("IP_LIMIT", "当前公网 IP 注册数量已达上限（最多 5 个账号）")
     } else if auth_code == "FRIENDS_IP_REGISTERED" {
         ("IP_REGISTERED", "当前公网 IP 已注册过账号，同一网络可能共用名额，请使用已有账号登录")
     } else if message.contains("FRIENDS_INVITE") {
@@ -273,6 +302,25 @@ mod tests {
         assert!(library.0.contains("游戏库"));
     }
 
+    #[test]
+    fn email_and_rate_errors_are_mapped_without_leaking_provider_bodies() {
+        for (code, expected) in [
+            ("FRIENDS_EMAIL_REQUIRED", "FRIENDS_EMAIL_REQUIRED:"),
+            ("FRIENDS_EMAIL_TAKEN", "FRIENDS_EMAIL_TAKEN:"),
+            ("FRIENDS_EMAIL_ALREADY_BOUND", "FRIENDS_EMAIL_ALREADY_BOUND:"),
+            ("FRIENDS_EMAIL_SAME", "FRIENDS_EMAIL_SAME:"),
+            ("FRIENDS_EMAIL_CODE_INVALID", "FRIENDS_EMAIL_CODE_INVALID:"),
+            ("FRIENDS_EMAIL_UNAVAILABLE", "FRIENDS_EMAIL_UNAVAILABLE:"),
+            ("FRIENDS_PASSWORD_INVALID", "FRIENDS_PASSWORD_INVALID:"),
+            ("FRIENDS_USERNAME_TAKEN", "FRIENDS_USERNAME_TAKEN:"),
+            ("FRIENDS_IP_LIMIT", "FRIENDS_IP_LIMIT:"),
+        ] {
+            let error = response_error(400, &json!({"code":code,"message":"secret-upstream-detail"}));
+            assert!(error.0.starts_with(expected), "{code} -> {}", error.0);
+            assert!(!error.0.contains("secret-upstream-detail"));
+        }
+    }
+
     #[tokio::test]
     async fn deletion_needs_an_explicit_auth_completion_receipt() {
         use std::io::{Read, Write};
@@ -287,7 +335,7 @@ mod tests {
                 write!(stream,"HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
             });
             let api = Api::new(&Config {server_url:format!("http://{address}"),public_key:"sb_publishable_test".into(),..Config::default()}).unwrap();
-            assert!(api.delete_account("test-token", &"a".repeat(64)).await.is_err(),"incomplete deletion must keep the login usable");
+            assert!(api.delete_account("test-token", &"a".repeat(64), None).await.is_err(),"incomplete deletion must keep the login usable");
             worker.join().unwrap();
         }
     }

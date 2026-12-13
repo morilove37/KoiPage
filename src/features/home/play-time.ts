@@ -1,3 +1,5 @@
+import { currentTranslate, useLocaleStore } from "../../lib/i18n-runtime.ts";
+import { formatDateTime, formatLocalDate } from "../../lib/date-format.ts";
 import type { PlaySession } from "@/types/game";
 
 export type PlayTimePeriod = "day" | "week" | "month";
@@ -6,9 +8,9 @@ export function formatPlayDuration(value: number): string {
   const seconds = Math.max(0, Math.round(value));
   const hours = Math.floor(seconds / 3600);
   const minutes = Math.floor(seconds % 3600 / 60);
-  if (!seconds) return "0 分钟";
-  if (!hours && !minutes) return `${seconds} 秒`;
-  return [hours ? `${hours} 小时` : "", minutes ? `${minutes} 分钟` : "", !hours && seconds % 60 ? `${seconds % 60} 秒` : ""].filter(Boolean).join(" ");
+  if (!seconds) return currentTranslate("playHistory.minutes", { count: 0 });
+  if (!hours && !minutes) return currentTranslate("playHistory.seconds", { count: seconds });
+  return [hours ? currentTranslate("playHistory.hours", { count: hours }) : "", minutes ? currentTranslate("playHistory.minutes", { count: minutes }) : "", !hours && seconds % 60 ? currentTranslate("playHistory.seconds", { count: seconds % 60 }) : ""].filter(Boolean).join(" ");
 }
 export interface PlayTimeBucket {
   start: number;
@@ -67,7 +69,7 @@ export function completedPlaySessions(sessions: readonly PlaySession[], cutoff: 
   });
 }
 
-export function buildPlayTimeSummary(sessions: readonly PlaySession[], now: Date, anchor = now): Record<PlayTimePeriod, PlayTimeSeries> {
+export function buildPlayTimeSummary(sessions: readonly PlaySession[], now: Date, anchor = now, locale = useLocaleStore.getState().locale): Record<PlayTimePeriod, PlayTimeSeries> {
   const starts = periodStarts(anchor);
   const cutoff = now.getTime();
   const completed = completedPlaySessions(sessions, cutoff);
@@ -86,10 +88,10 @@ export function buildPlayTimeSummary(sessions: readonly PlaySession[], now: Date
       buckets.push({
         start: cursor, end: Math.min(+next, +end), seconds: 0,
         label: period === "day" ? `${date.getHours()}` : period === "week"
-          ? date.toLocaleDateString("zh-CN", { weekday: "short" }) : `${date.getDate()}`,
-        description: date.toLocaleString("zh-CN", period === "day"
+          ? formatLocalDate(date, { weekday: "short" }, locale) : `${date.getDate()}`,
+        description: formatDateTime(date, period === "day"
           ? { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false, timeZoneName: "short" }
-          : { month: "numeric", day: "numeric", weekday: "short" }),
+          : { month: "numeric", day: "numeric", weekday: "short" }, locale),
       });
       cursor = +next;
     }

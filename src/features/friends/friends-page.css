@@ -14,7 +14,7 @@
 }
 .friends-page :is(.friends-auth,.friends-banner,.friends-tabs,.friend-tile),
 .friends-content[data-friends-section="discover"] > .bg-card,
-.friends-content[data-friends-section="settings"] > div > .bg-card {
+.friends-settings .bg-card {
   border: 1px solid var(--friends-line,hsl(var(--border)));
   border-radius: 20px;
   box-shadow: 0 5px 18px -12px hsl(var(--foreground) / .14);
@@ -171,7 +171,7 @@
 .friend-actions details[open] summary { color: var(--friends-accent); background: var(--friends-soft); }
 .friends-page .friends-auth { width: min(100%,560px); margin: 12px auto; }
 .friends-auth > div:first-child, .friends-content[data-friends-section="discover"] > .bg-card > div:first-child,
-.friends-content[data-friends-section="settings"] > div > .bg-card > div:first-child {
+.friends-settings .bg-card > div:first-child {
   border-radius: 20px 20px 0 0;
   background: linear-gradient(125deg,hsl(var(--primary) / .09),transparent 78%);
   padding: 20px 24px;
@@ -223,4 +223,72 @@
   .friend-equalizer i:nth-child(3) { --bar-delay: -370ms; }
   .friend-equalizer i:nth-child(4) { --bar-delay: -100ms; }
   .friend-actions details[open] > div { transform-origin: bottom right; animation: friends-pop 160ms var(--ease-out-expo); }
+}
+
+/* Settings follow the available pane width, including with the sidebar open. */
+.friends-settings, .friends-account {
+  display: grid;
+  align-items: start;
+  gap: 16px;
+  grid-template-columns: minmax(0,1fr);
+}
+@container (width >= 850px) {
+  .friends-settings { grid-template-columns: minmax(355px, 2fr) minmax(0, 3fr); }
+}
+.friends-settings .bg-card > [data-card-content] { padding: 16px 22px 22px; }
+.friends-avatar-editor { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.friends-account [data-card-content] > form:first-of-type {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) auto;
+  align-items: end;
+  gap: 8px 12px;
+}
+.friends-account [data-card-content] > form:first-of-type > p {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  margin: 0;
+}
+.friends-account [data-card-content] > form:first-of-type > button { margin: 0; min-height: 36px; }
+.friends-account [data-card-content] > form + form { border-top: 1px solid var(--friends-line); padding-top: 14px; }
+.friends-settings details { border-radius: 12px; background: var(--friends-soft); padding: 12px 14px; }
+.friends-settings details > summary { font-size: 13px; color: var(--friends-accent); font-weight: 600; }
+.friends-privacy .privacy-row { padding: 14px 0; border-bottom: 1px solid var(--friends-line); }
+.friends-privacy .privacy-row:first-child { padding-top: 0; }
+.privacy-option { display: flex; align-items: flex-start; gap: 18px; cursor: pointer; font-size: 14px; font-weight: 600; }
+.privacy-option > span { flex: 1; }
+.privacy-option > span > span { font-weight: 400; line-height: 1.65; }
+.privacy-option input {
+  order: 1;
+  appearance: none;
+  flex: none;
+  width: 36px;
+  height: 21px;
+  padding: 3px;
+  border-radius: 99px;
+  background: hsl(var(--muted-foreground) / .5);
+  cursor: pointer;
+}
+.privacy-option input::before {
+  content: "";
+  display: block;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 1px 3px #0003;
+}
+.privacy-option input:checked { background: hsl(var(--primary)); }
+.privacy-option input:checked::before { transform: translateX(15px); }
+.privacy-option input:focus-visible { outline: 2px solid var(--friends-accent); outline-offset: 3px; }
+.privacy-option input:disabled { opacity: .65; cursor: wait; }
+@media (forced-colors: active) {
+  .privacy-option input { appearance: auto; }
+  .privacy-option input::before { display: none; }
+}
+.privacy-row > p { margin-top: 6px; }
+.privacy-row > p:not(.text-destructive) { color: var(--friends-accent); }
+.friends-privacy details { margin: 16px 0 8px; }
+.friends-privacy .privacy-sync-note { margin-top: 14px; border-top: 1px solid var(--friends-line); padding-top: 12px; }
+@container (width < 480px) {
+  .friends-settings .bg-card > :is([data-card-header],[data-card-content]) { padding-inline: 14px; }
 }

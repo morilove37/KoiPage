@@ -145,7 +145,7 @@ export function SettingsSectionNav() {
         )}
       </div>
       {query.trim() && results.length > 0 && (
-        <p className="px-1 text-xs text-muted-foreground">↑↓ 选择 · 回车跳转</p>
+        <p className="px-1 text-xs text-muted-foreground">{results.length} 个分区 · ↑↓ 选择 · 回车跳转</p>
       )}
       <div className="min-h-0 overflow-y-auto overscroll-contain" onKeyDown={event => {
         if (event.key === 'Escape') {
@@ -164,7 +164,15 @@ export function SettingsSectionNav() {
       }}>
         <SectionNav navRef={navRef} label="设置分区导航" items={results} activeId={activeId} onSelect={goTo} />
         <div role="status" className={results.length ? 'sr-only' : 'px-2 py-4 text-center text-xs text-muted-foreground'}>
-          {results.length ? (query && `找到 ${results.length} 个分区`) : '未找到匹配的分区'}
+          {results.length ? (query && `找到 ${results.length} 个分区`) : (
+            <div className="flex flex-col items-center gap-2">
+              <GeometryIcon name="search" className="size-5" />
+              <span>未找到匹配的分区</span>
+              <button type="button" onClick={clearSearch} className="rounded-md px-2 py-1.5 font-medium text-primary hover:bg-primary/10 focus-visible:ring-2 focus-visible:ring-ring">
+                显示全部设置
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </div>

@@ -1,3 +1,4 @@
+import { useTranslate } from "@/lib/i18n";
 /**
  * Ctrl+K 命令面板：一个输入框搜遍全站（游戏 / 页面 / 动作）。
  *
@@ -18,8 +19,8 @@ import { moveSelection, rankItems, PALETTE_PAGES, gameToPaletteItem, pageToPalet
 import type { PaletteItem } from './palette-model';
 import './command-palette.css';
 
-/** 一次最多显示 12 条结果：再多就得滚，反而挑不出来。 */
-const RESULT_LIMIT = 12;
+/** 一次最多显示 14 条结果：再多就得滚，反而挑不出来。 */
+const RESULT_LIMIT = 14;
 
 const LISTBOX_ID = 'command-palette-listbox';
 
@@ -40,11 +41,23 @@ export interface CommandPaletteProps {
   /** 受控模式下按下 Ctrl+K 且面板关着时回调。 */
   onOpen?: () => void;
   games: readonly PaletteGame[];
+  actions?: readonly PaletteItem[];
   onOpenGame: (id: number) => void;
+  onLaunchGame?: (id: number) => void;
   onNavigate: (path: string) => void;
 }
 
-export function CommandPalette({ open, onClose, onOpen, games, onOpenGame, onNavigate }: CommandPaletteProps) {
+export function CommandPalette({
+  open,
+  onClose,
+  onOpen,
+  games,
+  actions = [],
+  onOpenGame,
+  onLaunchGame,
+  onNavigate,
+}: CommandPaletteProps) {
+  const t = useTranslate();
   const [innerOpen, setInnerOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
@@ -112,11 +125,11 @@ export function CommandPalette({ open, onClose, onOpen, games, onOpenGame, onNav
      * 全量：条目只在 `games` 变化时建一次（`rankItems` 空查询本来就只切前
      * `limit` 条），几千部的库也就多几千个闭包，不影响输入响应。
      */
-    const gameItems = games.map((game) => gameToPaletteItem(game, onOpenGame));
+    const gameItems = games.map((game) => gameToPaletteItem(game, onOpenGame, onLaunchGame, t));
     const pageItems = PALETTE_PAGES.map((page) => pageToPaletteItem(page, onNavigate));
-    // 空查询时页面排在游戏前：刚打开面板，切页面的概率比精准找某一作更高。
-    return [...pageItems, ...gameItems];
-  }, [games, onNavigate, onOpenGame]);
+    // 空查询时页面与快捷动作排在游戏前：刚打开面板，切页面或触发动作的概率更高。
+    return [...pageItems, ...actions, ...gameItems];
+  }, [actions, games, onLaunchGame, onNavigate, onOpenGame, t]);
 
   const results = useMemo(() => rankItems(items, query, RESULT_LIMIT), [items, query]);
 
@@ -135,10 +148,11 @@ export function CommandPalette({ open, onClose, onOpen, games, onOpenGame, onNav
   }, [results.length]);
 
   const run = useCallback(
-    (item: PaletteItem | undefined) => {
+    (item: PaletteItem | undefined, secondary = false) => {
       if (!item) return;
       close();
-      item.run();
+      if (secondary && item.secondaryRun) item.secondaryRun();
+      else item.run();
     },
     [close],
   );
@@ -158,9 +172,11 @@ export function CommandPalette({ open, onClose, onOpen, games, onOpenGame, onNav
       event.preventDefault();
       // 夹一次而不是直接取 `results[activeIndex]`：下标与结果列表在极端时序下
       // 可能差一拍，取到 undefined 会让回车静默失效。
-      run(results[Math.min(activeIndex, results.length - 1)]);
+      run(results[Math.min(activeIndex, results.length - 1)], event.shiftKey);
     }
   };
+
+  const activeItem = results[activeIndex];
 
   return (
     <div
@@ -176,7 +192,7 @@ export function CommandPalette({ open, onClose, onOpen, games, onOpenGame, onNav
         ref={panelRef}
         role={isOpen ? 'dialog' : undefined}
         aria-modal={isOpen || undefined}
-        aria-label="命令面板"
+        aria-label={t("app.commandPalette")}
         tabIndex={-1}
         data-command-palette-panel
         className="w-full max-w-xl overflow-hidden rounded-xl border border-border bg-card text-card-foreground shadow-2xl outline-none"
@@ -185,8 +201,8 @@ export function CommandPalette({ open, onClose, onOpen, games, onOpenGame, onNav
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="搜索游戏、页面或动作…"
-          aria-label="命令面板搜索"
+          placeholder={t("commandPalette.searchGamesPagesOrActions")}
+          aria-label={t("commandPalette.commandPaletteSearch")}
           role="combobox"
           aria-expanded={results.length > 0}
           aria-controls={results.length > 0 ? LISTBOX_ID : undefined}
@@ -197,11 +213,11 @@ export function CommandPalette({ open, onClose, onOpen, games, onOpenGame, onNav
         <div
           id={LISTBOX_ID}
           role="listbox"
-          aria-label="命令结果"
+          aria-label={t("commandPalette.commandResults")}
           className="max-h-80 overflow-y-auto overscroll-contain p-1"
         >
           {results.length === 0 ? (
-            <p className="px-3 py-6 text-center text-xs text-muted-foreground">没有匹配项</p>
+            <p className="px-3 py-6 text-center text-xs text-muted-foreground">{t("commandPalette.noMatches")}</p>
           ) : (
             results.map((item, index) => (
               <button
@@ -211,14 +227,14 @@ export function CommandPalette({ open, onClose, onOpen, games, onOpenGame, onNav
                 role="option"
                 aria-selected={index === activeIndex}
                 onMouseEnter={() => setActiveIndex(index)}
-                onClick={() => run(item)}
+                onClick={(event) => run(item, event.shiftKey)}
                 className={cn(
                   'flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm motion-safe:transition-colors motion-safe:duration-120',
                   index === activeIndex ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/60',
                 )}
               >
                 <span className="shrink-0 rounded border border-border px-1 text-[10px] text-muted-foreground">
-                  {item.kind === 'game' ? '游戏' : item.kind === 'page' ? '页面' : '动作'}
+                  {item.kind === 'game' ? t("player.library") : item.kind === 'page' ? t("commandPalette.page") : t("commandPalette.action")}
                 </span>
                 <span className="truncate">{item.label}</span>
                 {item.hint ? <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">{item.hint}</span> : null}
@@ -227,9 +243,10 @@ export function CommandPalette({ open, onClose, onOpen, games, onOpenGame, onNav
           )}
         </div>
         <div className="flex items-center gap-3 border-t border-border px-4 py-2 text-[11px] text-muted-foreground">
-          <span>↑↓ 选择</span>
-          <span>Enter 执行</span>
-          <span>Esc 关闭</span>
+          <span>{t("commandPalette.select")}</span>
+          <span>{t("commandPalette.enterRun")}</span>
+          {activeItem?.secondaryHint ? <span>{activeItem.secondaryHint}</span> : null}
+          <span>{t("commandPalette.escClose")}</span>
         </div>
       </div>
     </div>

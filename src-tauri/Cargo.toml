@@ -1,6 +1,6 @@
 [package]
 name = "galgame-manager"
-version = "0.8.3"
+version = "0.8.4"
 license = "GPL-3.0-only"
 description = "KoiPage - a Galgame and visual novel library manager"
 authors = ["morilove37"]
@@ -39,6 +39,9 @@ tauri-plugin-sql = { version = "2", features = ["sqlite"] }
 # the *frontend* made HTTP calls, and on top of being unused it couples the Rust
 # crate and the npm package versions, a mismatch that `tauri build` rejects while
 # `cargo check` and `tsc` both stay silent.
+ring = "0.17.14"
+quick-xml = "0.42"
+tempfile = "3"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "multipart", "blocking", "socks"] }
 # `tokio::join!` fans a metadata search out across providers.
 tokio = { version = "1", features = ["macros", "rt"] }
@@ -74,6 +77,7 @@ tauri-plugin-updater = "2"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Security_Credentials",
     "Win32_Storage_FileSystem",

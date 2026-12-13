@@ -394,15 +394,29 @@ pub async fn game_create(app: AppHandle, input: GameInput) -> CmdResult<Game> {
     }
     let game = create_game(&pool, input).await?;
     if game.bangumi_id.is_some() { crate::bangumi_sync::mark_dirty(&app); }
+    if game.bangumi_id.is_some() || game.vndb_id.is_some() {
+        super::credits::trigger_background_sweep(&app);
+    }
     if let Some(path) = &game.cover_path {
         crate::allow_asset_file(&app, path);
     }
     Ok(game)
 }
 
+fn install_path_key(path: &str) -> String {
+    path.trim()
+        .trim_end_matches(['\\', '/'])
+        .replace('/', "\\")
+        .to_lowercase()
+}
+
 async fn create_game(pool: &Pool<Sqlite>, input: GameInput) -> CmdResult<Game> {
     let title = required_string(&input.title, "title")?;
-    let install_path = required_string(&input.install_path, "installPath")?;
+    let install_path = if input.archived {
+        input.install_path.trim().to_string()
+    } else {
+        required_string(&input.install_path, "installPath")?
+    };
     let status = match input.status.as_deref() {
         Some(s) => validate_status(s)?,
         None => super::model::STATUS_UNPLAYED.to_string(),
@@ -414,12 +428,20 @@ async fn create_game(pool: &Pool<Sqlite>, input: GameInput) -> CmdResult<Game> {
 
     // Windows treats spelling and separator variations as the same folder.
     // Match the scanner's deduplication inside the write transaction too.
-    let key = |path: &str| path.trim().trim_end_matches(['\\', '/']).replace('/', "\\").to_lowercase();
-    let existing_paths: Vec<String> = sqlx::query_scalar("SELECT install_path FROM games")
-        .fetch_all(&mut *tx)
-        .await?;
-    if existing_paths.iter().any(|path| key(path) == key(&install_path)) {
-        return Err(CmdError("该游戏目录已导入，请到游戏详情中修改启动程序。".to_string()));
+    if !install_path.is_empty() {
+        let target_key = install_path_key(&install_path);
+        let existing_paths: Vec<String> =
+            sqlx::query_scalar("SELECT install_path FROM games WHERE install_path <> ''")
+                .fetch_all(&mut *tx)
+                .await?;
+        if existing_paths
+            .iter()
+            .any(|path| install_path_key(path) == target_key)
+        {
+            return Err(CmdError(
+                "该游戏目录已导入，请到游戏详情中修改启动程序。".to_string(),
+            ));
+        }
     }
 
     let id: i64 = sqlx::query_scalar(
@@ -463,6 +485,16 @@ async fn create_game(pool: &Pool<Sqlite>, input: GameInput) -> CmdResult<Game> {
 
     attach_tag_names(&mut tx, id, &input.tag_names).await?;
 
+    if input.archived {
+        sqlx::query(
+            "INSERT INTO settings (key, value) VALUES (?, 'true') \
+             ON CONFLICT(key) DO UPDATE SET value = 'true'",
+        )
+        .bind(format!("game_archived:{id}"))
+        .execute(&mut *tx)
+        .await?;
+    }
+
     tx.commit().await?;
     fetch_game(pool, id).await
 }
@@ -502,6 +534,7 @@ async fn attach_tag_names(
 pub async fn game_update(app: AppHandle, id: i64, patch: GamePatch) -> CmdResult<Game> {
     let _resources = super::resource_storage::operation_guard()?;
     let affects_sync=patch.status.is_some()||patch.bangumi_id.is_some();
+    let affects_credits=patch.vndb_id.is_some()||patch.bangumi_id.is_some();
     let mut patch = patch;
     let pool = pool(&app).await?;
     patch.cover_path = match patch.cover_path {
@@ -510,6 +543,9 @@ pub async fn game_update(app: AppHandle, id: i64, patch: GamePatch) -> CmdResult
     };
     let game = update_game(&pool, id, patch).await?;
     if affects_sync { crate::bangumi_sync::mark_dirty(&app); }
+    if affects_credits && (game.vndb_id.is_some() || game.bangumi_id.is_some()) {
+        super::credits::trigger_background_sweep(&app);
+    }
     if let Some(path) = &game.cover_path {
         crate::allow_asset_file(&app, path);
     }
@@ -535,12 +571,41 @@ async fn update_game(pool: &Pool<Sqlite>, id: i64, patch: GamePatch) -> CmdResul
             .await?;
     }
     if let Some(install_path) = patch.install_path.as_deref() {
-        let install_path = required_string(install_path, "installPath")?;
-        sqlx::query("UPDATE games SET install_path = ? WHERE id = ?")
-            .bind(install_path)
+        let trimmed = install_path.trim();
+        if trimmed.is_empty() {
+            let archived: Option<String> =
+                sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+                    .bind(format!("game_archived:{id}"))
+                    .fetch_optional(&mut *tx)
+                    .await?
+                    .flatten();
+            if archived.as_deref() != Some("true") {
+                return Err(CmdError("installPath 不能为空".to_string()));
+            }
+            sqlx::query("UPDATE games SET install_path = '' WHERE id = ?")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+        } else {
+            let target_key = install_path_key(trimmed);
+            let existing_paths: Vec<String> = sqlx::query_scalar(
+                "SELECT install_path FROM games WHERE id <> ? AND install_path <> ''",
+            )
             .bind(id)
-            .execute(&mut *tx)
+            .fetch_all(&mut *tx)
             .await?;
+            if existing_paths
+                .iter()
+                .any(|path| install_path_key(path) == target_key)
+            {
+                return Err(CmdError("该游戏目录已被另一条游戏记录占用。".to_string()));
+            }
+            sqlx::query("UPDATE games SET install_path = ? WHERE id = ?")
+                .bind(trimmed)
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+        }
     }
     if let Some(status) = patch.status.as_deref() {
         let status = validate_status(status)?;
@@ -641,13 +706,23 @@ async fn update_game(pool: &Pool<Sqlite>, id: i64, patch: GamePatch) -> CmdResul
 #[tauri::command]
 pub async fn game_delete(app: AppHandle, id: i64) -> CmdResult<()> {
     let pool = pool(&app).await?;
+    delete_game_by_id(&pool, id).await
+}
+
+async fn delete_game_by_id(pool: &Pool<Sqlite>, id: i64) -> CmdResult<()> {
+    let mut tx = pool.begin().await?;
     let result = sqlx::query("DELETE FROM games WHERE id = ?")
         .bind(id)
-        .execute(&pool)
+        .execute(&mut *tx)
         .await?;
     if result.rows_affected() == 0 {
         return Err(not_found("game", id));
     }
+    sqlx::query("DELETE FROM settings WHERE key = ?")
+        .bind(format!("game_archived:{id}"))
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -689,6 +764,11 @@ pub async fn games_delete(app: AppHandle, ids: Vec<i64>) -> CmdResult<DeleteGame
             .await?;
         if result.rows_affected() == 0 {
             missing.push(*id);
+        } else {
+            sqlx::query("DELETE FROM settings WHERE key = ?")
+                .bind(format!("game_archived:{id}"))
+                .execute(&mut *tx)
+                .await?;
         }
     }
 
@@ -776,6 +856,9 @@ mod tests {
             .execute(&pool).await.unwrap();
         // `SELECT_GAME` also reads `sort_order`, which migration 9 adds.
         sqlx::raw_sql(include_str!("../../migrations/0009_library_extras.sql"))
+            .execute(&pool).await.unwrap();
+        // Archived fileless games rely on the partial unique index from migration 12.
+        sqlx::raw_sql(include_str!("../../migrations/0012_archived_no_install_path.sql"))
             .execute(&pool).await.unwrap();
         pool
     }
@@ -1069,5 +1152,124 @@ mod tests {
         assert!(query_games_page(&pool, None, Some(2), None, Some("not-a-status"), false)
             .await
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn archived_games_allow_multiple_empty_install_paths_and_mark_archived_atomically() {
+        let pool = test_pool().await;
+        let first_input: GameInput = serde_json::from_value(serde_json::json!({
+            "title": "已通关作品A",
+            "installPath": "",
+            "exePath": null,
+            "status": "completed",
+            "archived": true
+        }))
+        .unwrap();
+        let second_input: GameInput = serde_json::from_value(serde_json::json!({
+            "title": "已通关作品B",
+            "installPath": "   ",
+            "exePath": null,
+            "archived": true
+        }))
+        .unwrap();
+
+        let first = create_game(&pool, first_input).await.unwrap();
+        let second = create_game(&pool, second_input).await.unwrap();
+        assert_eq!(first.install_path, "");
+        assert_eq!(first.exe_path, None);
+        assert_eq!(first.status, "completed");
+        assert_eq!(second.install_path, "");
+        assert_eq!(second.exe_path, None);
+
+        for id in [first.id, second.id] {
+            let flag: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+                .bind(format!("game_archived:{id}"))
+                .fetch_optional(&pool)
+                .await
+                .unwrap();
+            assert_eq!(flag.as_deref(), Some("true"));
+        }
+
+        let non_archived: GameInput = serde_json::from_value(serde_json::json!({
+            "title": "本地游戏",
+            "installPath": ""
+        }))
+        .unwrap();
+        assert!(create_game(&pool, non_archived).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn failed_archived_import_rolls_back_game_and_archive_flag() {
+        let pool = test_pool().await;
+        let bad_input: GameInput = serde_json::from_value(serde_json::json!({
+            "title": "回滚测试",
+            "installPath": "",
+            "archived": true,
+            "tags": [999]
+        }))
+        .unwrap();
+        assert!(create_game(&pool, bad_input).await.is_err());
+        let games: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM games")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let archived_settings: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM settings WHERE key LIKE 'game_archived:%'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!((games, archived_settings), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn archived_game_update_allows_empty_or_unique_install_path_and_delete_cleans_flag() {
+        let pool = test_pool().await;
+        let archived_input: GameInput = serde_json::from_value(serde_json::json!({
+            "title": "归档作品",
+            "installPath": "",
+            "archived": true
+        }))
+        .unwrap();
+        let archived = create_game(&pool, archived_input).await.unwrap();
+        let local = create_game(&pool, input(r"E:\Games\Occupied", vec![])).await.unwrap();
+
+        // Archived game can keep installPath empty when saving other fields (e.g. savePath).
+        let save_only_patch: GamePatch = serde_json::from_value(serde_json::json!({
+            "installPath": "",
+            "savePath": r"C:\Users\Demo\Savedata"
+        }))
+        .unwrap();
+        let updated = update_game(&pool, archived.id, save_only_patch).await.unwrap();
+        assert_eq!(updated.install_path, "");
+        assert_eq!(updated.save_path.as_deref(), Some(r"C:\Users\Demo\Savedata"));
+
+        // Non-archived game must still reject empty installPath.
+        let non_archived_empty: GamePatch = serde_json::from_value(serde_json::json!({
+            "installPath": "   "
+        }))
+        .unwrap();
+        assert!(update_game(&pool, local.id, non_archived_empty).await.is_err());
+
+        // Archived game cannot collide with another game's path, but can claim a free path.
+        let collide: GamePatch = serde_json::from_value(serde_json::json!({
+            "installPath": "e:/games/occupied/"
+        }))
+        .unwrap();
+        assert!(update_game(&pool, archived.id, collide).await.is_err());
+
+        let free_path: GamePatch = serde_json::from_value(serde_json::json!({
+            "installPath": r"E:\Games\Reinstalled"
+        }))
+        .unwrap();
+        let updated = update_game(&pool, archived.id, free_path).await.unwrap();
+        assert_eq!(updated.install_path, r"E:\Games\Reinstalled");
+
+        delete_game_by_id(&pool, archived.id).await.unwrap();
+        let flag: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+            .bind(format!("game_archived:{}", archived.id))
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+        assert!(flag.is_none());
     }
 }

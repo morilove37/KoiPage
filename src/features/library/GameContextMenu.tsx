@@ -1,3 +1,4 @@
+import { useTranslate } from "@/lib/i18n";
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { cn } from '@/lib/utils';
@@ -14,6 +15,7 @@ interface Props {
 }
 
 export function GameContextMenu({ title, point, actions, onAction, onClose }: Props) {
+  const t = useTranslate();
   const menuRef = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState<{ left: number; top: number; transformOrigin: string } | null>(null);
   const [active, setActive] = useState(() => nextMenuIndex(actions, -1, 'Home'));
@@ -97,7 +99,7 @@ export function GameContextMenu({ title, point, actions, onAction, onClose }: Pr
     <p className="truncate px-2.5 py-1.5 text-xs font-medium text-muted-foreground" title={title}>{title}</p>
     {actions.map((action, index) => <div key={action.id}>
       {index > 0 && actions[index - 1].group !== action.group ? <div role="separator" className="my-1 border-t border-border" /> : null}
-      {action.group === 'status' && (index === 0 || actions[index - 1].group !== 'status') ? <p className="px-2.5 pb-1 pt-0.5 text-[11px] text-muted-foreground">游玩状态</p> : null}
+      {action.group === 'status' && (index === 0 || actions[index - 1].group !== 'status') ? <p className="px-2.5 pb-1 pt-0.5 text-[11px] text-muted-foreground">{t("folder.playStatus")}</p> : null}
       <button
         type="button"
         role={action.group === 'status' ? 'menuitemradio' : 'menuitem'}

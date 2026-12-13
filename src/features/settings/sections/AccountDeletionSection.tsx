@@ -8,6 +8,7 @@
 
 import { useEffect, useState } from 'react';
 
+import { SecurityEmailCode } from '@/features/friends/SecurityEmailCode';
 import { ConfirmDialog } from '@/components/ui/dialog';
 import { friendsDeleteAccount, friendsResumeDeletion, friendsStatus } from '@/features/friends/api';
 import { useFriendsStore } from '@/features/friends/store';
@@ -30,6 +31,7 @@ export function AccountDeletionSection() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
   const [typed, setTyped] = useState('');
+  const [emailCode,setEmailCode] = useState('');
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -56,7 +58,7 @@ export function AccountDeletionSection() {
     setSuccess(null);
     try {
       if (reauthenticate && account) await friendsResumeDeletion(resumePassword, account.id);
-      else await friendsDeleteAccount(account?.id);
+      else await friendsDeleteAccount(account?.id,emailCode);
       useFriendsStore.getState().invalidate();
       setAccount(null);
       setDeletionPending(false);
@@ -68,6 +70,7 @@ export function AccountDeletionSection() {
       setDeleteError(`注销失败：${errorMessage(cause)}`);
       try { setDeletionPending((await friendsStatus()).deletionPending === true); } catch { /* Keep the existing pending state. */ }
     } finally {
+      setEmailCode('');
       setResumePassword('');
       setBusy(false);
     }
@@ -115,7 +118,8 @@ export function AccountDeletionSection() {
             className="mt-1 w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
           />
         </label>
-        <Button variant="danger" disabled={!matches || busy} onClick={() => setConfirming(true)}>注销账号</Button>
+        {account.emailBound && <SecurityEmailCode key={account.id} purpose="delete" masked={account.emailMasked} value={emailCode} onChange={setEmailCode} disabled={busy}/>}
+        <Button variant="danger" disabled={!matches || busy || (account.emailBound && emailCode.length!==6)} onClick={() => setConfirming(true)}>注销账号</Button>
       </div> : null}
       {deleteError ? <Status tone="error">{deleteError}</Status> : null}
       {success ? <Status tone="ok">{success}</Status> : null}

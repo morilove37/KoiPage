@@ -1,3 +1,5 @@
+import { formatDateTime } from "../../lib/date-format.ts";
+import { useTranslate, currentTranslate } from "@/lib/i18n";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
@@ -11,10 +13,10 @@ import type { Game, PlaySession } from "@/types/game";
 const PREVIEW_COUNT = 3;
 const PAGE_SIZE = 50;
 const errorMessage = (cause: unknown) => cause instanceof Error ? cause.message : String(cause);
-const dateTime = (value: string) => new Date(value).toLocaleString("zh-CN", {
+const dateTime = (value: string) => formatDateTime(new Date(value), {
   year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false,
 });
-const duration = (seconds: number) => seconds < 60 ? `${Math.max(0, Math.floor(seconds))} 秒` : formatPlayTime(seconds);
+const duration = (seconds: number) => seconds < 60 ? currentTranslate("playHistory.seconds", { count: Math.max(0, Math.floor(seconds)) }) : formatPlayTime(seconds);
 
 interface SessionGroup {
   gameId: number;
@@ -43,6 +45,7 @@ function groupSessions(sessions: PlaySession[], gamesById: Map<number, Game>): S
 }
 
 export function RecentPlayHistory({ games, refreshKey }: { games: Game[]; refreshKey: string }) {
+  const t = useTranslate();
   const [sessions, setSessions] = useState<PlaySession[]>([]);
   const [expanded, setExpanded] = useState(false);
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
@@ -105,14 +108,14 @@ export function RecentPlayHistory({ games, refreshKey }: { games: Game[]; refres
     <span aria-hidden="true" className="mt-[5px] size-1.5 shrink-0 rounded-full bg-primary/60" />
     <p className="min-w-0 flex-1 break-words text-[11px] leading-relaxed text-muted-foreground">
       <time dateTime={session.startedAt}>{dateTime(session.startedAt)}</time>
-      {session.endedAt ? <> → <time dateTime={session.endedAt}>{dateTime(session.endedAt)}</time></> : " · 记录未结束"}
+      {session.endedAt ? <> → <time dateTime={session.endedAt}>{dateTime(session.endedAt)}</time></> : t("recentPlayHistory.unfinishedSession")}
     </p>
-    <p className="shrink-0 text-[11px] font-medium tabular-nums">{session.endedAt ? duration(session.durationSeconds) : "未结束"}</p>
+    <p className="shrink-0 text-[11px] font-medium tabular-nums">{session.endedAt ? duration(session.durationSeconds) : t("recentPlayHistory.unfinished")}</p>
   </li>;
 
   const row = (group: SessionGroup) => {
     const { game, gameId } = group;
-    const title = game?.title ?? "已移除的作品";
+    const title = game?.title ?? t("monthlyReview.removedGame");
     const groupKey = `${gameId}-${group.sessions[0].id}`;
     const timelineId = `home-history-timeline-${groupKey}`;
     const timelineExpanded = expandedGroups.has(groupKey);
@@ -123,27 +126,27 @@ export function RecentPlayHistory({ games, refreshKey }: { games: Game[]; refres
         <h3 title={title} className="truncate text-sm font-semibold">{title}</h3>
         <p className="mt-1 text-xs text-muted-foreground">
           <time dateTime={group.sessions[0].startedAt}>{dateTime(group.sessions[0].startedAt)}</time>
-          {" · "}{group.sessions.length > 1 ? `连续游玩 ${group.sessions.length} 次` : "游玩 1 次"}
+          {" · "}{group.sessions.length > 1 ? t("recentPlayHistory.consecutiveSessions", { count: group.sessions.length }) : t("recentPlayHistory.item1Session")}
         </p>
       </div>
-      <span className="home-duration">合计 {duration(totalSeconds)}</span>
+      <span className="home-duration">{t("recentPlayHistory.total")} {duration(totalSeconds)}</span>
     </>;
     return <li key={groupKey} data-game-id={gameId} className="home-session">
       {game
-        ? <Link to={`/library/${game.id}?tab=history`} title={`查看 ${title} 的游玩历史`} className="home-session-link">{header}</Link>
+        ? <Link to={`/library/${game.id}?tab=history`} title={t("recentPlayHistory.viewPlayHistoryFor", { count: title })} className="home-session-link">{header}</Link>
         : <div className="home-session-link">{header}</div>}
         <button type="button" aria-expanded={timelineExpanded} aria-controls={timelineId}
-          aria-label={`${timelineExpanded ? "收起" : "展开"}${title}的游玩明细`}
+          aria-label={t("recentPlayHistory.sessionDetailsFor", { count: timelineExpanded ? t("common.less") : t("common.expand"), v1: title })}
           onClick={() => setExpandedGroups(previous => {
             const next = new Set(previous);
             if (next.has(groupKey)) next.delete(groupKey); else next.add(groupKey);
             return next;
           })}
           className="flex shrink-0 items-center gap-1 rounded px-1 py-1 text-[11px] text-primary hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-          {timelineExpanded ? "收起明细" : "游玩明细"}
+          {timelineExpanded ? t("recentPlayHistory.collapseDetails") : t("recentPlayHistory.sessionDetails")}
           <svg aria-hidden="true" viewBox="0 0 20 20" className={cn("size-3 transition-transform motion-reduce:transition-none", timelineExpanded && "rotate-180")}><path d="M5.5 8l4.5 4.5L14.5 8" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
         </button>
-      {timelineExpanded ? <ol id={timelineId} aria-label={`${title}的游玩明细`} tabIndex={0}
+      {timelineExpanded ? <ol id={timelineId} aria-label={t("recentPlayHistory.sessionDetailsFor2", { count: title })} tabIndex={0}
         className="col-span-full ml-14 mt-2 max-h-48 space-y-1 overflow-y-auto overscroll-contain border-l border-border pl-3 pr-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{group.sessions.map(timelineEntry)}</ol> : null}
     </li>;
   };
@@ -152,39 +155,39 @@ export function RecentPlayHistory({ games, refreshKey }: { games: Game[]; refres
   return <section data-home-history aria-labelledby="home-history-heading" className="min-w-0 overflow-hidden rounded-lg border border-border bg-card text-card-foreground">
     <h2 id="home-history-heading" className="border-b border-border text-sm font-semibold">
       <button ref={headerButton} type="button" aria-expanded={expanded} aria-controls="home-history-expanded"
-        aria-label={expanded ? "收起全部游玩记录" : "展开全部游玩记录"} onClick={toggle}
+        aria-label={expanded ? t("recentPlayHistory.collapsePlayHistory") : t("recentPlayHistory.expandPlayHistory")} onClick={toggle}
         className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left transition-colors hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
-        <span className="flex items-center gap-2"><GeometryIcon name="clock" className="text-primary" />最近游玩记录</span>
+        <span className="flex items-center gap-2"><GeometryIcon name="clock" className="text-primary" />{t("home.cardRecent")}</span>
         <span className="flex shrink-0 items-center gap-2 text-xs font-normal text-muted-foreground">
-          <span>{loading ? "读取中…" : expanded ? hasMore ? `已加载 ${sessions.length} 次` : `共 ${sessions.length} 次` : `最近 ${Math.min(PREVIEW_COUNT, groups.length)} 款`}</span>
-          <span className="text-primary">{expanded ? "收起" : "查看全部"}</span>
+          <span>{loading ? t("recentPlayHistory.loading") : expanded ? hasMore ? t("recentPlayHistory.loaded", { count: sessions.length }) : t("recentPlayHistory.total2", { count: sessions.length }) : t("recentPlayHistory.lastGames", { count: Math.min(PREVIEW_COUNT, groups.length) })}</span>
+          <span className="text-primary">{expanded ? t("common.less") : t("recentPlayHistory.viewAll")}</span>
           <svg aria-hidden="true" viewBox="0 0 20 20" className={cn("size-3.5 transition-transform duration-300 motion-reduce:transition-none", expanded && "rotate-180")}><path d="M5.5 8l4.5 4.5L14.5 8" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
         </span>
       </button>
     </h2>
-    {loading && sessions.length === 0 ? <p role="status" className="px-4 py-5 text-xs text-muted-foreground">正在读取游玩记录…</p> : null}
+    {loading && sessions.length === 0 ? <p role="status" className="px-4 py-5 text-xs text-muted-foreground">{t("monthlyReview.loadingPlayHistory")}</p> : null}
     {error ? <div className="flex flex-col items-start gap-2 px-4 py-4 text-xs">
-      <p role="alert" className="text-destructive">游玩记录载入失败：{error}</p>
-      <Button size="sm" variant="outline" onClick={() => setAttempt(value => value + 1)}>重试游玩记录</Button>
+      <p role="alert" className="text-destructive">{t("recentPlayHistory.couldNotLoadPlayHistory")}{error}</p>
+      <Button size="sm" variant="outline" onClick={() => setAttempt(value => value + 1)}>{t("recentPlayHistory.retryPlayHistory")}</Button>
     </div> : null}
     <div id="home-history-expanded">
       {groups.length > 0 ? <div role={expanded ? "region" : undefined} tabIndex={expanded ? 0 : undefined}
-        aria-label={expanded ? "全部游玩记录" : undefined}
+        aria-label={expanded ? t("recentPlayHistory.allPlayHistory") : undefined}
         className={cn(expanded && "max-h-96 overflow-y-auto overscroll-contain focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring")}>
         <ol className="home-list">{(expanded ? groups : groups.slice(0, PREVIEW_COUNT)).map(row)}</ol>
       </div>
         : !loading && !error ? <div className="flex flex-col items-center gap-2 px-4 py-7 text-center">
           <GeometryIcon name="clock" className="size-8 text-muted-foreground/50" />
-          <p className="text-sm">还没有游玩记录</p>
-          <p className="text-xs text-muted-foreground">从管理器启动游戏后，每次游玩的时间会记录在这里。</p>
+          <p className="text-sm">{t("playHistory.noPlayHistoryYet")}</p>
+          <p className="text-xs text-muted-foreground">{t("recentPlayHistory.launchGamesFromTheManagerTo")}</p>
         </div> : null}
       {expanded ? <div className="flex flex-col gap-3 border-t border-border px-4 py-3">
-        {moreError ? <p role="alert" className="text-xs text-destructive">更早记录载入失败：{moreError}。可点击下方按钮重试。</p> : null}
+        {moreError ? <p role="alert" className="text-xs text-destructive">{t("recentPlayHistory.couldNotLoadEarlierSessions")}{moreError}{t("recentPlayHistory.useTheButtonBelowToRetry")}</p> : null}
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <p role="status" className="text-xs text-muted-foreground">{loading ? "正在刷新记录…" : hasMore ? `已加载 ${sessions.length} 次游玩，可继续查看更早的游玩。` : `已显示全部 ${sessions.length} 次游玩`}</p>
+          <p role="status" className="text-xs text-muted-foreground">{loading ? t("recentPlayHistory.refreshingHistory") : hasMore ? t("recentPlayHistory.sessionsLoadedMoreAvailable", { count: sessions.length }) : t("recentPlayHistory.showingAllSessions", { count: sessions.length })}</p>
           <div className="flex gap-2">
-            {hasMore ? <Button size="sm" variant="outline" loading={loadingMore} disabled={loading} onClick={() => void loadMore()}>加载更早记录</Button> : null}
-            <Button size="sm" variant="ghost" onClick={() => { setExpanded(false); headerButton.current?.focus({ preventScroll: true }); }}>收起记录</Button>
+            {hasMore ? <Button size="sm" variant="outline" loading={loadingMore} disabled={loading} onClick={() => void loadMore()}>{t("recentPlayHistory.loadEarlierSessions")}</Button> : null}
+            <Button size="sm" variant="ghost" onClick={() => { setExpanded(false); headerButton.current?.focus({ preventScroll: true }); }}>{t("recentPlayHistory.collapseHistory")}</Button>
           </div>
         </div>
       </div> : null}

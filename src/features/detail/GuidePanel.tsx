@@ -1,3 +1,5 @@
+import { formatDateTime } from "../../lib/date-format.ts";
+import { useTranslate } from "@/lib/i18n";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
@@ -81,10 +83,9 @@ interface AutobindResult {
  * actually helps: retry behind a proxy.
  */
 function ProxyHint() {
+  const t = useTranslate();
   return (
-    <p className="text-[11px] leading-relaxed text-muted-foreground">
-      如果一直搜索失败，通常是 2DFan 在当前网络下无法直连：开启代理后再试，或先在浏览器打开 2dfan.com 确认能否访问。
-    </p>
+    <p className="text-[11px] leading-relaxed text-muted-foreground">{t("guide.ifSearchesKeepFailingTryA")} </p>
   );
 }
 
@@ -105,14 +106,15 @@ function topicMeta(item: { author: string | null; publishedAt: string | null }):
 function formatTimestamp(value: string): string {
   if (!value.includes("T") && !value.includes(":")) return value;
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString("zh-CN", { hour12: false });
+  return Number.isNaN(date.getTime()) ? value : formatDateTime(date, { hour12: false });
 }
 
 export function GuidePanel({ gameId, twodfanId, onBindSubject, onOpenUrl }: GuidePanelProps) {
+  const t = useTranslate();
   return (
     <Card className="min-w-0">
       <CardHeader>
-        <CardTitle>2DFan 攻略</CardTitle>
+        <CardTitle>{t("guide.item2dfanGuides")}</CardTitle>
       </CardHeader>
       <CardContent>
         {twodfanId
@@ -130,6 +132,7 @@ interface BoundTopicsProps {
 
 /** Bound subject: the topic list, with the body of one topic expanded inline. */
 function BoundTopics({ gameId, onOpenUrl }: BoundTopicsProps) {
+  const t = useTranslate();
   const [topics, setTopics] = useState<TwodfanTopic[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -195,19 +198,19 @@ function BoundTopics({ gameId, onOpenUrl }: BoundTopicsProps) {
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs leading-relaxed text-muted-foreground">来自 2DFan 的攻略帖子，点击条目在此展开正文。</p>
-        <Button type="button" size="sm" variant="outline" disabled={loading} onClick={() => void loadTopics()}>刷新</Button>
+        <p className="text-xs leading-relaxed text-muted-foreground">{t("guide.selectAGuideFrom2DFanTo")}</p>
+        <Button type="button" size="sm" variant="outline" disabled={loading} onClick={() => void loadTopics()}>{t("common.refresh")}</Button>
       </div>
       {loading ? <TopicListSkeleton /> : null}
       {!loading && error ? (
         <div className="flex flex-wrap items-center gap-2">
           <p role="alert" className="break-all text-xs leading-relaxed text-destructive">{error}</p>
-          <Button type="button" size="sm" variant="outline" onClick={() => void loadTopics()}>重试</Button>
+          <Button type="button" size="sm" variant="outline" onClick={() => void loadTopics()}>{t("common.retry")}</Button>
         </div>
       ) : null}
       {!loading && error ? <ProxyHint /> : null}
       {!loading && !error && topics.length === 0 ? (
-        <p className="text-xs leading-relaxed text-muted-foreground">这个游戏在 2DFan 还没有攻略帖子。</p>
+        <p className="text-xs leading-relaxed text-muted-foreground">{t("guide.noGuidesForThisGameOn")}</p>
       ) : null}
       {!loading && !error && topics.length > 0 ? (
         <ul className="flex flex-col gap-2">
@@ -228,11 +231,11 @@ function BoundTopics({ gameId, onOpenUrl }: BoundTopicsProps) {
                 </button>
                 {expanded ? (
                   <div className="border-t border-border px-3 py-3">
-                    {contentLoading ? <p role="status" className="text-xs text-muted-foreground">正在加载正文…</p> : null}
+                    {contentLoading ? <p role="status" className="text-xs text-muted-foreground">{t("guide.loadingPost")}</p> : null}
                     {contentError ? (
                       <div className="flex flex-wrap items-center gap-2">
                         <p role="alert" className="break-all text-xs leading-relaxed text-destructive">{contentError}</p>
-                        <Button type="button" size="sm" variant="outline" onClick={() => void loadContent(topic.topicId)}>重试</Button>
+                        <Button type="button" size="sm" variant="outline" onClick={() => void loadContent(topic.topicId)}>{t("common.retry")}</Button>
                       </div>
                     ) : null}
                     {contentError ? <ProxyHint /> : null}
@@ -240,10 +243,10 @@ function BoundTopics({ gameId, onOpenUrl }: BoundTopicsProps) {
                       <div className="flex flex-col gap-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <p className="text-[11px] text-muted-foreground">
-                            {[topicMeta(content), content.pageCount > 0 ? `共 ${content.pageCount} 页` : ""].filter(part => part.length > 0).join(" · ")}
+                            {[topicMeta(content), content.pageCount > 0 ? t("guide.pages", { count: content.pageCount }) : ""].filter(part => part.length > 0).join(" · ")}
                           </p>
                           {onOpenUrl ? (
-                            <Button type="button" size="sm" variant="ghost" onClick={() => onOpenUrl?.(content.url)}>在 2DFan 打开</Button>
+                            <Button type="button" size="sm" variant="ghost" onClick={() => onOpenUrl?.(content.url)}>{t("guide.openOn2DFan")}</Button>
                           ) : null}
                         </div>
                         <TopicBlocks blocks={content.blocks ?? []} />
@@ -274,6 +277,7 @@ interface SubjectSearchProps {
  * thing the user can act on anyway.
  */
 function SubjectSearch({ gameId, onBindSubject }: SubjectSearchProps) {
+  const t = useTranslate();
   const [query, setQuery] = useState("");
   const [searching, setSearching] = useState(false);
   const [searched, setSearched] = useState(false);
@@ -370,40 +374,39 @@ function SubjectSearch({ gameId, onBindSubject }: SubjectSearchProps) {
   return (
     <div className="flex flex-col gap-3">
       {autoState === "running" ? (
-        <p role="status" className="text-xs leading-relaxed text-muted-foreground">正在自动匹配 2DFan 作品…</p>
+        <p role="status" className="text-xs leading-relaxed text-muted-foreground">{t("guide.findingAMatchOn2DFan")}</p>
       ) : null}
       {autoState === "skipped" ? (
         <div className="flex flex-col gap-1">
           <div className="flex flex-wrap items-center gap-2">
             <p className="min-w-0 flex-1 break-all text-xs leading-relaxed text-muted-foreground">
-              {autoReason || "没有自动匹配到 2DFan 作品。"}也可以在下面手动搜索绑定。
-            </p>
-            <Button type="button" size="sm" variant="outline" onClick={() => void retryAutobind()}>重新自动匹配</Button>
+              {autoReason || t("guide.noAutomaticMatchOn2DFan")}{t("guide.youCanAlsoSearchAndLink")} </p>
+            <Button type="button" size="sm" variant="outline" onClick={() => void retryAutobind()}>{t("guide.matchAgain")}</Button>
           </div>
           {autoUnreachable ? <ProxyHint /> : null}
         </div>
       ) : null}
-      <p className="text-xs leading-relaxed text-muted-foreground">绑定后可以在这里直接阅读攻略帖子。搜索 2DFan 的作品标题，点击结果完成绑定。</p>
+      <p className="text-xs leading-relaxed text-muted-foreground">{t("guide.searchForATitleOn2DFan")}</p>
       <form className="flex flex-wrap items-center gap-2" onSubmit={event => { event.preventDefault(); void search(); }}>
         <Input
           className="w-auto min-w-0 flex-1"
           value={query}
           onChange={event => setQuery(event.target.value)}
-          placeholder="输入 2DFan 作品标题"
-          aria-label="2DFan 作品标题"
+          placeholder={t("guide.enterATitleOn2DFan")}
+          aria-label={t("guide.item2dfanTitle")}
         />
-        <Button type="submit" size="sm" loading={searching} disabled={!trimmed}>搜索</Button>
+        <Button type="submit" size="sm" loading={searching} disabled={!trimmed}>{t("common.search")}</Button>
       </form>
-      {searching ? <p role="status" className="text-xs text-muted-foreground">正在搜索 2DFan…</p> : null}
+      {searching ? <p role="status" className="text-xs text-muted-foreground">{t("guide.searching2DFan")}</p> : null}
       {error ? (
         <div className="flex flex-wrap items-center gap-2">
           <p role="alert" className="break-all text-xs leading-relaxed text-destructive">{error}</p>
-          <Button type="button" size="sm" variant="outline" disabled={!trimmed || searching} onClick={() => void search()}>重试</Button>
+          <Button type="button" size="sm" variant="outline" disabled={!trimmed || searching} onClick={() => void search()}>{t("common.retry")}</Button>
         </div>
       ) : null}
       {error ? <ProxyHint /> : null}
       {!searching && searched && !error && results.length === 0 ? (
-        <p className="text-xs leading-relaxed text-muted-foreground">没有找到匹配的 2DFan 作品，换个标题再试试。</p>
+        <p className="text-xs leading-relaxed text-muted-foreground">{t("guide.noMatchOn2DFanTryAnother")}</p>
       ) : null}
       {results.length > 0 ? (
         <>
@@ -421,7 +424,7 @@ function SubjectSearch({ gameId, onBindSubject }: SubjectSearchProps) {
               </li>
             ))}
           </ul>
-          <p className="text-[11px] text-muted-foreground">点击结果会把该 2DFan 作品绑定到当前游戏。</p>
+          <p className="text-[11px] text-muted-foreground">{t("guide.selectAResultToLinkIt")}</p>
         </>
       ) : null}
     </div>
@@ -430,8 +433,9 @@ function SubjectSearch({ gameId, onBindSubject }: SubjectSearchProps) {
 
 /** Renders the parsed body blocks of one topic. */
 function TopicBlocks({ blocks }: { blocks: TopicBlock[] }) {
+  const t = useTranslate();
   if (blocks.length === 0) {
-    return <p className="text-xs text-muted-foreground">这篇帖子没有可显示的正文内容。</p>;
+    return <p className="text-xs text-muted-foreground">{t("guide.thisPostHasNoTextTo")}</p>;
   }
   return (
     <div className="flex flex-col gap-2 text-sm leading-relaxed">
@@ -460,11 +464,12 @@ function TopicBlockView({ block }: { block: TopicBlock }) {
 
 /** 2DFan's CDN needs its site as Referer, so images go through the local cache. */
 function BlockImage({ src }: { src: string | null }) {
+  const t = useTranslate();
   const resolved = useProtectedCover(src ?? undefined);
   if (!resolved.src) {
-    return <p className="text-xs text-muted-foreground">{resolved.pending ? "正在加载图片…" : "图片无法显示。"}</p>;
+    return <p className="text-xs text-muted-foreground">{resolved.pending ? t("guide.loadingImage") : t("guide.couldNotDisplayImage")}</p>;
   }
-  return <img src={resolved.src} alt="帖子配图" loading="lazy" className="max-w-full rounded" />;
+  return <img src={resolved.src} alt={t("guide.postImage")} loading="lazy" className="max-w-full rounded" />;
 }
 
 /** First row is the header; the rest are body rows. */

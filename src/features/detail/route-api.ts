@@ -1,3 +1,4 @@
+import { currentTranslate } from "../../lib/i18n-runtime.ts";
 import { ready } from "@/lib/db";
 import { invoke } from "@/lib/logging";
 
@@ -52,6 +53,6 @@ export function summaryFor(rows: RouteSummary[], gameId: number): RouteSummary |
 
 /** `3 / 5 结局` — the label used by the progress card and the detail panel. */
 export function routeLabel(summary: RouteSummary | null): string {
-  if (!summary || summary.routes === 0) return "未记录路线";
-  return `${summary.achieved} / ${summary.routes} 结局`;
+  if (!summary || summary.routes === 0) return currentTranslate("routeApi.noRoutesRecorded");
+  return currentTranslate("routeApi.endings", { count: summary.achieved, v1: summary.routes });
 }

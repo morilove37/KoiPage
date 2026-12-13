@@ -1,3 +1,4 @@
+import { useTranslate } from "@/lib/i18n";
 import { Button } from '@/components/ui/button';
 import { LabeledSelect } from '@/components/ui/select';
 
@@ -69,6 +70,7 @@ export function LibrarySelectionBar({
   onClearSelection,
   onRequestDelete,
 }: LibrarySelectionBarProps) {
+  const t = useTranslate();
   // Only folders that hold games themselves accept a bulk drop; folder-only
   // containers would silently absorb the selection into a hidden child list.
   const assignable = folders.filter(
@@ -79,20 +81,18 @@ export function LibrarySelectionBar({
 
   return (
     <div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-card px-3 py-2 motion-safe:animate-[fade-in_160ms_ease-out]">
-      <span className="text-sm font-medium tabular-nums" aria-live="polite" aria-atomic="true">
-        已选 {selectedCount} 部
-      </span>
-      <span className="text-xs text-muted-foreground">（当前显示 {visibleCount} 部）</span>
+      <span className="text-sm font-medium tabular-nums" aria-live="polite" aria-atomic="true">{t("collectionImport.selected")} {selectedCount} {t("friends.gamesUnit")} </span>
+      <span className="text-xs text-muted-foreground">{t("librarySelectionBar.showing")} {visibleCount} {t("librarySelectionBar.label")}</span>
       <div className="ml-auto flex flex-wrap items-center gap-2" aria-busy={batchBusy}>
         {folderPage ? (
           <>
             <LabeledSelect
-              label="批量文件夹"
+              label={t("librarySelectionBar.bulkFolderActions")}
               className="w-48"
               value={folderTarget}
               onValueChange={onFolderTargetChange}
               options={[
-                { value: '', label: '选择文件夹' },
+                { value: '', label: t("ui.chooseFolder") },
                 ...assignable.map((folder) => ({
                   value: folder.id,
                   label: folderPath(folders, folder.id).map((item) => item.name).join(' / '),
@@ -103,58 +103,39 @@ export function LibrarySelectionBar({
               variant="outline"
               disabled={!foldersLoaded || !selectedGameCount || !targetAssignable || folderBusy || batchBusy || loading}
               onClick={() => onAddToFolder(folderTarget)}
-            >
-              加入文件夹
-            </Button>
+            >{t("librarySelectionBar.addToFolder")} </Button>
             <Button
               variant="outline"
               disabled={!foldersLoaded || !selectedGameCount || !hasActiveFolder || folderBusy || batchBusy || loading}
               onClick={onRemoveFromActiveFolder}
-            >
-              移出当前文件夹
-            </Button>
+            >{t("librarySelectionBar.removeFromCurrentFolder")} </Button>
           </>
         ) : null}
         <LabeledSelect
-          label="批量状态"
+          label={t("librarySelectionBar.bulkStatusChange")}
           className="w-28"
           value={batchStatus}
           onValueChange={onBatchStatusChange}
-          options={[{ value: '', label: '选择状态' }, ...STATUS_OPTIONS.slice(1)]}
+          options={[{ value: '', label: t("librarySelectionBar.chooseStatus") }, ...STATUS_OPTIONS.slice(1)]}
         />
-        <Button variant="outline" disabled={!selectedGameCount || !batchStatus || batchBusy} onClick={() => onApplyStatus(batchStatus as GameStatus)}>
-          设定状态
-        </Button>
-        <Button variant="outline" disabled={!selectedGameCount || batchBusy} onClick={() => onApplyFavorite(true)}>
-          收藏
-        </Button>
-        <Button variant="outline" disabled={!selectedGameCount || batchBusy} onClick={() => onApplyFavorite(false)}>
-          取消收藏
-        </Button>
+        <Button variant="outline" disabled={!selectedGameCount || !batchStatus || batchBusy} onClick={() => onApplyStatus(batchStatus as GameStatus)}>{t("librarySelectionBar.setStatus")} </Button>
+        <Button variant="outline" disabled={!selectedGameCount || batchBusy} onClick={() => onApplyFavorite(true)}>{t("detailHeader.favorite")} </Button>
+        <Button variant="outline" disabled={!selectedGameCount || batchBusy} onClick={() => onApplyFavorite(false)}>{t("gameCard.removeFromFavorites")} </Button>
         <LabeledSelect
-          label="批量标签"
+          label={t("librarySelectionBar.bulkTagActions")}
           className="w-28"
           value={batchTag}
           onValueChange={onBatchTagChange}
-          options={[{ value: '', label: '选择标签' }, ...tags.map((tag) => ({ value: String(tag.id), label: tagName(tag.name) }))]}
+          options={[{ value: '', label: t("librarySelectionBar.selectTag") }, ...tags.map((tag) => ({ value: String(tag.id), label: tagName(tag.name) }))]}
         />
-        <Button variant="outline" disabled={!selectedGameCount || !batchTag || batchBusy} onClick={() => onAddTag(Number(batchTag))}>
-          添加标签
-        </Button>
-        <Button variant="outline" disabled={!selectedGameCount || !batchTag || batchBusy} onClick={() => onRemoveTag(Number(batchTag))}>
-          移除标签
-        </Button>
+        <Button variant="outline" disabled={!selectedGameCount || !batchTag || batchBusy} onClick={() => onAddTag(Number(batchTag))}>{t("tags.addTag")} </Button>
+        <Button variant="outline" disabled={!selectedGameCount || !batchTag || batchBusy} onClick={() => onRemoveTag(Number(batchTag))}>{t("librarySelectionBar.removeTag")} </Button>
         <Button variant="outline" onClick={onSelectAll} disabled={visibleCount === 0 || allVisibleSelected}>
-          {allVisibleSelected ? '已全选' : '全选'}
+          {allVisibleSelected ? t("librarySelectionBar.allSelected") : t("common.selectAll")}
         </Button>
-        <Button variant="outline" onClick={onInvertSelection} disabled={visibleCount === 0}>
-          反选
-        </Button>
-        <Button variant="outline" onClick={onClearSelection} disabled={selectedCount === 0 || batchBusy}>
-          清除选择
-        </Button>
-        <Button variant="destructive" onClick={onRequestDelete} disabled={selectedCount === 0 || batchBusy}>
-          删除选中{selectedCount > 0 ? `（${selectedCount}）` : ''}
+        <Button variant="outline" onClick={onInvertSelection} disabled={visibleCount === 0}>{t("librarySelectionBar.invertSelection")} </Button>
+        <Button variant="outline" onClick={onClearSelection} disabled={selectedCount === 0 || batchBusy}>{t("librarySelectionBar.clearSelection")} </Button>
+        <Button variant="destructive" onClick={onRequestDelete} disabled={selectedCount === 0 || batchBusy}>{t("librarySelectionBar.deleteSelected")}{selectedCount > 0 ? `（${selectedCount}）` : ''}
         </Button>
       </div>
     </div>

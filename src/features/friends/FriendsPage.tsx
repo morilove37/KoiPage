@@ -1,3 +1,4 @@
+import { formatDateTime } from "../../lib/date-format.ts";
 /**
  * i18n 状态：页面标题与副标题、侧栏导航与好友码区、登录/注册表单的字段标签与
  * 按钮、资料与隐私区块、发现好友与好友列表的区块标题、空态、主要按钮、确认框
@@ -36,13 +37,15 @@ import {ReportDialog} from './ReportDialog';
 import {useToast} from '@/components/Toast';
 import {TitleBadges} from './TitleBadge';
 import {TitleRedemption,TitleSettings,useTitleActions,visibleTitles} from './TitleSettings';
+import {SecurityEmailCode} from './SecurityEmailCode';
+import {EmailBindingSection} from './EmailBindingSection';
 import type {Account,FriendsStatus,ViewSnapshot,HideableGame,UserSearchResult,FriendRelation,TitleState} from './types';
 import type {ReportReason} from './api';
 
 function formatSyncTime(value:string|number|null|undefined):string|null{
   if(value===null||value===undefined||value==='')return null;
   const date=typeof value==='number'?new Date(value*1000):new Date(value);
-  return Number.isNaN(date.getTime())?null:date.toLocaleString('zh-CN');
+  return Number.isNaN(date.getTime())?null:formatDateTime(date);
 }
 /** 关系标签要跟着界面语言走，所以把 `t` 传进来而不是在模块级写死中文。 */
 function relationLabel(relation:FriendRelation,t:(key:string)=>string):string{
@@ -58,6 +61,8 @@ export default function FriendsPage(){
   // on the id. Reading the whole `account` object would make every profile edit
   // tear down and rebuild the snapshot controller and the polling loop.
   const accountId=account?.id;
+  const [passwordCode,setPasswordCode]=useState('');
+  useEffect(()=>setPasswordCode(''),[accountId,account?.emailMasked]);
   const [params,setParams]=useSearchParams();
   const tab=params.get('tab')??'friends';
   const section=['friends','mail','discover','settings'].includes(tab)?tab:'friends';
@@ -68,6 +73,13 @@ export default function FriendsPage(){
   const [viewState,setViewState]=useState<{accountId:string;value:ViewSnapshot|null}>(()=>({accountId:account?.id??'',value:account?readFriendsSnapshot(account.id):null})),[error,setError]=useState(''),[busy,setBusy]=useState(false);
   const view=viewState.accountId===account?.id?viewState.value:null;
   const [mode,setMode]=useState<'login'|'register'|'reset'>('login'),[username,setUsername]=useState(''),[password,setPassword]=useState(''),[resetCode,setResetCode]=useState('');
+  const [email,setEmail]=useState(''),[emailCode,setEmailCode]=useState(''),[resetMethod,setResetMethod]=useState<'email'|'admin'>('email');
+  const [emailCooldown,setEmailCooldown]=useState(0),[sendingEmailCode,setSendingEmailCode]=useState(false);
+  useEffect(()=>{
+    if(emailCooldown<=0)return;
+    const timer=window.setTimeout(()=>setEmailCooldown(value=>Math.max(0,value-1)),1000);
+    return()=>window.clearTimeout(timer);
+  },[emailCooldown]);
   const [registrationConsent,setRegistrationConsent]=useState(emptyRegistrationConsent);
   const [nickname,setNickname]=useState(''),[avatar,setAvatar]=useState(0),[newPassword,setNewPassword]=useState('');
   const [avatarOpen,setAvatarOpen]=useState(false);
@@ -149,6 +161,36 @@ export default function FriendsPage(){
     try{const next=await action();if(!active.current)return;if(next)state.apply(next,epoch);if(message)toast(message);onSuccess?.();await controller.current?.refresh();}
     catch(e){if(active.current){const message=errorMessage(e);setError(message);onError?.(message);void refreshStatus().catch(()=>{});}}
     finally{if(active.current)setBusy(false);}
+  }
+  function switchAuthMode(next: typeof mode){
+    setMode(next);
+    setResetMethod('email');
+    setPassword('');
+    setResetCode('');
+    setEmailCode('');
+    setRegistrationConsent(emptyRegistrationConsent());
+    setError('');
+  }
+  async function sendAuthEmailCode(){
+    if(sendingEmailCode||busy||emailCooldown>0)return;
+    setSendingEmailCode(true);setError('');
+    try{
+      if(mode==='register'){
+        if(!email.trim()){setError(t('friends.emailRequiredError'));return;}
+        await api.sendFriendsEmailCode({purpose:'register',email:email.trim(),username:username.trim()||undefined});
+      }else if(mode==='reset'&&resetMethod==='email'){
+        if(!username.trim()){setError(t('friends.resetIdentifierRequiredError'));return;}
+        await api.sendFriendsEmailCode({purpose:'reset',identifier:username.trim()});
+      }else{
+        return;
+      }
+      setEmailCooldown(60);
+      toast(mode==='reset'?t('friends.resetCodeSent'):t('friends.emailCodeSent'));
+    }catch(cause){
+      setError(errorMessage(cause));
+    }finally{
+      setSendingEmailCode(false);
+    }
   }
   const config=status?.config;
   const requiresConsent=mode==='register'||isPolicyService(config?.serverUrl??'');
@@ -238,13 +280,42 @@ export default function FriendsPage(){
     </section>:null}
 
     {!status?<p role="status" className="py-8 text-center text-muted-foreground">{t('friends.loading')}</p>:!account?<Card className="friends-auth"><CardHeader><CardTitle>{t('friends.join')}</CardTitle></CardHeader><CardContent>
-      <div className="mb-5 flex gap-2">{(['login','register','reset'] as const).map(item=><Button key={item} size="sm" variant={mode===item?'default':'outline'} disabled={busy} onClick={()=>{setMode(item);setPassword('');setRegistrationConsent(emptyRegistrationConsent());setError('');}}>{item==='login'?t('friends.login'):item==='register'?t('friends.register'):t('friends.resetPassword')}</Button>)}</div>
+      <div className="mb-5 flex gap-2">{(['login','register','reset'] as const).map(item=><Button key={item} size="sm" variant={mode===item?'default':'outline'} disabled={busy||sendingEmailCode} onClick={()=>switchAuthMode(item)}>{item==='login'?t('friends.login'):item==='register'?t('friends.register'):t('friends.resetPassword')}</Button>)}</div>
       {mode==='register'?<p className="mb-4 max-w-lg text-xs leading-relaxed text-muted-foreground">{t('friends.registerNote')}</p>:null}
-      <form className="grid max-w-lg gap-4" onSubmit={e=>{e.preventDefault();if(requiresConsent&&(!isRegistrationConsentValid(registrationConsent)||!isPolicyService(config?.serverUrl??''))){setError(t('friends.consentRequired'));return;}const attempt={mode,username,password,nickname,resetCode,consent:requiresConsent?registrationConsent:undefined};setPassword('');setResetCode('');void perform(()=>api.authenticateFriends(attempt),mode==='register'?t('friends.registerSuccess'):t('friends.loginSuccess'),true);}}>
-        <Field label={t('friends.username')} hint={t('friends.usernameHint')}><Input autoComplete="username" required value={username} onChange={e=>setUsername(e.target.value)} disabled={busy}/></Field>
-        {mode==='register'?<><Field label={t('friends.nickname')}><Input value={nickname} maxLength={32} onChange={e=>setNickname(e.target.value)} disabled={busy}/></Field></>:null}
-        {mode==='reset'?<Field label={t('friends.resetCode')}><Input required autoComplete="off" value={resetCode} onChange={e=>setResetCode(e.target.value)} disabled={busy}/></Field>:null}
+      {mode==='reset'?<div className="mb-4 flex gap-2">
+        <Button type="button" size="sm" variant={resetMethod==='email'?'secondary':'ghost'} disabled={busy} onClick={()=>{setResetMethod('email');setResetCode('');setEmailCode('');setError('');}}>{t('friends.resetByEmail')}</Button>
+        <Button type="button" size="sm" variant={resetMethod==='admin'?'secondary':'ghost'} disabled={busy} onClick={()=>{setResetMethod('admin');setEmailCode('');setError('');}}>{t('friends.resetByAdmin')}</Button>
+      </div>:null}
+      <form className="grid max-w-lg gap-4" onSubmit={e=>{e.preventDefault();if(requiresConsent&&(!isRegistrationConsentValid(registrationConsent)||!isPolicyService(config?.serverUrl??''))){setError(t('friends.consentRequired'));return;}const attempt={mode,username,password,nickname,resetCode,email:mode==='register'?email.trim():undefined,emailCode:(mode==='register'||(mode==='reset'&&resetMethod==='email'))?emailCode.trim():undefined,resetMethod:mode==='reset'?resetMethod:undefined,consent:requiresConsent?registrationConsent:undefined};setPassword('');setResetCode('');setEmailCode('');void perform(()=>api.authenticateFriends(attempt),mode==='register'?t('friends.registerSuccess'):t('friends.loginSuccess'),true);}}>
+        <Field label={mode==='login'||(mode==='reset'&&resetMethod==='email')?t('friends.loginIdentifier'):t('friends.username')} hint={mode==='login'?t('friends.loginIdentifierHint'):mode==='reset'&&resetMethod==='email'?t('friends.resetIdentifierHint'):t('friends.usernameHint')}>
+          <div className="flex gap-2">
+            <Input autoComplete="username" required value={username} onChange={e=>setUsername(e.target.value)} disabled={busy} className="min-w-0 flex-1"/>
+            {mode==='reset'&&resetMethod==='email'?<Button type="button" size="sm" variant="outline" disabled={busy||sendingEmailCode||emailCooldown>0||!username.trim()} onClick={()=>void sendAuthEmailCode()}>
+              {sendingEmailCode?t('friends.sendingCode'):emailCooldown>0?t('friends.resendCooldown',{seconds:emailCooldown}):t('friends.sendCode')}
+            </Button>:null}
+          </div>
+        </Field>
+        {mode==='register'?<>
+          <Field label={t('friends.nickname')}><Input value={nickname} maxLength={32} onChange={e=>setNickname(e.target.value)} disabled={busy}/></Field>
+          <Field label={t('friends.email')} hint={t('friends.registerEmailHint')}>
+            <div className="flex gap-2">
+              <Input type="email" required autoComplete="email" value={email} onChange={e=>setEmail(e.target.value)} disabled={busy||sendingEmailCode} className="min-w-0 flex-1"/>
+              <Button type="button" size="sm" variant="outline" disabled={busy||sendingEmailCode||emailCooldown>0||!email.trim()} onClick={()=>void sendAuthEmailCode()}>
+                {sendingEmailCode?t('friends.sendingCode'):emailCooldown>0?t('friends.resendCooldown',{seconds:emailCooldown}):t('friends.sendCode')}
+              </Button>
+            </div>
+          </Field>
+          <Field label={t('friends.emailCode')}><Input type="text" inputMode="numeric" required minLength={6} maxLength={6} pattern="\d{6}" autoComplete="one-time-code" value={emailCode} onChange={e=>setEmailCode(e.target.value)} disabled={busy}/></Field>
+        </>:null}
+        {mode==='reset'&&resetMethod==='email'?<Field label={t('friends.emailCode')}><Input type="text" inputMode="numeric" required minLength={6} maxLength={6} pattern="\d{6}" autoComplete="one-time-code" value={emailCode} onChange={e=>setEmailCode(e.target.value)} disabled={busy}/></Field>:null}
+        {mode==='reset'&&resetMethod==='admin'?<Field label={t('friends.resetCode')}><Input required autoComplete="off" value={resetCode} onChange={e=>setResetCode(e.target.value)} disabled={busy}/></Field>:null}
         <Field label={mode==='reset'?t('friends.newPassword'):t('friends.password')} hint={t('friends.passwordHint')}><Input type="password" required minLength={12} maxLength={72} pattern="[!-~]{12,72}" title={t('friends.passwordRuleTitle')} autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete={mode==='login'?'current-password':'new-password'} value={password} onChange={e=>setPassword(e.target.value)} disabled={busy}/></Field>
+        {mode==='login'?(
+          <button type="button" className="-mt-2 justify-self-end text-sm font-medium text-primary hover:underline focus-visible:underline disabled:opacity-50"
+            disabled={busy} onClick={()=>switchAuthMode('reset')}>
+            {t('friends.forgotPassword')}
+          </button>
+        ):null}
         {requiresConsent?<RegistrationConsent value={registrationConsent} onChange={setRegistrationConsent} serverUrl={config?.serverUrl??''} disabled={busy}/>:null}
         <Button type="submit" disabled={busy||!config?.serverUrl||(requiresConsent&&(!isRegistrationConsentValid(registrationConsent)||!isPolicyService(config.serverUrl)))}>{busy?t('friends.processing'):mode==='login'?t('friends.submitLogin'):mode==='register'?t('friends.submitRegister'):t('friends.submitReset')}</Button>
       </form></CardContent></Card>:<>
@@ -278,38 +349,47 @@ export default function FriendsPage(){
         </nav>
         <div ref={directory} key={section} data-friends-section={section} className="friends-content min-w-0 space-y-5">
           {section==='mail'?<MailboxPanel key={account.id} mail={mail}/>:null}
-          {section==='settings'?<><div><h2 className="text-xl font-semibold">{t('friends.tabSettings')}</h2><p className="mt-1 text-sm text-muted-foreground">{t('friends.profileSectionDescription')}</p></div>
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+          {section==='settings'?<div className="friends-settings">
+        <div className="friends-account">
         <Card><CardHeader><CardTitle>{t('friends.profileSectionTitle')}</CardTitle></CardHeader><CardContent className="space-y-4">
-          <div className="flex items-center gap-3">
+          <div className="friends-avatar-editor">
             <Avatar user={account}/>
-            <div className="min-w-0 flex-1"><div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1"><p className="min-w-0 truncate font-medium">{account.nickname}</p><TitleBadges titles={previewTitles}/></div><p className="mt-0.5 truncate text-xs text-muted-foreground">@{account.username}</p><p className="truncate text-xs text-muted-foreground">{config?.invisible?t('friends.invisible'):status.connected?t('friends.connected'):t('friends.disconnected')}</p></div>
-            <div className="flex shrink-0 flex-col items-end gap-1"><Button size="sm" variant="outline" disabled={busy} onClick={openAvatarPicker}>{t('friends.changeAvatar')}</Button><Link to="/friends/me" className={cn(buttonClassName({variant:'ghost',size:'sm'}),'h-8 px-2 text-xs')}>{t('friends.viewProfile')}</Link></div>
+            <div className="min-w-0 flex-1"><div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1"><p className="min-w-0 truncate font-medium">{account.nickname}</p><TitleBadges titles={previewTitles}/></div><p className="mt-0.5 truncate text-xs text-muted-foreground">@{account.username}</p></div>
+            <div className="flex shrink-0 flex-col items-end gap-1"><Button size="sm" variant="outline" disabled={busy} onClick={openAvatarPicker}>{t('friends.changeAvatar')}</Button></div>
           </div>
-          <div className="flex flex-wrap items-center gap-2"><span className="text-xs text-muted-foreground">{t('friends.friendCode')}</span><code className="select-all rounded bg-muted px-2 py-1 text-sm">{account.friendCode}</code><Button size="sm" variant="ghost" onClick={()=>void perform(async()=>{await writeText(account.friendCode);},t('friends.codeCopied'))}>{t('common.copy')}</Button></div>
           <form className="space-y-3" onSubmit={e=>{e.preventDefault();void perform(()=>api.friendsAction('profile',null,{nickname,avatar}),t('friends.profileSaved'));}}>
             <Field label={t('friends.nickname')}><Input required value={nickname} maxLength={32} onChange={e=>setNickname(e.target.value)} disabled={busy}/></Field>
             <p className="text-xs leading-relaxed text-muted-foreground">{t('friends.currentAvatar',{name:avatarPreset(avatar).name,work:avatarPreset(avatar).work})}</p>
             <Button type="submit" size="sm" disabled={busy}>{t('friends.saveProfile')}</Button>
           </form>
-          <details><summary className="cursor-pointer text-xs text-muted-foreground">{t('friends.changePassword')}</summary><form className="mt-3 flex flex-wrap gap-2" onSubmit={e=>{e.preventDefault();const value=newPassword;setNewPassword('');void perform(()=>api.changeFriendsPassword(value),t('friends.passwordUpdated'));}}><Input type="password" autoComplete="new-password" autoCapitalize="none" autoCorrect="off" spellCheck={false} pattern="[!-~]{12,72}" title={t('friends.passwordRuleTitle')} aria-label={t('friends.newPassword')} minLength={12} maxLength={72} required value={newPassword} onChange={e=>setNewPassword(e.target.value)} className="min-w-0 flex-1" disabled={busy}/><Button type="submit" size="sm" disabled={busy}>{t('friends.updatePassword')}</Button></form></details>
+        <TitleRedemption key={account.id} disabled={titleActions.busy} claiming={titleActions.claiming} onClaim={titleActions.claim}/>
         </CardContent></Card>
-        <Card><CardHeader><CardTitle>{t('friends.privacyTitle')}</CardTitle></CardHeader><CardContent className="space-y-4">
-          <label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1 accent-primary" checked={privacy.shareGame} disabled={busy} onChange={e=>togglePrivacy({shareGame:e.target.checked})}/><span>{t('friends.shareGame')}<span className="mt-1 block text-xs text-muted-foreground">{t('friends.shareGameHint')}</span></span></label>
-          <label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1 accent-primary" checked={privacy.shareLibrary} disabled={busy} onChange={e=>togglePrivacy({shareLibrary:e.target.checked})}/><span>{t('friends.shareLibrary')}<span className="mt-1 block text-xs leading-relaxed text-muted-foreground">{t('friends.shareLibraryHint')}</span></span></label>
-          <label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1 accent-primary" checked={privacy.shareHistory} disabled={busy} onChange={e=>togglePrivacy({shareHistory:e.target.checked})}/><span>{t('friends.shareHistory')}<span className="mt-1 block text-xs leading-relaxed text-muted-foreground">{t('friends.shareHistoryHint')}</span></span></label>
-          <div className="space-y-1.5 rounded-md bg-muted/50 p-3">
-            <p role="status" className={`text-xs leading-relaxed ${status.libraryError?'text-destructive':'text-muted-foreground'}`}>{status.libraryError?t('friends.librarySyncFailed'):status.libraryPending?t('friends.libraryPending'):privacy.shareLibrary?librarySynced?t('friends.librarySyncedAt',{time:librarySynced}):t('friends.libraryAwaitingSync'):status.libraryPending===false?t('friends.libraryOff'):t('friends.libraryOffPending')}</p>
-            <p role="status" className={`text-xs leading-relaxed ${status.historyError?'text-destructive':'text-muted-foreground'}`}>{status.historyError?t('friends.historySyncFailed'):status.historyPending?t('friends.historyPending'):privacy.shareHistory?historySynced?t('friends.historySyncedAt',{time:historySynced}):t('friends.historyAwaitingSync'):status.historyPending===false?t('friends.historyOff'):t('friends.historyOffPending')}</p>
-            <p className="text-xs leading-relaxed text-muted-foreground">{t('friends.syncNote')}</p>
+        <Card><CardHeader><CardTitle>{t('friends.accountSecurity')}</CardTitle></CardHeader>
+        <CardContent className="space-y-3">
+          <EmailBindingSection key={account.id} account={account} disabled={busy} onBound={next=>{const store=useFriendsStore.getState();store.apply(next,store.epoch);void controller.current?.refresh();}}/>
+          <details><summary className="cursor-pointer text-xs text-muted-foreground">{t('friends.changePassword')}</summary><form className="mt-3 flex flex-wrap gap-2" onSubmit={e=>{e.preventDefault();const value=newPassword;setNewPassword('');setPasswordCode('');void perform(()=>api.changeFriendsPassword(value,passwordCode),t('friends.passwordUpdated'));}}>{account.emailBound&&<SecurityEmailCode key={account.id} purpose="password" masked={account.emailMasked} value={passwordCode} onChange={setPasswordCode} disabled={busy}/>}<Input type="password" autoComplete="new-password" autoCapitalize="none" autoCorrect="off" spellCheck={false} pattern="[!-~]{12,72}" title={t('friends.passwordRuleTitle')} aria-label={t('friends.newPassword')} minLength={12} maxLength={72} required value={newPassword} onChange={e=>setNewPassword(e.target.value)} className="min-w-0 flex-1" disabled={busy}/><Button type="submit" size="sm" disabled={busy}>{t('friends.updatePassword')}</Button></form></details>
+        </CardContent></Card>
+        </div>
+        <Card><CardHeader><CardTitle>{t('friends.privacyTitle')}</CardTitle></CardHeader><CardContent className="friends-privacy">
+          <div className="privacy-row">
+            <label className="privacy-option"><input type="checkbox" className="accent-primary" checked={privacy.shareGame} disabled={busy} onChange={e=>togglePrivacy({shareGame:e.target.checked})}/><span>{t('friends.shareGame')}<span className="mt-1 block text-xs text-muted-foreground">{t('friends.shareGameHint')}</span></span></label>
           </div>
-          <label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1 accent-primary" checked={privacy.invisible} disabled={busy} onChange={e=>togglePrivacy({invisible:e.target.checked})}/><span>{t('friends.invisible')}<span className="mt-1 block text-xs text-muted-foreground">{t('friends.invisibleHint')}</span></span></label>
+          <div className="privacy-row">
+            <label className="privacy-option"><input type="checkbox" className="accent-primary" checked={privacy.shareLibrary} disabled={busy} onChange={e=>togglePrivacy({shareLibrary:e.target.checked})}/><span>{t('friends.shareLibrary')}<span className="mt-1 block text-xs leading-relaxed text-muted-foreground">{t('friends.shareLibraryHint')}</span></span></label>
+            <p role="status" className={`text-xs leading-relaxed ${status.libraryError?'text-destructive':'text-muted-foreground'}`}>{status.libraryError?t('friends.librarySyncFailed'):status.libraryPending?t('friends.libraryPending'):privacy.shareLibrary?librarySynced?t('friends.librarySyncedAt',{time:librarySynced}):t('friends.libraryAwaitingSync'):status.libraryPending===false?t('friends.libraryOff'):t('friends.libraryOffPending')}</p>
+          </div>
+          <div className="privacy-row">
+            <label className="privacy-option"><input type="checkbox" className="accent-primary" checked={privacy.shareHistory} disabled={busy} onChange={e=>togglePrivacy({shareHistory:e.target.checked})}/><span>{t('friends.shareHistory')}<span className="mt-1 block text-xs leading-relaxed text-muted-foreground">{t('friends.shareHistoryHint')}</span></span></label>
+            <p role="status" className={`text-xs leading-relaxed ${status.historyError?'text-destructive':'text-muted-foreground'}`}>{status.historyError?t('friends.historySyncFailed'):status.historyPending?t('friends.historyPending'):privacy.shareHistory?historySynced?t('friends.historySyncedAt',{time:historySynced}):t('friends.historyAwaitingSync'):status.historyPending===false?t('friends.historyOff'):t('friends.historyOffPending')}</p>
+          </div>
+          <div className="privacy-row">
+            <label className="privacy-option"><input type="checkbox" className="accent-primary" checked={privacy.invisible} disabled={busy} onChange={e=>togglePrivacy({invisible:e.target.checked})}/><span>{t('friends.invisible')}<span className="mt-1 block text-xs text-muted-foreground">{t('friends.invisibleHint')}</span></span></label>
+          </div>
           <details><summary className="cursor-pointer text-sm">{t('friends.hiddenGames',{count:privacy.hiddenGameIds.length})}</summary><div className="mt-3 space-y-2"><Input aria-label={t('friends.hiddenGamesSearch')} placeholder={t('friends.hiddenGamesPlaceholder')} value={query} onChange={e=>setQuery(e.target.value)}/><div className="max-h-48 space-y-2 overflow-y-auto">{selected.map(game=><label key={game.id} className="flex items-center gap-2 text-xs"><input type="checkbox" className="accent-primary" checked={privacy.hiddenGameIds.includes(game.id)} disabled={busy} onChange={e=>togglePrivacy({hiddenGameIds:e.target.checked?[...privacy.hiddenGameIds,game.id]:privacy.hiddenGameIds.filter(id=>id!==game.id)})}/><span className="truncate">{game.title}</span></label>)}</div>{matchingGames.length>200?<p role="status" className="text-xs text-muted-foreground">{t('friends.hiddenGamesTruncated')}</p>:null}{!games.length?<p className="text-xs text-muted-foreground">{t('friends.hiddenGamesEmpty')}</p>:null}</div></details>
           <p className="text-xs leading-relaxed text-muted-foreground">{t('friends.hiddenGamesNote')}</p>
+            <p className="privacy-sync-note text-xs leading-relaxed text-muted-foreground">{t('friends.syncNote')}</p>
         </CardContent></Card>
-        <TitleRedemption key={account.id} disabled={titleActions.busy} claiming={titleActions.claiming} onClaim={titleActions.claim}/>
-      </div>
-          </>:null}
+          </div>:null}
           {section==='discover'?<>
       {(view?.incoming.length||view?.outgoing.length)?<Card className="rounded-2xl border-primary/25"><CardHeader className="p-6 pb-4"><CardTitle className="text-lg"><span id="friend-requests">{t('friends.requests')}</span>{view.incoming.length?<Badge variant="secondary" className="ml-2 align-middle">{t('friends.pendingCount',{count:view.incoming.length})}</Badge>:null}</CardTitle><p className="text-sm text-muted-foreground">{t('friends.requestsDescription')}</p></CardHeader><CardContent className="space-y-3">
         {view.incoming.map(request=><div key={request.id} id={`friend-request-${request.user.id}`} className="flex flex-wrap items-center gap-3 rounded-md border border-border p-3"><Avatar user={request.user}/><span className="min-w-0 flex-1 truncate text-sm">{request.user.nickname} <span className="text-muted-foreground">@{request.user.username}</span> {t('friends.incomingRequest')}</span><Button size="sm" disabled={busy} onClick={()=>action('accept',request.id)}>{t('friends.accept')}</Button><Button size="sm" variant="ghost" disabled={busy} onClick={()=>action('reject',request.id)}>{t('friends.reject')}</Button></div>)}

@@ -1,3 +1,4 @@
+import { useTranslate } from "@/lib/i18n";
 /**
  * 「启动窗口」 — the launch panel for one game.
  *
@@ -41,6 +42,7 @@ export interface LaunchDialogProps {
 
 /** One read-only `label: value` row; `empty` renders in the muted style. */
 function Row({ label, value }: { label: string; value: string | null }) {
+  const t = useTranslate();
   const missing = !value || value.trim() === "";
   return (
     <div className="flex flex-col gap-0.5">
@@ -52,7 +54,7 @@ function Row({ label, value }: { label: string; value: string | null }) {
             : "break-all font-mono text-xs"
         }
       >
-        {missing ? "未设置" : value}
+        {missing ? t("launch.notSet") : value}
       </dd>
     </div>
   );
@@ -64,6 +66,7 @@ export default function LaunchDialog({
   onClose,
   onLaunched,
 }: LaunchDialogProps) {
+  const t = useTranslate();
   const process = useGameProcess(game.id, open);
   const launching = process.status === "starting";
   const running = process.status === "running";
@@ -107,7 +110,7 @@ export default function LaunchDialog({
     try {
       if (restartMagpie) {
         await magpieQuit();
-        if ((await magpieStatus()).running) throw new Error('Magpie 尚未退出，请在其实用工具页面或托盘中退出后重试。');
+        if ((await magpieStatus()).running) throw new Error(t("launch.magpieIsStillRunningQuitIt"));
         if (mounted.current) setRestartMagpie(false);
       }
       const outcome = await gameProcesses.start(game.id);
@@ -130,7 +133,7 @@ export default function LaunchDialog({
       if (!mounted.current) return;
       if (!stopped) {
         // Not an error: the process may already have exited on its own.
-        setError("没有找到正在运行的进程（可能已经退出）。");
+        setError(t("launch.noRunningProcessFoundItMay"));
       }
       onLaunched?.();
     } catch (cause) {
@@ -145,35 +148,29 @@ export default function LaunchDialog({
     <Dialog
       open={open}
       onClose={onClose}
-      title="启动游戏"
+      title={t("home.play")}
       description={game.title}
       footer={
         <>
           {running ? (
-            <Button variant="outline" loading={busy} onClick={() => void stop()}>
-              停止游戏
-            </Button>
+            <Button variant="outline" loading={busy} onClick={() => void stop()}>{t("launch.stopGame")} </Button>
           ) : null}
-          <Button variant="outline" onClick={onClose} disabled={busy}>
-            关闭
-          </Button>
+          <Button variant="outline" onClick={onClose} disabled={busy}>{t("common.close")} </Button>
           <Button
             loading={busy || launching}
             disabled={!canLaunch || running || blocked}
             onClick={() => void start()}
-            title={canLaunch ? (blocked ? "先处理启动前检查里的问题" : undefined) : "未设置 exe 路径"}
+            title={canLaunch ? (blocked ? t("launch.resolveThePreflightIssuesFirst") : undefined) : t("launch.noExecutableSet")}
           >
-            {launching ? "启动中…" : running ? "运行中" : restartMagpie ? '退出 Magpie 并启动游戏' : "启动游戏"}
+            {launching ? t("home.launching") : running ? t("tools.running") : restartMagpie ? t("launch.quitMagpieAndLaunchGame") : t("home.play")}
           </Button>
         </>
       }
     >
       <div className="flex flex-col gap-4">
-        {restartMagpie ? <p className="rounded-md border border-primary/40 bg-primary/10 p-3 text-xs leading-relaxed">Magpie 已在运行，应用本款缩放模式需要重新启动它。确认启动会先退出当前 Magpie，再按本款配置启动；其他游戏正在使用的缩放也会结束。</p> : null}
+        {restartMagpie ? <p className="rounded-md border border-primary/40 bg-primary/10 p-3 text-xs leading-relaxed">{t("launch.magpieMustRestartToApplyThis")}</p> : null}
         {!canLaunch ? (
-          <div className="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-xs">
-            还没有设置 exe 路径，无法启动。请先到上方的「路径与启动」标签里填写并保存。
-          </div>
+          <div className="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-xs">{t("launch.chooseAndSaveAnExecutableUnder")} </div>
         ) : null}
 
         {error ? (
@@ -187,7 +184,7 @@ export default function LaunchDialog({
         {running ? (
           <div className="flex items-center gap-2 rounded-md border border-primary/40 bg-primary/10 px-3 py-2 text-xs">
             <span className="inline-block h-2 w-2 rounded-full bg-primary" />
-            <span className="font-medium">运行中</span>
+            <span className="font-medium">{t("tools.running")}</span>
             {pid !== null ? (
               <span className="text-muted-foreground">PID {pid}</span>
             ) : null}
@@ -195,20 +192,18 @@ export default function LaunchDialog({
         ) : null}
 
         <dl className="flex flex-col gap-3">
-          {effective ? <Row label="本次启动配置" value={`转区${effective.locale ? '开启' : '关闭'} · Magpie ${effective.magpie ? '开启' : '关闭'} · Luna ${effective.luna ? '开启' : '关闭'}`} /> : null}
-          <Row label="可执行文件" value={game.exePath} />
-          <Row label="工作目录" value={game.workdir} />
-          <Row label="启动参数" value={game.launchArgs} />
-          <Row label="存档路径" value={game.savePath} />
+          {effective ? <Row label={t("launch.launchSettings")} value={t("launch.localeEmulationMagpieLuna", { count: effective.locale ? t("launch.on") : t("common.close"), v1: effective.magpie ? t("launch.on") : t("common.close"), v2: effective.luna ? t("launch.on") : t("common.close") })} /> : null}
+          <Row label={t("files.executable")} value={game.exePath} />
+          <Row label={t("files.workingDirectory")} value={game.workdir} />
+          <Row label={t("files.launchArguments")} value={game.launchArgs} />
+          <Row label={t("files.savePath")} value={game.savePath} />
           <div className="flex flex-col gap-0.5">
-            <dt className="text-xs text-muted-foreground">已记录游玩时长</dt>
+            <dt className="text-xs text-muted-foreground">{t("launch.playtimeRecorded")}</dt>
             <dd className="text-xs">{formatPlayTime(game.playTimeSeconds)}</dd>
           </div>
         </dl>
 
-        <p className="text-xs text-muted-foreground">
-          工作目录留空时会使用 exe 所在目录。如需转区或调整启动参数，请到「路径与启动」标签或设置页修改后保存。
-        </p>
+        <p className="text-xs text-muted-foreground">{t("launch.theWorkingDirectoryDefaultsToThe")} </p>
       </div>
     </Dialog>
   );

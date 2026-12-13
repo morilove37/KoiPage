@@ -1,3 +1,4 @@
+import { currentTranslate } from "../../lib/i18n-runtime.ts";
 /**
  * 列表模式的列定义。
  *
@@ -50,13 +51,13 @@ export function listDensity(width: number): ListDensity {
 const COLUMNS: Record<ListColumnKey, ListColumn> = {
   select: { key: 'select', label: '', className: 'w-4 shrink-0' },
   cover: { key: 'cover', label: '', className: 'w-8 shrink-0' },
-  title: { key: 'title', label: '作品', className: 'min-w-0 flex-1' },
-  developer: { key: 'developer', label: '开发商', className: 'w-32 shrink-0' },
-  status: { key: 'status', label: '状态', className: 'w-20 shrink-0' },
-  rating: { key: 'rating', label: '评分', className: 'w-14 shrink-0 text-right' },
-  playTime: { key: 'playTime', label: '游玩时长', className: 'w-24 shrink-0 text-right' },
-  lastPlayed: { key: 'lastPlayed', label: '最近游玩', className: 'w-28 shrink-0 text-right' },
-  censor: { key: 'censor', label: '封面', className: 'w-20 shrink-0 text-center' },
+  title: { key: 'title', label: currentTranslate("libraryColumns.game"), className: 'min-w-0 flex-1' },
+  developer: { key: 'developer', label: currentTranslate("info.developer"), className: 'w-32 shrink-0' },
+  status: { key: 'status', label: currentTranslate("common.status"), className: 'w-20 shrink-0' },
+  rating: { key: 'rating', label: currentTranslate("relations.rating"), className: 'w-14 shrink-0 text-right' },
+  playTime: { key: 'playTime', label: currentTranslate("detailSummary.playtime"), className: 'w-24 shrink-0 text-right' },
+  lastPlayed: { key: 'lastPlayed', label: currentTranslate("detailSummary.lastPlayed"), className: 'w-28 shrink-0 text-right' },
+  censor: { key: 'censor', label: currentTranslate("libraryColumns.cover"), className: 'w-20 shrink-0 text-center' },
   favorite: { key: 'favorite', label: '', className: 'w-8 shrink-0' },
   actions: { key: 'actions', label: '', className: 'w-9 shrink-0' },
 };

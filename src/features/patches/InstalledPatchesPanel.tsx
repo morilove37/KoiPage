@@ -1,3 +1,4 @@
+import { formatDateTime } from "../../lib/date-format.ts";
 import { useEffect, useState } from 'react';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
@@ -237,7 +238,7 @@ export function InstalledPatchesPanel({
                         {patch.backupBytes > 0 ? (
                           <span>备份占用：{formatPatchBytes(patch.backupBytes)}</span>
                         ) : null}
-                        <span>安装于 {new Date(patch.installedAt).toLocaleString('zh-CN')}</span>
+                        <span>安装于 {formatDateTime(new Date(patch.installedAt))}</span>
                       </div>
                       {patch.notes ? (
                         <p className="text-muted-foreground">{patch.notes}</p>

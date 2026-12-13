@@ -8,10 +8,12 @@ import type { LibraryFolder } from './folders';
 import { matchesFolder } from './folders';
 import { matchesTags } from './tag-filter';
 import type { TagMatchMode } from './tag-filter';
+import type { SortDirection, SortKey } from './preferences';
 
 export type FolderTab = 'society' | 'status' | 'custom';
 
 export interface LibraryFilterInput {
+  personGameIds?: ReadonlySet<number>;
   games: Game[];
   /** `folderPage` is true on 游戏文件夹; the library page ignores folder scope. */
   folderPage: boolean;
@@ -23,8 +25,8 @@ export interface LibraryFilterInput {
   installation: 'all' | 'installed' | 'archived';
   archived: Record<number, boolean>;
   search: string;
-  /** Backend hit set for the current keyword; `null` while it is pending. */
-  searchHits: { needle: string; ids: Set<number> } | null;
+  /** Backend hit set (and optional rows for paged libraries) for the current keyword; `null` while pending. */
+  searchHits: { needle: string; ids: Set<number>; rows?: readonly Game[] } | null;
   tagsByGame: ReadonlyMap<number, number[]>;
   tagById: ReadonlyMap<number, Tag>;
   statuses: string[];
@@ -45,7 +47,15 @@ export interface LibraryFilterInput {
 export function filterLibraryGames(input: LibraryFilterInput): Game[] {
   const needle = input.search.trim().toLowerCase();
   const remoteHits = input.searchHits?.needle === needle ? input.searchHits.ids : null;
-  return input.games.filter((game) => {
+  const remoteRows = needle && input.searchHits?.needle === needle ? input.searchHits.rows : undefined;
+  let candidates: readonly Game[] = input.games;
+  if (remoteRows && remoteRows.length > 0) {
+    const seen = new Set(input.games.map((game) => game.id));
+    const extras = remoteRows.filter((game) => !seen.has(game.id));
+    if (extras.length > 0) candidates = [...input.games, ...extras];
+  }
+  return candidates.filter((game) => {
+    if (input.personGameIds && !input.personGameIds.has(game.id)) return false;
     if (input.folderPage && input.folderTab === 'custom' && !matchesFolder(input.folders, input.activeFolder, game.id)) return false;
     if (input.folderPage && input.folderTab === 'society' && input.activeSociety !== null && !matchesSociety(input.activeSociety, game)) return false;
     if (
@@ -101,6 +111,7 @@ export function filterLibraryGames(input: LibraryFilterInput): Game[] {
  */
 export function libraryRenderScope(input: {
   folderPage: boolean;
+  person?: string;
   folderParams: string;
   search: string;
   statuses: string[];
@@ -115,6 +126,7 @@ export function libraryRenderScope(input: {
   return JSON.stringify([
     input.folderPage,
     input.folderParams,
+    input.person,
     input.search,
     [...input.statuses].sort(),
     input.favoriteOnly,
@@ -125,4 +137,28 @@ export function libraryRenderScope(input: {
     input.sortKey,
     input.sortDirection,
   ]);
+}
+
+/**
+ * 是否需要把分页模式下尚未读取的剩余游戏全部拉取到内存。
+ *
+ * 只有在未筛选、未开启多选/文件夹/选择弹窗且使用库默认游标顺序
+ * （`manual` 或 `title asc`）时，已翻到的前几页才等价于真实列表前缀；
+ * 一旦启用搜索、筛选、其他排序、多选或文件夹视图，必须覆盖全部游戏。
+ */
+export function needsFullLibraryGames(input: {
+  hasFilters: boolean;
+  folderPage: boolean;
+  selectMode: boolean;
+  pickerOpen: boolean;
+  sortKey: SortKey;
+  sortDirection: SortDirection;
+}): boolean {
+  return (
+    input.hasFilters ||
+    input.folderPage ||
+    input.selectMode ||
+    input.pickerOpen ||
+    (input.sortKey !== 'manual' && !(input.sortKey === 'title' && input.sortDirection === 'asc'))
+  );
 }

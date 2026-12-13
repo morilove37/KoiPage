@@ -26,6 +26,12 @@ pub struct AuthInput {
     #[serde(default)]
     reset_code: String,
     #[serde(default)]
+    email: String,
+    #[serde(default)]
+    email_code: String,
+    #[serde(default)]
+    reset_method: String,
+    #[serde(default)]
     consent: Option<consent::RegistrationConsent>,
 }
 #[derive(Deserialize)]
@@ -71,7 +77,13 @@ pub async fn friends_status(app: AppHandle) -> CmdResult<Status> {
 }
 #[tauri::command]
 pub async fn friends_authenticate(app: AppHandle, input: AuthInput) -> CmdResult<Status> {
-    let username = validate_login(&input.username, &input.password)?;
+    let identifier = match input.mode.as_str() {
+        "login" => validate_login_identifier(&input.username, &input.password)?,
+        "reset" if input.reset_method == "email" => {
+            validate_login_identifier(&input.username, &input.password)?
+        }
+        _ => validate_login(&input.username, &input.password)?,
+    };
     runtime::ensure(&app).await;
     let state = app.state::<FriendsState>();
     let mut inner = state.inner.lock().await;
@@ -81,13 +93,14 @@ pub async fn friends_authenticate(app: AppHandle, input: AuthInput) -> CmdResult
         consent::validate(input.consent.as_ref(), &inner.config.server_url)?;
     }
     let api = client::Api::new(&inner.config)?;
-    let email = format!("{username}@accounts.koipage.invalid");
     let tokens = match input.mode.as_str() {
-        "login" => api.password_login(&username, &input.password).await?,
+        "login" => api.password_login(&identifier, &input.password).await?,
         "register" => {
             consent::validate(input.consent.as_ref(), &inner.config.server_url)?;
+            let email = validate_email(&input.email)?;
+            let email_code = validate_email_code(&input.email_code)?;
             let nickname = if input.nickname.trim().is_empty() {
-                username.clone()
+                identifier.clone()
             } else {
                 input.nickname.trim().into()
             };
@@ -95,13 +108,47 @@ pub async fn friends_authenticate(app: AppHandle, input: AuthInput) -> CmdResult
             {
                 return Err(CmdError("FRIENDS_INPUT: 请检查昵称".into()));
             }
-            api.request(Method::POST,"/functions/v1/friends-register",None,json!({"username":username,"password":input.password,"nickname":nickname,"consent":input.consent})).await?;
-            api.password_login(&username, &input.password).await?
+            api.request(
+                Method::POST,
+                "/functions/v1/friends-register",
+                None,
+                json!({
+                    "username": identifier,
+                    "password": input.password,
+                    "nickname": nickname,
+                    "email": email,
+                    "emailCode": email_code,
+                    "consent": input.consent
+                }),
+            )
+            .await?;
+            api.password_login(&identifier, &input.password).await?
+        }
+        "reset" if input.reset_method == "email" => {
+            let email_code = validate_email_code(&input.email_code)?;
+            let value = api
+                .request(
+                    Method::POST,
+                    "/functions/v1/friends-email-reset",
+                    None,
+                    json!({
+                        "identifier": identifier,
+                        "code": email_code,
+                        "newPassword": input.password
+                    }),
+                )
+                .await?;
+            let resolved_username = value["username"]
+                .as_str()
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| CmdError("FRIENDS_PROTOCOL: 服务响应格式无效".into()))?;
+            api.password_login(resolved_username, &input.password).await?
         }
         "reset" => {
             if input.reset_code.len() > 512 || input.reset_code.trim().is_empty() {
                 return Err(CmdError("FRIENDS_INPUT: 请输入管理员提供的重置码".into()));
             }
+            let email = format!("{identifier}@accounts.koipage.invalid");
             let value = api
                 .request(
                     Method::POST,
@@ -450,7 +497,7 @@ pub async fn friends_action(
     Ok(inner.status())
 }
 #[tauri::command]
-pub async fn friends_change_password(app: AppHandle, password: String) -> CmdResult<()> {
+pub async fn friends_change_password(app: AppHandle, password: String, email_code: Option<String>) -> CmdResult<()> {
     runtime::ensure(&app).await;
     let state = app.state::<FriendsState>();
     let mut inner = state.inner.lock().await;
@@ -469,10 +516,156 @@ pub async fn friends_change_password(app: AppHandle, password: String) -> CmdRes
         Method::PUT,
         "/auth/v1/user",
         Some(&token),
-        json!({"password":password}),
+        json!({"password":password,"emailCode":email_code}),
     )
     .await?;
     Ok(())
+}
+
+#[tauri::command]
+pub async fn friends_send_email_code(
+    app: AppHandle,
+    purpose: String,
+    email: Option<String>,
+    identifier: Option<String>,
+    username: Option<String>,
+    turnstile_token: Option<String>,
+) -> CmdResult<Value> {
+    if !["register", "bind", "change", "reset", "password", "delete"].contains(&purpose.as_str()) {
+        return Err(CmdError("FRIENDS_INPUT: 验证码用途无效".into()));
+    }
+    runtime::ensure(&app).await;
+    let state = app.state::<FriendsState>();
+    let mut inner = state.inner.lock().await;
+    validate_project(&inner.config.server_url, &inner.config.public_key)?;
+
+    let mut body = match purpose.as_str() {
+        "password" | "delete" => json!({"purpose":purpose}),
+        "reset" => {
+            let raw = identifier.unwrap_or_default();
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err(CmdError("FRIENDS_INPUT: 请输入用户名或已绑定邮箱".into()));
+            }
+            let normalized = if trimmed.contains('@') {
+                validate_email(trimmed)?.to_ascii_lowercase()
+            } else {
+                let lower = trimmed.to_ascii_lowercase();
+                if !(3..=32).contains(&lower.len())
+                    || !lower.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                {
+                    return Err(CmdError("FRIENDS_INPUT: 请输入有效的用户名或已绑定邮箱".into()));
+                }
+                lower
+            };
+            json!({ "purpose": "reset", "identifier": normalized })
+        }
+        "register" => {
+            let valid_email = validate_email(email.as_deref().unwrap_or_default())?;
+            let uname = username.unwrap_or_default().trim().to_ascii_lowercase();
+            if !uname.is_empty()
+                && (!(3..=32).contains(&uname.len())
+                    || !uname.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'))
+            {
+                return Err(CmdError("FRIENDS_INPUT: 用户名需为 3–32 位字母、数字或下划线".into()));
+            }
+            json!({ "purpose": "register", "email": valid_email, "username": uname })
+        }
+        _ => {
+            let valid_email = validate_email(email.as_deref().unwrap_or_default())?;
+            json!({ "purpose": purpose, "email": valid_email })
+        }
+    };
+
+    if let Some(proof) = turnstile_token {
+        if proof.is_empty() || proof.len() > 2048 {
+            return Err(CmdError("FRIENDS_INPUT: 请重新完成安全验证".into()));
+        }
+        body["turnstileToken"] = Value::String(proof);
+    }
+    let token = if matches!(purpose.as_str(), "bind" | "change" | "password" | "delete") {
+        inner.allow_account_change()?;
+        runtime::rpc(&mut inner, "koipage_claim", json!({})).await?;
+        Some(
+            inner
+                .tokens
+                .as_ref()
+                .map(|tokens| tokens.access_token.clone())
+                .ok_or_else(|| CmdError("FRIENDS_SESSION: 请先登录".into()))?,
+        )
+    } else {
+        None
+    };
+
+    let api = client::Api::new(&inner.config)?;
+    let result = api
+        .request(
+            Method::POST,
+            "/functions/v1/friends-email-send-code",
+            token.as_deref(),
+            body,
+        )
+        .await;
+    if let Err(error) = &result {
+        if error.0.starts_with("FRIENDS_SESSION") {
+            inner.failed(error);
+        }
+    }
+    result
+}
+
+#[tauri::command]
+pub async fn friends_bind_email(
+    app: AppHandle,
+    email: String,
+    code: String,
+    current_password: Option<String>,
+) -> CmdResult<Status> {
+    let email = validate_email(&email)?;
+    let code = validate_email_code(&code)?;
+    if let Some(password) = current_password.as_deref() {
+        validate_password(password)?;
+    }
+    runtime::ensure(&app).await;
+    let state = app.state::<FriendsState>();
+    let mut inner = state.inner.lock().await;
+    inner.allow_account_change()?;
+    let claim = runtime::rpc(&mut inner, "koipage_claim", json!({})).await?;
+    let already_bound = claim["emailBound"].as_bool().unwrap_or(false);
+    if already_bound && current_password.as_deref().is_none_or(|p| p.is_empty()) {
+        return Err(CmdError("FRIENDS_PASSWORD_INVALID: 换绑邮箱需要验证当前密码".into()));
+    }
+    let token = inner
+        .tokens
+        .as_ref()
+        .map(|tokens| tokens.access_token.clone())
+        .ok_or_else(|| CmdError("FRIENDS_SESSION: 请先登录".into()))?;
+    let api = client::Api::new(&inner.config)?;
+    let bind_result = api
+        .request(
+            Method::POST,
+            "/functions/v1/friends-email-bind",
+            Some(&token),
+            json!({
+                "email": email,
+                "code": code,
+                "currentPassword": current_password,
+            }),
+        )
+        .await;
+    if let Err(error) = bind_result {
+        if error.0.starts_with("FRIENDS_SESSION") {
+            inner.failed(&error);
+        }
+        return Err(error);
+    }
+    let profile = runtime::rpc(&mut inner, "koipage_claim", json!({})).await?;
+    let account: Account = serde_json::from_value(profile)
+        .map_err(|_| CmdError("FRIENDS_PROTOCOL: 账号资料格式无效".into()))?;
+    inner.account = Some(account.clone());
+    inner.account_dirty = false;
+    runtime::save_account(&app, &account).await;
+    Ok(inner.status())
 }
 
 #[tauri::command]
@@ -656,8 +849,8 @@ pub async fn friends_history(
 }
 
 #[tauri::command]
-pub async fn friends_delete_account(app: AppHandle, expected_account: Option<String>) -> CmdResult<Value> {
-    deletion::remove(&app, expected_account.as_deref()).await
+pub async fn friends_delete_account(app: AppHandle, expected_account: Option<String>, email_code: Option<String>) -> CmdResult<Value> {
+    deletion::remove(&app, expected_account.as_deref(), email_code.as_deref()).await
 }
 
 #[tauri::command]

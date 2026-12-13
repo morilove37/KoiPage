@@ -1,3 +1,4 @@
+import { formatLocalDate, formatLocalTime } from "../../lib/date-format.ts";
 import {useEffect,useState} from 'react';
 import {Button} from '@/components/ui/button';
 import {GeometryIcon} from '@/components/ui/geometry-icon';
@@ -15,8 +16,8 @@ const filters:{id:MailFilter;label:string;icon:GeometryIconName}[]=[
   {id:'library',label:'游戏库反馈',icon:'library'},
   {id:'report',label:'举报反馈',icon:'check'},
 ];
-const shortDate=(value:string)=>new Date(value).toLocaleDateString('zh-CN',{month:'2-digit',day:'2-digit'}).replace('/','.');
-const fullDate=(value:string)=>new Date(value).toLocaleDateString('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit'}).replace(/\//g,'.');
+const shortDate=(value:string)=>formatLocalDate(new Date(value),{month:'2-digit',day:'2-digit'}).replace('/','.');
+const fullDate=(value:string)=>formatLocalDate(new Date(value),{year:'numeric',month:'2-digit',day:'2-digit'}).replace(/\//g,'.');
 
 export function MailboxPanel({mail}:{mail:ReturnType<typeof useMailbox>}){
   const [selectedId,setSelectedId]=useState<string|null>(mail.selectedId);
@@ -74,7 +75,7 @@ export function MailboxPanel({mail}:{mail:ReturnType<typeof useMailbox>}){
           <header className="mailroom-reader-heading">
             <span className="mailroom-sender-mark"><GeometryIcon name="mail" className="size-7"/></span>
             <div className="mailroom-reader-title"><h2>{selected.title}</h2><p><GeometryIcon name="friends" className="size-3.5"/>恋页 KoiPage<span>·</span>{labels[selected.kind]}</p></div>
-            <time className="mailroom-reader-date" dateTime={selected.createdAt}>{fullDate(selected.createdAt)}<span>{new Date(selected.createdAt).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})}</span></time>
+            <time className="mailroom-reader-date" dateTime={selected.createdAt}>{fullDate(selected.createdAt)}<span>{formatLocalTime(new Date(selected.createdAt),{hour:'2-digit',minute:'2-digit'})}</span></time>
           </header>
           <div key={selected.id} className="mailroom-reader-body">{selected.body}</div>
           <footer className="mailroom-reader-footer"><span>官方站内邮件 · 无需回复</span><span className="mailroom-read-status"><GeometryIcon name={selected.readAt?'check':'mail'} className="size-3.5"/>{selected.readAt?'已读':'未读'}</span></footer>

@@ -1,3 +1,4 @@
+import { useTranslate } from "@/lib/i18n";
 /**
  * 「补丁」分区：已安装补丁管理、本地安装向导（覆盖/差分/独立安装程序）与在线补丁查找。
  */
@@ -19,6 +20,7 @@ export interface PatchesTabProps {
 }
 
 export function PatchesTab({ game, onGameUpdated }: PatchesTabProps) {
+  const t = useTranslate();
   const [patches, setPatches] = useState<InstalledPatch[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -35,14 +37,14 @@ export function PatchesTab({ game, onGameUpdated }: PatchesTabProps) {
     } catch (cause) {
       const msg = errorMessage(cause);
       if (msg.includes('not found') || msg.includes('no such table')) {
-        setError(`${msg}（提示：当前运行的恋页桌面端为旧编译版本，请退出后重新启动以启用新补丁模块）`);
+        setError(t("patches.yourKoiPageDesktopBuildIsOutdated", { count: msg }));
       } else {
         setError(msg);
       }
     } finally {
       setLoading(false);
     }
-  }, [game.id]);
+  }, [game.id, t]);
 
   useEffect(() => {
     void loadPatches();

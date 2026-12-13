@@ -1,3 +1,5 @@
+import { formatDateTime } from "../../lib/date-format.ts";
+import { currentTranslate } from "../../lib/i18n-runtime.ts";
 export interface SaveBackupConfig {
   beforeLaunch: boolean;
   afterExit: boolean;
@@ -46,11 +48,11 @@ export function normalizeSaveBackupConfig(value: unknown): SaveBackupConfig {
 }
 
 export function snapshotReason(reason: string): string {
-  return ({ manual: '手动备份', beforeLaunch: '启动前', afterExit: '正常退出后', beforeRestore: '恢复前安全备份' } as Record<string, string>)[reason] ?? reason;
+  return ({ manual: currentTranslate("snapshot.manualBackup"), beforeLaunch: currentTranslate("snapshot.beforeLaunch"), afterExit: currentTranslate("snapshot.afterNormalExit"), beforeRestore: currentTranslate("snapshot.safetyBackupBeforeRestore") } as Record<string, string>)[reason] ?? reason;
 }
 
 export function formatSnapshotSize(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes < 0) return '大小未知';
+  if (!Number.isFinite(bytes) || bytes < 0) return currentTranslate("snapshot.unknownSize");
   if (bytes < 1024) return `${bytes} B`;
   const units = ['KB', 'MB', 'GB', 'TB'];
   let size = bytes / 1024;
@@ -61,7 +63,7 @@ export function formatSnapshotSize(bytes: number): string {
 
 export function snapshotDate(value: string): string {
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString('zh-CN', { hour12: false });
+  return Number.isNaN(date.getTime()) ? value : formatDateTime(date, { hour12: false });
 }
 
 /** One file's presence on each side of a comparison. */
@@ -88,10 +90,10 @@ export interface SnapshotDiff {
  */
 export function diffSummary(diff: SnapshotDiff): string {
   const parts = [
-    diff.added.length ? `新增 ${diff.added.length} 个` : '',
-    diff.removed.length ? `删除 ${diff.removed.length} 个` : '',
-    diff.changed.length ? `修改 ${diff.changed.length} 个` : '',
+    diff.added.length ? currentTranslate("snapshot.added", { count: diff.added.length }) : '',
+    diff.removed.length ? currentTranslate("snapshot.deleted", { count: diff.removed.length }) : '',
+    diff.changed.length ? currentTranslate("snapshot.modified", { count: diff.changed.length }) : '',
   ].filter(Boolean);
-  if (parts.length === 0) return diff.unchanged > 0 ? '两份备份内容完全一致。' : '两份备份都是空的。';
-  return `${parts.join('，')}；${diff.unchanged} 个文件未变。`;
+  if (parts.length === 0) return diff.unchanged > 0 ? currentTranslate("snapshot.theBackupsAreIdentical") : currentTranslate("snapshot.bothBackupsAreEmpty");
+  return currentTranslate("snapshot.unchangedFiles", { count: parts.join('，'), v1: diff.unchanged });
 }

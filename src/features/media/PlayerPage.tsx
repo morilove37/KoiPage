@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { GeometryIcon } from "@/components/ui/geometry-icon";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
-import { ensureLibraryData, refreshLibraryData, useLibraryDataStore } from "@/features/library/data-store";
+import { ensureLibraryData, loadAllLibraryGames, refreshLibraryData, useLibraryDataStore } from "@/features/library/data-store";
 import { useTranslate } from "@/lib/i18n";
 import { GameMediaPanel } from "./GameMediaPanel";
 import type { MediaKind } from "./model";
@@ -18,6 +18,8 @@ const batchSize = 80;
 export default function PlayerPage() {
   const t = useTranslate();
   const games = useLibraryDataStore((state) => state.games);
+  const loaded = useLibraryDataStore((state) => state.loaded);
+  const hasMorePages = useLibraryDataStore((state) => state.nextCursor !== null);
   const loading = useLibraryDataStore((state) => state.loading);
   const error = useLibraryDataStore((state) => state.error);
   const [params, setParams] = useSearchParams();
@@ -47,6 +49,11 @@ export default function PlayerPage() {
   const previousPanel = useRef<{ gameId: number; kind: MediaKind } | null>(null);
 
   useEffect(() => { void ensureLibraryData(); }, []);
+
+  useEffect(() => {
+    if (!loaded || !hasMorePages || error) return;
+    void loadAllLibraryGames();
+  }, [loaded, hasMorePages, error]);
 
   useLayoutEffect(() => {
     const panel = panelRef.current;

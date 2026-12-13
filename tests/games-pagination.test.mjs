@@ -64,8 +64,9 @@ const compiled = await build({
 const mod = { exports: {} };
 new Function('require', 'module', 'exports', compiled.outputFiles[0].text)(require, mod, mod.exports);
 const {
-  loadMoreLibraryGames, mergeGamePage, refreshLibraryData, shouldStartPaging,
+  loadAllLibraryGames, loadMoreLibraryGames, mergeGamePage, refreshLibraryData, shouldStartPaging,
   useLibraryDataStore, LIBRARY_PAGE_SIZE, LIBRARY_PAGING_THRESHOLD,
+  notifyLibraryDataChanged,
 } = mod.exports;
 
 const game = id => ({ id, title: `游戏 ${id}`, status: 'completed' });
@@ -74,7 +75,7 @@ function resetState(patch = {}) {
   useLibraryDataStore.setState({
     games: [], tags: [], links: [], stats: null, folders: [], loaded: true,
     foldersLoaded: true, loading: false, refreshing: false, revision: 0, error: null,
-    paging: false, nextCursor: null, loadingMore: false, pagedTotal: null,
+    paging: false, nextCursor: null, loadingMore: false, loadingAll: false, pagedTotal: null,
     ...patch,
   });
 }
@@ -246,4 +247,126 @@ test('一页装得下的库不会进入分页模式', async () => {
   assert.equal(state.paging, false, '没有下一页就不是分页模式');
   assert.equal(state.nextCursor, null);
   assert.equal(state.pagedTotal, null);
+});
+
+test('loadAllLibraryGames 补齐全部剩余页并去重退出分页', async () => {
+  noDb();
+  const calls = stubInvoke([
+    { rows: [game(2), game(3)], nextCursor: 'cursor-2', total: 5 },
+    { rows: [game(3), game(4), game(5)], nextCursor: null, total: 5 },
+  ]);
+  resetState({ paging: true, nextCursor: 'cursor-1', pagedTotal: 5, games: [game(1), game(2)] });
+  await loadAllLibraryGames();
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].args.cursor, 'cursor-1');
+  assert.equal(calls[1].args.cursor, 'cursor-2');
+  const state = useLibraryDataStore.getState();
+  assert.deepEqual(state.games.map(item => item.id), [1, 2, 3, 4, 5]);
+  assert.equal(state.paging, false);
+  assert.equal(state.nextCursor, null);
+  assert.equal(state.pagedTotal, null);
+  assert.equal(state.loadingAll, false);
+  assert.equal(state.loadingMore, false);
+});
+
+test('非分页模式或游标已空时 loadAllLibraryGames 不发请求', async () => {
+  noDb();
+  const calls = stubInvoke([]);
+  resetState({ paging: false, nextCursor: 'cursor-1', games: [game(1)] });
+  await loadAllLibraryGames();
+  resetState({ paging: true, nextCursor: null, games: [game(1)] });
+  await loadAllLibraryGames();
+  assert.equal(calls.length, 0);
+});
+
+test('并发 loadAllLibraryGames 与 loadMoreLibraryGames 复用同一次全量补读', async () => {
+  noDb();
+  let resolveFirst;
+  const calls = [];
+  globalThis.__invoke = async (command, args) => {
+    calls.push({ command, args });
+    if (calls.length === 1) {
+      return new Promise(resolve => { resolveFirst = resolve; });
+    }
+    return { rows: [game(3)], nextCursor: null, total: 3 };
+  };
+  resetState({ paging: true, nextCursor: 'cursor-1', pagedTotal: 3, games: [game(1)] });
+  const firstAll = loadAllLibraryGames();
+  const secondAll = loadAllLibraryGames();
+  const moreDuringAll = loadMoreLibraryGames();
+  assert.equal(useLibraryDataStore.getState().loadingAll, true);
+  assert.equal(useLibraryDataStore.getState().loadingMore, true);
+  resolveFirst({ rows: [game(2)], nextCursor: 'cursor-2', total: 3 });
+  await Promise.all([firstAll, secondAll, moreDuringAll]);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(useLibraryDataStore.getState().games.map(item => item.id), [1, 2, 3]);
+  assert.equal(useLibraryDataStore.getState().loadingAll, false);
+  assert.equal(useLibraryDataStore.getState().loadingMore, false);
+});
+
+test('loadAllLibraryGames 中途失败时保留已拉到的页并推进游标以便重试', async () => {
+  noDb();
+  let attempt = 0;
+  globalThis.__invoke = async (_command, args) => {
+    attempt += 1;
+    if (attempt === 1) return { rows: [game(2)], nextCursor: 'cursor-2', total: 3 };
+    if (attempt === 2) throw new Error('磁盘繁忙');
+    assert.equal(args.cursor, 'cursor-2');
+    return { rows: [game(3)], nextCursor: null, total: 3 };
+  };
+  resetState({ paging: true, nextCursor: 'cursor-1', pagedTotal: 3, games: [game(1)] });
+  await loadAllLibraryGames();
+  const failedState = useLibraryDataStore.getState();
+  assert.deepEqual(failedState.games.map(item => item.id), [1, 2]);
+  assert.equal(failedState.nextCursor, 'cursor-2');
+  assert.equal(failedState.paging, true);
+  assert.equal(failedState.error, '磁盘繁忙');
+  assert.equal(failedState.loadingAll, false);
+  assert.equal(failedState.loadingMore, false);
+
+  await loadAllLibraryGames();
+  const retriedState = useLibraryDataStore.getState();
+  assert.deepEqual(retriedState.games.map(item => item.id), [1, 2, 3]);
+  assert.equal(retriedState.nextCursor, null);
+  assert.equal(retriedState.paging, false);
+  assert.equal(retriedState.error, null);
+});
+
+test('loadAllLibraryGames 期间发生写入时丢弃旧页并由刷新重载', async () => {
+  noDb(900);
+  let resolvePage;
+  const calls = [];
+  globalThis.__invoke = async (command, args) => {
+    calls.push({ command, args });
+    if (calls.length === 1) {
+      return new Promise(resolve => { resolvePage = resolve; });
+    }
+    return { rows: [game(10), game(11)], nextCursor: 'fresh-cursor', total: 900 };
+  };
+  resetState({ paging: true, nextCursor: 'cursor-1', pagedTotal: 900, games: [game(1)] });
+  const draining = loadAllLibraryGames();
+  notifyLibraryDataChanged();
+  resolvePage({ rows: [game(2)], nextCursor: null, total: 900 });
+  await draining;
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  const state = useLibraryDataStore.getState();
+  assert.deepEqual(state.games.map(item => item.id), [10, 11]);
+  assert.equal(state.nextCursor, 'fresh-cursor');
+});
+
+test('已全量展开的大库新增游戏后刷新仍保持全量不截断回分页', async () => {
+  noDb(600);
+  const calls = stubInvoke([
+    { rows: [game(1), game(2)], nextCursor: 'cursor-2', total: 600 },
+    { rows: [game(3), game(4), game(5)], nextCursor: null, total: 600 },
+  ]);
+  // 之前已加载全部 4 部（paging: false），现在总数为 600 且分两页返回
+  resetState({ paging: false, nextCursor: null, games: [game(1), game(2), game(3), game(4)] });
+  await refreshLibraryData();
+  assert.equal(calls.length, 2);
+  const state = useLibraryDataStore.getState();
+  assert.deepEqual(state.games.map(item => item.id), [1, 2, 3, 4, 5]);
+  assert.equal(state.paging, false);
+  assert.equal(state.nextCursor, null);
 });

@@ -914,6 +914,8 @@ mod tests {
                 avatar: 0,
                 friend_code: "CODE".into(),
                 titles: Vec::new(),
+                email_bound: false,
+                email_masked: None,
             }),
             tokens: Some(Tokens {
                 access_token: "test".into(),

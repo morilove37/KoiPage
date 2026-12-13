@@ -1,3 +1,4 @@
+import { useTranslate } from "@/lib/i18n";
 /**
  * 「游玩历史」分区。
  *
@@ -19,14 +20,15 @@ export interface HistoryTabProps {
 }
 
 export function HistoryTab({ game, rows, error, onRetry }: HistoryTabProps) {
+  const t = useTranslate();
   return (
     <>
       {rows ? <PlayHistoryPanel game={game} sessions={rows} /> : null}
       {error !== null || !rows ? (
         <Card>
-          <CardHeader><CardTitle>{rows ? '历史刷新失败' : '游玩历史'}</CardTitle></CardHeader>
+          <CardHeader><CardTitle>{rows ? t("history.couldNotRefreshHistory") : t("playHistory.playHistory")}</CardTitle></CardHeader>
           <CardContent>
-            <DetailLoadStatus label="正在载入游玩历史…" error={error} onRetry={onRetry} />
+            <DetailLoadStatus label={t("history.loadingPlayHistory")} error={error} onRetry={onRetry} />
           </CardContent>
         </Card>
       ) : null}

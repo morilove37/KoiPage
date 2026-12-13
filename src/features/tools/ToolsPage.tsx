@@ -210,7 +210,9 @@ export default function ToolsPage() {
           title={t('tools.download')}
           description={t('tools.downloadDescription')}
         >
-          <DownloaderToolSection />
+          <DownloaderToolSection
+            onImportDownloaded={(filePath) => navigate("/library", { state: { scanPaths: [filePath] } })}
+          />
         </ToolCard>
 
         <ToolCard

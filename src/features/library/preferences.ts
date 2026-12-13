@@ -8,7 +8,7 @@ import type { TagMatchMode } from './tag-filter';
  * means "all". `tagMode` decides how several tags combine — `any` is the
  * default because widening a selection should never empty the grid.
  */
-export interface LibraryFilters { installation: InstallationFilter; search: string; status: string[]; favoriteOnly: boolean; activeTagIds: number[]; developer: string[]; tagMode: TagMatchMode }
+export interface LibraryFilters { person?: string; installation: InstallationFilter; search: string; status: string[]; favoriteOnly: boolean; activeTagIds: number[]; developer: string[]; tagMode: TagMatchMode }
 export interface FilterPreset { name: string; filters: LibraryFilters }
 export interface LibraryPreferences { viewMode: ViewMode; sortKey: SortKey; sortDirection: SortDirection; filters: LibraryFilters; presets: FilterPreset[] }
 const object = (v: unknown): Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {};
@@ -28,7 +28,8 @@ function list(value: unknown, valid: (item: string) => boolean): string[] {
 }
 export function normalizeFilters(value: unknown): LibraryFilters {
  const v = object(value);
- return { installation: v.installation === 'installed' || v.installation === 'archived' ? v.installation : 'all', search: text(v.search), status: list(v.status, item => STATUS_VALUES.includes(item)), favoriteOnly: v.favoriteOnly === true, developer: list(v.developer, () => true), activeTagIds: Array.isArray(v.activeTagIds) ? [...new Set(v.activeTagIds.filter((id): id is number => typeof id === 'number' && Number.isSafeInteger(id) && id > 0))].slice(0,500) : [], tagMode: v.tagMode === 'all' ? 'all' : 'any' };
+ const person = text(v.person);
+ return { ...(/^(scenario|art|music|director|chardesign|cv):.+$/.test(person) ? { person } : {}), installation: v.installation === 'installed' || v.installation === 'archived' ? v.installation : 'all', search: text(v.search), status: list(v.status, item => STATUS_VALUES.includes(item)), favoriteOnly: v.favoriteOnly === true, developer: list(v.developer, () => true), activeTagIds: Array.isArray(v.activeTagIds) ? [...new Set(v.activeTagIds.filter((id): id is number => typeof id === 'number' && Number.isSafeInteger(id) && id > 0))].slice(0,500) : [], tagMode: v.tagMode === 'all' ? 'all' : 'any' };
 }
 export function parseLibraryPreferences(raw: string | null): LibraryPreferences {
  let value: unknown; try { value = raw ? JSON.parse(raw) : {}; } catch { value = {}; }

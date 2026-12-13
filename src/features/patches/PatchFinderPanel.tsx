@@ -1,3 +1,4 @@
+import { formatDateTime } from "../../lib/date-format.ts";
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { Badge } from '@/components/ui/badge';
@@ -73,7 +74,26 @@ export function PatchFinderPanel({
   );
 
   useEffect(() => {
-    void load(false, '');
+    let alive = true;
+    setLoading(true);
+    setError(null);
+    void patchSearch(gameId, false, null)
+      .then((res) => {
+        if (alive) setResult(res);
+      })
+      .catch((cause) => {
+        if (!alive) return;
+        const msg = errorMessage(cause);
+        if (msg.includes('not found') || msg.includes('no such table')) {
+          setError(`${msg}（提示：当前运行的恋页桌面端为旧进程，请完全退出后重新启动以启用补丁后端与数据库表）`);
+        } else {
+          setError(msg);
+        }
+      })
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
+    return () => { alive = false; };
   }, [gameId]);
 
   useEffect(() => {
@@ -145,7 +165,7 @@ export function PatchFinderPanel({
           {result ? (
             <p className="text-[11px] text-muted-foreground">
               {result.fromCache ? '来自本地缓存' : '刚刚同步'} ·{' '}
-              {new Date(result.fetchedAt).toLocaleString('zh-CN')}
+              {formatDateTime(new Date(result.fetchedAt))}
             </p>
           ) : null}
         </div>

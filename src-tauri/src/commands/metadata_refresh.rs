@@ -179,6 +179,7 @@ pub async fn metadata_refresh_start(app: AppHandle, confirmed: bool) -> CmdResul
             }
         });
         crate::bangumi_sync::mark_dirty(&app);
+        super::credits::trigger_background_sweep(&app);
     });
     Ok(initial)
 }

@@ -1,3 +1,5 @@
+import { GAME_STATUS_I18N_KEYS } from "@/features/i18n/status-label";
+import { useTranslate } from "@/lib/i18n";
 /**
  * 详情页头部：返回、标题、状态/收藏/更多操作/启动，以及分区标签条。
  *
@@ -15,7 +17,7 @@ import { Button, buttonClassName } from '@/components/ui/button';
 import { BackButton } from '@/components/ui/back-button';
 import { Select } from '@/components/ui/select';
 import { Tabs } from '@/components/ui/tabs';
-import { GAME_STATUSES, GAME_STATUS_LABELS } from '@/types/game';
+import { GAME_STATUSES } from '@/types/game';
 import type { GameDetail, GameStatus } from '@/types/game';
 
 export interface DetailHeaderProps {
@@ -49,21 +51,22 @@ export interface DetailHeaderProps {
   onSelectTab: (value: string) => void;
 }
 
-const TAB_ITEMS = ([
-  ['info', 'library', '基本信息'],
-  ['guide', 'bookmark', '攻略与关联'],
-  ['routes', 'chart', '路线进度'],
-  ['history', 'history', '游玩历史'],
-  ['files', 'folder', '路径与启动'],
-  ['patches', 'tools', '补丁'],
-  ['saves', 'clock', '存档备份'],
-  ['tags', 'tags', '标签'],
-  ['media', 'music', '影音'],
-] as const).map(([value, icon, text]) => ({
-  value, label: <><GeometryIcon name={icon} className="size-4" />{text}</>,
-}));
 
 export function DetailHeader(props: DetailHeaderProps): ReactNode {
+  const t = useTranslate();
+  const TAB_ITEMS = ([
+    ['info', 'library', t("detailHeader.basicInfo")],
+    ['guide', 'bookmark', t("detailHeader.guidesAndRelatedGames")],
+    ['routes', 'chart', t("detailHeader.routeProgress")],
+    ['history', 'history', t("playHistory.playHistory")],
+    ['files', 'folder', t("detailHeader.pathsAndLaunch")],
+    ['patches', 'tools', t("detailHeader.patches")],
+    ['saves', 'clock', t("detailHeader.saveBackups")],
+    ['tags', 'tags', t("nav.tags")],
+    ['media', 'music', t("detailHeader.media")],
+  ] as const).map(([value, icon, text]) => ({
+    value, label: <><GeometryIcon name={icon} className="size-4" />{text}</>,
+  }));
   const {
     game, favorite, statusSaving, saving, deleting, launching, choosingLauncher,
     running, needsLauncher, archived, installationLoaded, tab,
@@ -122,14 +125,12 @@ export function DetailHeader(props: DetailHeaderProps): ReactNode {
     <>
       <div className="relative z-20 flex shrink-0 flex-col gap-2" data-detail-header>
         <div className="flex shrink-0 items-center gap-2">
-          <BackButton onClick={onBack} title="返回上一页" aria-label="返回" />
-          <Link to="/library" onClick={onReturnToLibrary} className="text-xs text-muted-foreground hover:text-foreground">
-            游戏库
-          </Link>
+          <BackButton onClick={onBack} title={t("gameDetail.goBack")} aria-label={t("common.back")} />
+          <Link to="/library" onClick={onReturnToLibrary} className="text-xs text-muted-foreground hover:text-foreground">{t("nav.library")} </Link>
           <span className="text-xs text-muted-foreground" aria-hidden="true">/</span>
-          <span className="text-xs font-medium">游戏详情</span>
+          <span className="text-xs font-medium">{t("page.detail.title")}</span>
           <button type="button" className="detail-reading" aria-pressed={props.reading} onClick={props.onToggleReading}>
-            <GeometryIcon name="library" className="size-4" />{props.reading ? '显示封面与统计' : '专注阅读'}
+            <GeometryIcon name="library" className="size-4" />{props.reading ? t("detailHeader.showCoverAndStats") : t("detailHeader.readingMode")}
           </button>
         </div>
 
@@ -139,21 +140,21 @@ export function DetailHeader(props: DetailHeaderProps): ReactNode {
               loading={launching || choosingLauncher}
               disabled={!installationLoaded || archived || saving}
               onClick={onLaunch}
-              title={archived ? '请在「路径与启动」恢复为已安装' : undefined}
+              title={archived ? t("detailHeader.markAsInstalledUnderPathsAnd") : undefined}
             >
               {!archived && !launching && !choosingLauncher && <GeometryIcon name={running ? 'clock' : needsLauncher ? 'folder' : 'play'} className="size-4" />}
-              {archived ? '已卸载' : launching ? '启动中…' : running ? '运行中' : needsLauncher ? '选择启动文件' : '启动游戏'}
+              {archived ? t("detailHeader.uninstalled") : launching ? t("home.launching") : running ? t("tools.running") : needsLauncher ? t("detailHeader.chooseExecutable") : t("home.play")}
             </Button>
             <Select
-              aria-label="游戏状态"
+              aria-label={t("detailHeader.gameStatus")}
               className="w-24 shrink-0"
               value={game.status}
               disabled={statusSaving || saving || deleting}
               onValueChange={value => onChangeStatus(value)}
-              options={GAME_STATUSES.map(status => ({ value: status, label: GAME_STATUS_LABELS[status] }))}
+              options={GAME_STATUSES.map(status => ({ value: status, label: t(GAME_STATUS_I18N_KEYS[status]) }))}
             />
             <Button className="detail-favorite" variant="outline" aria-pressed={favorite} onClick={onToggleFavorite}>
-              <GeometryIcon name="heart" className="size-4" />{favorite ? '已收藏' : '收藏'}
+              <GeometryIcon name="heart" className="size-4" />{favorite ? t("detailHeader.favorited") : t("detailHeader.favorite")}
             </Button>
             <details ref={moreActions} className="group relative z-20" onBlur={event => {
               if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
@@ -163,7 +164,7 @@ export function DetailHeader(props: DetailHeaderProps): ReactNode {
                 event.currentTarget.querySelector('summary')?.focus();
               }
             }}>
-              <summary aria-label="更多操作" title="更多操作" className={buttonClassName({
+              <summary aria-label={t("detailHeader.moreActions")} title={t("detailHeader.moreActions")} className={buttonClassName({
                 variant: 'outline',
                 size: 'icon',
                 className: 'w-10 cursor-pointer list-none rounded-full text-sm font-semibold [&::-webkit-details-marker]:hidden',
@@ -172,41 +173,41 @@ export function DetailHeader(props: DetailHeaderProps): ReactNode {
                 <Button size="sm" variant="ghost" className="justify-start" onClick={() => {
                   closeMoreActions();
                   onOpenMetadata();
-                }}>联网获取资料</Button>
+                }}>{t("detailHeader.fetchMetadata")}</Button>
                 <Button
                   size="sm"
                   variant="ghost"
                   className="justify-start"
                   disabled={inBacklog}
-                  title={inBacklog ? '已在待玩队列中' : undefined}
+                  title={inBacklog ? t("detailHeader.alreadyInBacklog") : undefined}
                   onClick={() => {
                     closeMoreActions();
                     onAddToBacklog();
                   }}
-                >加入待玩队列</Button>
+                >{t("detailHeader.addToBacklog")}</Button>
                 <Button size="sm" variant="ghost" className="justify-start text-destructive hover:text-destructive" onClick={() => {
                   closeMoreActions();
                   onRequestDelete();
-                }}>删除条目</Button>
+                }}>{t("detailHeader.deleteEntry")}</Button>
               </div>
             </details>
         </DetailSummary>
       </div>
 
       <div className="detail-navigation" data-overflow={overflowing}>
-        <button type="button" className="detail-step" aria-label="向左滚动分区" disabled={!edges.left} onClick={() => moveTabs(-1)}>
+        <button type="button" className="detail-step" aria-label={t("detailHeader.scrollTabsLeft")} disabled={!edges.left} onClick={() => moveTabs(-1)}>
           <GeometryIcon name="arrow-left" />
         </button>
         <div className="detail-tabs-scroll min-w-0 flex-1 overflow-x-auto rounded-xl p-0.5" ref={tabsRef}>
           <Tabs
             className="w-max min-w-full"
-            label="游戏详情分区"
+            label={t("detailHeader.gameDetailsTabs")}
             value={tab}
             onValueChange={onSelectTab}
             items={TAB_ITEMS}
           />
         </div>
-        <button type="button" className="detail-step" aria-label="向右滚动分区" disabled={!edges.right} onClick={() => moveTabs(1)}>
+        <button type="button" className="detail-step" aria-label={t("detailHeader.scrollTabsRight")} disabled={!edges.right} onClick={() => moveTabs(1)}>
           <GeometryIcon name="arrow-left" className="rotate-180" />
         </button>
       </div>

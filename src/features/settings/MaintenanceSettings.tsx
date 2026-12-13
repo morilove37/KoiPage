@@ -1,3 +1,4 @@
+import { formatDateTime } from "../../lib/date-format.ts";
 import { useToast } from "@/components/Toast";
 import { useCallback, useEffect, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
@@ -43,7 +44,7 @@ function size(bytes: number): string {
 function stamp(iso: string | null): string {
   if (!iso) return "还没有备份过";
   const parsed = new Date(iso);
-  return Number.isNaN(parsed.getTime()) ? iso : parsed.toLocaleString("zh-CN");
+  return Number.isNaN(parsed.getTime()) ? iso : formatDateTime(parsed);
 }
 
 function message(cause: unknown): string {

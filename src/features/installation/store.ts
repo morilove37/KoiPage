@@ -30,6 +30,15 @@ export async function refreshInstallationState(): Promise<void> {
   const settings = await settingsGetAll();
   useInstallationStore.setState({ archived: archivedGameIds(settings), loaded: true, error: null });
 }
+/** Optimistically reflect an archive flag written by another command (e.g. archived game_create). */
+export function markGameArchived(gameId: number, archived: boolean): void {
+  useInstallationStore.setState(state => {
+    const next = { ...state.archived };
+    if (archived) next[gameId] = true;
+    else delete next[gameId];
+    return { archived: next };
+  });
+}
 export async function setGameArchived(gameId: number, archived: boolean): Promise<void> {
   await loadInstallationState();
   if (useInstallationStore.getState().saving[gameId]) throw new Error('安装状态正在保存，请稍候。');

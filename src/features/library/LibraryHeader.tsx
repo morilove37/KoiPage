@@ -1,3 +1,4 @@
+import { useTranslate } from "@/lib/i18n";
 import { Button, buttonClassName } from '@/components/ui/button';
 import { GeometryIcon } from '@/components/ui/geometry-icon';
 import { cn } from '@/lib/utils';
@@ -50,6 +51,7 @@ export function LibraryHeader({
   onKeyboardHelp,
   onReload,
 }: LibraryHeaderProps) {
+  const t = useTranslate();
   const canAddGame = !customFolderView || customMode === 'games' || customMode === 'mixed';
   const busy = loading || refreshing;
 
@@ -69,18 +71,14 @@ export function LibraryHeader({
       <div className="flex shrink-0 items-center gap-2">
         {!folderOverview ? (
           selectMode ? (
-            <Button variant="outline" onClick={onExitSelectMode}>
-              退出多选
-            </Button>
+            <Button variant="outline" onClick={onExitSelectMode}>{t("libraryHeader.exitMultiSelect")} </Button>
           ) : (
             <Button
               variant="outline"
               onClick={onEnterSelectMode}
               disabled={visibleCount === 0}
-              title={visibleCount === 0 ? '当前没有可选的游戏' : '进入多选，可批量管理'}
-            >
-              多选
-            </Button>
+              title={visibleCount === 0 ? t("libraryHeader.noGamesAvailableToSelect") : t("libraryHeader.enterMultiSelectForBulkActions")}
+            >{t("libraryHeader.multiSelect")} </Button>
           )
         ) : null}
 
@@ -88,9 +86,7 @@ export function LibraryHeader({
           <Button onClick={onAddGame}>
             <svg viewBox="0 0 24 24" aria-hidden="true" className="size-4" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round">
               <path d="M12 5v14M5 12h14" />
-            </svg>
-            添加游戏
-          </Button>
+            </svg>{t("libraryEmptyState.addGame")} </Button>
         ) : null}
 
         <details
@@ -106,8 +102,8 @@ export function LibraryHeader({
           }}
         >
           <summary
-            aria-label="更多操作"
-            title="更多操作"
+            aria-label={t("detailHeader.moreActions")}
+            title={t("detailHeader.moreActions")}
             className={buttonClassName({
               variant: 'outline',
               size: 'icon',
@@ -128,23 +124,19 @@ export function LibraryHeader({
                   event.currentTarget.closest('details')?.removeAttribute('open');
                   onShare();
                 }}
-              >
-                分享足迹
-              </Button>
+              >{t("libraryHeader.shareActivity")} </Button>
             ) : null}
             {!folderOverview ? (
               <Button
                 size="sm"
                 variant="ghost"
                 className="justify-start"
-                title="查看键盘快捷键（也可以按 ? 打开）"
+                title={t("libraryHeader.keyboardShortcutsAlsoAvailableWith")}
                 onClick={(event) => {
                   event.currentTarget.closest('details')?.removeAttribute('open');
                   onKeyboardHelp();
                 }}
-              >
-                键盘快捷键
-              </Button>
+              >{t("libraryHeader.keyboardShortcuts")} </Button>
             ) : null}
             <Button
               size="sm"
@@ -156,9 +148,7 @@ export function LibraryHeader({
                 event.currentTarget.closest('details')?.removeAttribute('open');
                 onReload();
               }}
-            >
-              刷新
-            </Button>
+            >{t("common.refresh")} </Button>
           </div>
         </details>
       </div>

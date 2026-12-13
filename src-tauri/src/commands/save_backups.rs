@@ -466,6 +466,58 @@ fn read_manifest(dir: &Path) -> CmdResult<Manifest> {
     }
     Ok(m)
 }
+// Length-prefixed manifest followed by numbered payloads in manifest order.
+// No path supplied by the server is used as a payload destination.
+pub(super) fn export_latest(root: &Path) -> CmdResult<Option<(String, Vec<u8>)>> {
+    let Some(latest) = list_snapshots(root)?.into_iter().next() else { return Ok(None) };
+    let dir = root.join(&latest.id);
+    let manifest = read_manifest(&dir)?;
+    let json = serde_json::to_vec(&manifest).map_err(error)?;
+    let mut bytes = (json.len() as u32).to_be_bytes().to_vec();
+    bytes.extend(json);
+    for (index, entry) in manifest.entries.iter().enumerate() {
+        let path = dir.join("files").join(index.to_string());
+        checked_path(&path, false)?;
+        let start = bytes.len();
+        fs::File::open(path).map_err(error)?.take(entry.size + 1)
+            .read_to_end(&mut bytes).map_err(error)?;
+        if bytes.len() - start != entry.size as usize
+            || format!("{:x}", Sha256::digest(&bytes[start..])) != entry.sha256 {
+            return Err(error("导出时快照已改变"));
+        }
+    }
+    Ok(Some((latest.created_at, bytes)))
+}
+
+pub(super) fn import_cloud(root: &Path, date: &str, bytes: &[u8]) -> CmdResult<()> {
+    let invalid = || error("云端存档包无效或存在同名快照");
+    let len = u32::from_be_bytes(bytes.get(..4).ok_or_else(invalid)?.try_into().unwrap()) as usize;
+    if len > 4 * 1024 * 1024 { return Err(invalid()); }
+    let m: Manifest = serde_json::from_slice(bytes.get(4..4+len).ok_or_else(invalid)?)
+        .map_err(|_| invalid())?;
+    let id = &m.snapshot.id;
+    if !valid_id(id) || !id.starts_with("save-") || m.snapshot.created_at != date
+        || m.entries.len() > MAX_FILES || m.snapshot.bytes > MAX_BYTES {
+        return Err(invalid());
+    }
+    ensure_root(root)?;
+    let temp = tempfile::tempdir_in(root).map_err(error)?;
+    let dir = temp.path().join(id);
+    fs::create_dir(&dir).map_err(error)?;
+    fs::create_dir(dir.join("files")).map_err(error)?;
+    let mut rest = &bytes[4+len..];
+    for (i, entry) in m.entries.iter().enumerate() {
+        if entry.size > rest.len() as u64 { return Err(invalid()); }
+        let (file, tail) = rest.split_at(entry.size as usize);
+        write_new(&dir.join("files").join(i.to_string()), file)?;
+        rest = tail;
+    }
+    if !rest.is_empty() || root.join(id).exists() { return Err(invalid()); }
+    write_new(&dir.join("manifest.json"), &bytes[4..4+len])?;
+    read_manifest(&dir)?;
+    fs::rename(dir, root.join(id)).map_err(error)
+}
+
 fn list_snapshots(root: &Path) -> CmdResult<Vec<Snapshot>> {
     if !root.exists() {
         return Ok(vec![]);

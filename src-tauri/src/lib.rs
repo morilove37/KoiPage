@@ -127,8 +127,11 @@ pub fn run() {
         .manage(commands::metadata_refresh::RefreshJob::default())
         // Guards the startup 2DFan auto-bind sweep against a second run.
         .manage(commands::twodfan_topics::AutobindSweepJob::default())
+        .manage(commands::credits::CreditsSweepJob::default())
         .manage(commands::hotkey::HotkeyState::default())
+        .manage(commands::screenshots::ScreenshotHotkeyState::default())
         .manage(patches::PatchJobState::default())
+        .manage(commands::downloader::DownloadRegistry::default())
         .plugin(commands::backup::restore_plugin())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -166,6 +169,7 @@ pub fn run() {
             // app data directory so a damaged file costs one day, not the library.
             commands::auto_backup::spawn_startup(app.handle().clone());
             commands::hotkey::spawn_startup(app.handle().clone());
+            commands::screenshots::spawn_startup(app.handle().clone());
             Ok(())
         })
         // The window must not vanish on its own: the frontend shows the close
@@ -211,6 +215,8 @@ pub fn run() {
             friends::friends_action,
             friends::friends_preferences,
             friends::friends_change_password,
+            friends::friends_send_email_code,
+            friends::friends_bind_email,
             friends::friends_search_users,
             friends::friends_request_user,
             friends::friends_report,
@@ -240,6 +246,14 @@ pub fn run() {
         commands::launch_preflight::launch_preflight,
         commands::hotkey::hotkey_get,
         commands::hotkey::hotkey_set,
+        commands::screenshots::screenshot_hotkey_get,
+        commands::screenshots::screenshot_hotkey_set,
+        commands::screenshots::screenshots_list,
+        commands::screenshots::screenshot_capture_now,
+        commands::screenshots::screenshot_import,
+        commands::screenshots::screenshot_update,
+        commands::screenshots::screenshot_delete,
+        commands::screenshots::screenshot_set_as_cover,
             commands::relocation::game_paths_check,
             commands::relocation::game_open_install_directory,
             commands::relocation::game_paths_preview,
@@ -335,8 +349,12 @@ pub fn run() {
             bangumi_sync::bangumi_sync_profile_save,
             bangumi_sync::bangumi_sync_pause,
             bangumi_sync::bangumi_sync_resolve,
+            commands::collection_import::collection_import_bangumi_preview,
+            commands::collection_import::collection_import_vndb_preview,
+            commands::collection_import::collection_import_apply,
             commands::installation::game_archive_set,
             commands::downloader::download_file,
+            commands::downloader::download_cancel,
             commands::save_backups::save_backup_settings_get,
             commands::save_backups::save_backup_settings_set,
             commands::save_backups::save_backup_create,
@@ -344,6 +362,7 @@ pub fn run() {
             commands::save_backups::save_backup_restore,
             commands::save_backups::save_backup_delete,
             commands::save_backups::save_backup_directory,
+            commands::save_detect::save_path_detect,
             commands::updater::ensure_update_ready,
             commands::share::share_cover_read,
             commands::share::share_image_save,
@@ -363,6 +382,12 @@ pub fn run() {
             commands::metadata::metadata_search_stream,
             commands::metadata::metadata_search_reconcile,
             commands::metadata::metadata_detail,
+            commands::credits::game_credits_get,
+            commands::credits::game_credits_sync,
+            commands::credits::credits_sync_sweep,
+            commands::credits::credits_sync_status,
+            commands::credits::credits_catalog_list,
+            commands::credits::credits_games_by_person,
             commands::metadata::metadata_apply,
             commands::metadata::metadata_cover_cache,
             commands::metadata::metadata_cover_preview,
@@ -372,6 +397,8 @@ pub fn run() {
             commands::covers::covers_migrate,
             commands::library_health::library_health_check,
             commands::library_health::library_health_undo,
+            commands::library_dedupe::library_duplicates_find,
+            commands::library_dedupe::library_games_merge,
             commands::metadata::metadata_autofetch,
             // 2DFan guides and VNDB related works
             commands::twodfan_topics::twodfan_autobind,
@@ -415,6 +442,11 @@ pub fn run() {
             launcher::export_games,
             launcher::import_games,
             launcher::backup_database,
+            commands::webdav::webdav_config_get,
+            commands::webdav::webdav_config_save,
+            commands::webdav::webdav_test_connection,
+            commands::webdav::webdav_sync_library_backup,
+            commands::webdav::webdav_sync_game_saves,
             commands::backup::backup_create,
             commands::backup::backup_estimate,
             commands::backup::backup_preview,

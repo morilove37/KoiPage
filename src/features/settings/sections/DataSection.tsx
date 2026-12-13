@@ -9,6 +9,7 @@ import { useState } from 'react';
 import { open, save } from '@tauri-apps/plugin-dialog';
 
 import { Select } from '@/components/ui/select';
+import { WebDavSyncPanel } from '../WebDavSyncPanel';
 import { BackupPanel } from '@/features/backup/BackupPanel';
 import {
   type ExportFormat,
@@ -22,6 +23,7 @@ import {
 
 import { Button, Section, Status } from './SettingsPrimitives';
 import { ResourceStorageSettings } from '../ResourceStorageSettings';
+import { CollectionImportPanel } from '../CollectionImportPanel';
 
 export function DataSection() {
   const [busy, setBusy] = useState<'backup' | 'export' | 'import' | null>(null);
@@ -110,6 +112,8 @@ export function DataSection() {
       <div className="space-y-4">
         <ResourceStorageSettings />
         <BackupPanel />
+        <WebDavSyncPanel />
+        <CollectionImportPanel />
         <div>
           <h3 className="mb-2 text-sm font-medium">备份数据库</h3>
           <Button

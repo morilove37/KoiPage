@@ -26,8 +26,11 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
+import { Select } from "@/components/ui/select";
+import { GAME_STATUSES, GAME_STATUS_LABELS, type GameStatus } from "@/types/game";
 import {
   gameUpdate,
   gameGet,
@@ -79,6 +82,8 @@ export interface MetadataDialogProps {
   gameId?: number;
   /** Import draft: saved only when the user confirms the work or manual form. */
   draft?: GameInput;
+  /** Unique key per queued draft, distinguishing multiple fileless drafts. */
+  draftKey?: string;
   onCreated?: (game: Game) => void;
   onCancelBatch?: () => void;
   progressLabel?: string;
@@ -98,6 +103,7 @@ export default function MetadataDialog({
   open,
   gameId,
   draft,
+  draftKey,
   onCreated,
   onCancelBatch,
   progressLabel,
@@ -108,7 +114,9 @@ export default function MetadataDialog({
   onClose,
   onApplied,
 }: MetadataDialogProps) {
+  const draftIdentity = draftKey ?? draft?.installPath;
   const [mode, setMode] = useState<"search" | "manual">("search");
+  const [draftStatus, setDraftStatus] = useState<GameStatus>(draft?.status ?? "completed");
 
   // --- search step ---------------------------------------------------------
   const [query, setQuery] = useState("");
@@ -179,12 +187,15 @@ export default function MetadataDialog({
     return () => {
       cancelled = true;
     };
-  }, [open, gameId, initialQuery, autoSearchOnOpen, initialMode, draft?.installPath]);
+  }, [open, gameId, initialQuery, autoSearchOnOpen, initialMode, draftIdentity]);
   const { t, enabled: localizationEnabled } = useLocalizedTags(open && (detail?.tags.length ?? 0) > 0);
   // Use the submitted query that produced these candidates. Editing the input
   // without searching again must not attach an unrelated name to stale results.
   const searchName = searchedTitle || query.trim() || draft?.title.trim() || initialQuery?.trim() || "";
-  const importDraft = useMemo(() => draft ? { ...draft, title: searchName } : undefined, [draft, searchName]);
+  const importDraft = useMemo(
+    () => draft ? { ...draft, title: searchName, ...(draft.archived ? { status: draftStatus } : {}) } : undefined,
+    [draft, searchName, draftStatus],
+  );
   const detailForWrite = useMemo(() => {
     if (!detail) return null;
     // The query is only a lookup key, regardless of its script. With the default
@@ -230,10 +241,11 @@ export default function MetadataDialog({
     sourceSearch.cancel();
     detailSeq.current += 1; // invalidate any in-flight detail request
     setMode(initialMode);
+    setDraftStatus(draft?.status ?? "completed");
     setQuery(initialQuery?.trim() ?? "");
     setSearchedTitle("");
     setSources([]);
-    setSearching(autoSearchOnOpen);
+    setSearching(autoSearchOnOpen && Boolean(initialQuery?.trim()));
     setResult(null);
     setSearchError(null);
     setSelected(null);
@@ -248,7 +260,7 @@ export default function MetadataDialog({
     setApplyError(null);
     setOutcome(null);
     return () => { sourceSearch.cancel(); detailSeq.current += 1; };
-  }, [open, gameId, initialQuery, autoSearchOnOpen, initialMode, draft?.installPath, sourceSearch]);
+  }, [open, gameId, initialQuery, autoSearchOnOpen, initialMode, draftIdentity, draft?.status, sourceSearch]);
 
   const performSearch = useCallback(async (
     rawQuery: string,
@@ -299,7 +311,7 @@ export default function MetadataDialog({
     if (!autoSearchOnOpen || !preferencesReady) return;
     const initial = initialQuery?.trim() ?? "";
     if (initial === "") return;
-    const key = `${gameId ?? draft?.installPath}\n${initial}`;
+    const key = `${gameId ?? draftIdentity}\n${initial}`;
     if (autoSearchKeyRef.current === key) return;
     // Defer one tick so React's development effect replay cannot issue a
     // duplicate network search or reset a live request.
@@ -308,7 +320,7 @@ export default function MetadataDialog({
       void performSearch(initial, enabledSources);
     }, 0);
     return () => { window.clearTimeout(timer); };
-  }, [open, gameId, draft?.installPath, initialQuery, autoSearchOnOpen, performSearch, preferencesReady, enabledSources]);
+  }, [open, gameId, draftIdentity, initialQuery, autoSearchOnOpen, performSearch, preferencesReady, enabledSources]);
 
   const choose = useCallback(async (candidate: MetadataCandidate) => {
     const seq = detailSeq.current + 1;
@@ -548,6 +560,30 @@ export default function MetadataDialog({
         />
       ) : (
         <div className="flex flex-col gap-4">
+          {draft?.archived ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-3 py-2">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                <Badge variant="secondary">已归档（无游戏文件）</Badge>
+                <span>入库后自动标记为已卸载，无需本地路径。</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-muted-foreground">游玩状态</span>
+                <Select<GameStatus>
+                  size="sm"
+                  aria-label="游玩状态"
+                  className="w-28"
+                  value={draftStatus}
+                  onValueChange={setDraftStatus}
+                  disabled={applying}
+                  options={GAME_STATUSES.map((status) => ({
+                    value: status,
+                    label: GAME_STATUS_LABELS[status],
+                  }))}
+                />
+              </div>
+            </div>
+          ) : null}
+
           {localizationEnabled && detail ? (
             <p role="status" className="text-xs text-muted-foreground">
               标签使用离线词典显示中文；简介和保存的资料保留原文。

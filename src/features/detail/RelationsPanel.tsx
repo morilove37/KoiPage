@@ -1,3 +1,4 @@
+import { useTranslate, currentTranslate } from "@/lib/i18n";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
@@ -50,7 +51,7 @@ function relationLabelOf(relation: MetadataRelation): string {
   if (trimmed) return trimmed;
   const key: string | null | undefined = relation.relation;
   const trimmedKey = key?.trim() ?? "";
-  return trimmedKey || "关联作品";
+  return trimmedKey || currentTranslate("relations.relatedGames");
 }
 
 /**
@@ -71,15 +72,16 @@ function groupRelations(relations: MetadataRelation[]): RelationGroup[] {
 }
 
 export function RelationsPanel({ vndbId, onOpenUrl, onOpenGame }: RelationsPanelProps) {
+  const t = useTranslate();
   return (
     <Card className="min-w-0">
       <CardHeader>
-        <CardTitle>关联作品</CardTitle>
+        <CardTitle>{t("relations.relatedGames")}</CardTitle>
       </CardHeader>
       <CardContent>
         {vndbId
           ? <RelationList key={vndbId} vndbId={vndbId} onOpenUrl={onOpenUrl} onOpenGame={onOpenGame} />
-          : <p className="text-xs leading-relaxed text-muted-foreground">这个游戏还没有关联 VNDB 条目，先在资料匹配中应用一次 VNDB 数据。</p>}
+          : <p className="text-xs leading-relaxed text-muted-foreground">{t("relations.applyVNDBMetadataFirstToLink")}</p>}
       </CardContent>
     </Card>
   );
@@ -92,6 +94,7 @@ interface RelationListProps {
 }
 
 function RelationList({ vndbId, onOpenUrl, onOpenGame }: RelationListProps) {
+  const t = useTranslate();
   const [relations, setRelations] = useState<MetadataRelation[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -125,7 +128,7 @@ function RelationList({ vndbId, onOpenUrl, onOpenGame }: RelationListProps) {
   if (loading) {
     return (
       <div className="flex flex-col gap-3">
-        <p role="status" className="text-xs text-muted-foreground">正在加载关联作品…</p>
+        <p role="status" className="text-xs text-muted-foreground">{t("relations.loadingRelatedGames")}</p>
         <div aria-hidden className="grid gap-3 sm:grid-cols-2">
           {[0, 1].map(index => (
             <div key={index} className="flex gap-3 rounded-lg border border-border p-3">
@@ -146,22 +149,22 @@ function RelationList({ vndbId, onOpenUrl, onOpenGame }: RelationListProps) {
     return (
       <div className="flex flex-wrap items-center gap-2">
         <p role="alert" className="break-all text-xs leading-relaxed text-destructive">{error}</p>
-        <Button type="button" size="sm" variant="outline" onClick={() => void load(true)}>重试</Button>
+        <Button type="button" size="sm" variant="outline" onClick={() => void load(true)}>{t("common.retry")}</Button>
       </div>
     );
   }
 
   if (relations.length === 0) {
-    return <p className="text-xs leading-relaxed text-muted-foreground">这个 VNDB 条目没有关联作品。</p>;
+    return <p className="text-xs leading-relaxed text-muted-foreground">{t("relations.thisVNDBEntryHasNoRelated")}</p>;
   }
 
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs leading-relaxed text-muted-foreground">
-          {onOpenUrl ? "来自 VNDB 的关联作品，库中已有的作品可以直接跳转，其余在浏览器中打开。" : "来自 VNDB 的关联作品。"}
+          {onOpenUrl ? t("relations.relatedGamesFromVNDBGamesIn") : t("relations.relatedGamesFromVNDB")}
         </p>
-        <Button type="button" size="sm" variant="outline" onClick={() => void load(true)}>刷新</Button>
+        <Button type="button" size="sm" variant="outline" onClick={() => void load(true)}>{t("common.refresh")}</Button>
       </div>
       {groups.map(group => (
         <section key={group.label} className="flex flex-col gap-2">
@@ -191,13 +194,14 @@ interface RelationCardProps {
 const CARD_CLASS = "flex min-w-0 items-start gap-3 rounded-lg border border-border p-3 text-left";
 
 function RelationCard({ relation, onOpenUrl, onOpenGame }: RelationCardProps) {
+  const t = useTranslate();
   const originalTitle = relation.originalTitle?.trim() ?? "";
   // A library hit is the more useful action, so it wins over opening VNDB.
   const libraryGameId = typeof relation.libraryGameId === "number" ? relation.libraryGameId : null;
   const action = libraryGameId !== null && onOpenGame
-    ? { run: () => onOpenGame(libraryGameId), hint: `在游戏库中打开：${relation.title}` }
+    ? { run: () => onOpenGame(libraryGameId), hint: t("relations.openInLibrary", { count: relation.title }) }
     : onOpenUrl
-      ? { run: () => onOpenUrl(relation.url), hint: `在浏览器中打开：${relation.title}` }
+      ? { run: () => onOpenUrl(relation.url), hint: t("relations.openInBrowser", { count: relation.title }) }
       : null;
   const body = (
     <>
@@ -209,9 +213,9 @@ function RelationCard({ relation, onOpenUrl, onOpenGame }: RelationCardProps) {
         ) : null}
         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
           <Badge variant="outline">{relationLabelOf(relation)}</Badge>
-          {libraryGameId !== null ? <Badge variant="secondary">已在库中</Badge> : null}
+          {libraryGameId !== null ? <Badge variant="secondary">{t("relations.inLibrary")}</Badge> : null}
           {relation.releaseDate ? <span className="text-[11px] text-muted-foreground">{relation.releaseDate}</span> : null}
-          <span className="text-[11px] tabular-nums text-muted-foreground">评分 {formatRelationRating(relation.rating)}</span>
+          <span className="text-[11px] tabular-nums text-muted-foreground">{t("relations.rating")} {formatRelationRating(relation.rating)}</span>
         </div>
       </div>
     </>
@@ -232,12 +236,13 @@ function RelationCard({ relation, onOpenUrl, onOpenGame }: RelationCardProps) {
 
 /** 64x88 thumbnail; falls back to a placeholder when the cover is missing. */
 function RelationCover({ src, alt }: { src: string | null; alt: string }) {
+  const t = useTranslate();
   const resolved = useProtectedCover(src ?? undefined);
   return (
     <div className="h-[88px] w-16 shrink-0 overflow-hidden rounded bg-muted">
       {resolved.src
         ? <img src={resolved.src} alt={alt} loading="lazy" className="h-full w-full object-cover" />
-        : <div className="flex h-full w-full items-center justify-center px-1 text-center text-[10px] leading-tight text-muted-foreground">{resolved.pending ? "载入…" : "无封面"}</div>}
+        : <div className="flex h-full w-full items-center justify-center px-1 text-center text-[10px] leading-tight text-muted-foreground">{resolved.pending ? t("relations.loading") : t("ui.coverNone")}</div>}
     </div>
   );
 }

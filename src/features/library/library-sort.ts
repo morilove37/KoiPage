@@ -1,3 +1,4 @@
+import { currentTranslate } from "../../lib/i18n-runtime.ts";
 import type { SortDirection, SortKey } from './preferences';
 import { GAME_STATUSES, GAME_STATUS_LABELS } from '@/types/game';
 import type { Game } from '@/types/game';
@@ -5,18 +6,18 @@ import type { Game } from '@/types/game';
 import { societyIdentity } from './folders';
 
 export const SORT_OPTIONS: ReadonlyArray<{ value: SortKey; label: string }> = [
-  { value: 'manual', label: '手动排序' },
-  { value: 'title', label: '标题' },
-  { value: 'developer', label: '开发商' },
-  { value: 'createdAt', label: '最近添加' },
-  { value: 'releaseDate', label: '发售日' },
-  { value: 'rating', label: '评分' },
-  { value: 'lastPlayedAt', label: '最近游玩' },
-  { value: 'playTime', label: '游玩时长' },
+  { value: 'manual', label: currentTranslate("librarySort.manualOrder") },
+  { value: 'title', label: currentTranslate("info.title") },
+  { value: 'developer', label: currentTranslate("info.developer") },
+  { value: 'createdAt', label: currentTranslate("librarySort.recentlyAdded") },
+  { value: 'releaseDate', label: currentTranslate("info.releaseDate") },
+  { value: 'rating', label: currentTranslate("relations.rating") },
+  { value: 'lastPlayedAt', label: currentTranslate("detailSummary.lastPlayed") },
+  { value: 'playTime', label: currentTranslate("detailSummary.playtime") },
 ];
 
 export const STATUS_OPTIONS = [
-  { value: '', label: '全部状态' },
+  { value: '', label: currentTranslate("collectionImport.allStatuses") },
   ...GAME_STATUSES.map((status) => ({
     value: status as string,
     label: GAME_STATUS_LABELS[status],

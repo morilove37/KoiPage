@@ -1,3 +1,4 @@
+import { currentTranslate } from "../../lib/i18n-runtime.ts";
 import { GAME_STATUSES, GAME_STATUS_LABELS, isFavorite } from '../../types/game.ts';
 import type { Game, GameStatus } from '../../types/game.ts';
 
@@ -57,10 +58,10 @@ export function backlogAddAction(games: readonly { id: number }[], state: GameCo
   const allQueued = games.length > 0 && games.every(game => queued.has(game.id));
   return {
     id: 'backlog:add',
-    label: games.length === 1 ? '加入待玩队列' : `把选中的 ${games.length} 部加入待玩`,
+    label: games.length === 1 ? currentTranslate("detailHeader.addToBacklog") : currentTranslate("contextMenu.addSelectedGamesToBacklog", { count: games.length }),
     group: 'queue',
     disabled: state.busy || allQueued,
-    hint: allQueued ? '已在待玩队列中' : undefined,
+    hint: allQueued ? currentTranslate("detailHeader.alreadyInBacklog") : undefined,
   };
 }
 
@@ -70,35 +71,35 @@ export function gameContextActions(games: readonly Game[], state: GameContextSta
   const game = games[0];
   const busy = state.busy;
   const statuses: GameContextAction[] = GAME_STATUSES.map(status => ({
-    id: `status:${status}`, label: `${single ? '' : '全部设为'}${GAME_STATUS_LABELS[status]}`,
+    id: `status:${status}`, label: `${single ? '' : currentTranslate("contextMenu.setAllTo")}${GAME_STATUS_LABELS[status]}`,
     group: 'status', disabled: busy,
     checked: games.every(game => game.status === status),
   }));
   const favorites: GameContextAction[] = single ? [{
-    id: isFavorite(game) ? 'favorite:off' : 'favorite:on', label: isFavorite(game) ? '取消收藏' : '加入收藏',
+    id: isFavorite(game) ? 'favorite:off' : 'favorite:on', label: isFavorite(game) ? currentTranslate("gameCard.removeFromFavorites") : currentTranslate("gameCard.addToFavorites"),
     group: 'favorite', disabled: busy,
   }] : [
-    { id: 'favorite:on', label: '收藏选中的游戏', group: 'favorite', disabled: busy },
-    { id: 'favorite:off', label: '取消选中游戏的收藏', group: 'favorite', disabled: busy },
+    { id: 'favorite:on', label: currentTranslate("contextMenu.favoriteSelectedGames"), group: 'favorite', disabled: busy },
+    { id: 'favorite:off', label: currentTranslate("contextMenu.removeSelectedGamesFromFavorites"), group: 'favorite', disabled: busy },
   ];
   if (!single) return [backlogAddAction(games, state), ...favorites, ...statuses];
   const starting = state.process === 'starting';
   const running = state.process === 'running' || state.process === 'stopping';
-  const launchHint = !state.loaded ? '正在读取安装状态' : state.archived ? '请在路径与启动中恢复为已安装'
-    : !game.exePath?.trim() ? '请先在路径与启动中设置可执行文件' : starting ? '正在启动，请稍候' : undefined;
+  const launchHint = !state.loaded ? currentTranslate("contextMenu.loadingInstallationStatus") : state.archived ? currentTranslate("contextMenu.markAsInstalledUnderPathsAnd")
+    : !game.exePath?.trim() ? currentTranslate("contextMenu.setAnExecutableUnderPathsAnd") : starting ? currentTranslate("contextMenu.launching") : undefined;
   const hasSave = Boolean(game.savePath?.trim());
   const backupBlocked = running || starting || state.backupBlocked;
   return [
-    { id: 'launch', label: starting ? '启动中…' : running ? '查看运行中的游戏' : '启动游戏', group: 'game',
+    { id: 'launch', label: starting ? currentTranslate("home.launching") : running ? currentTranslate("contextMenu.viewRunningGame") : currentTranslate("home.play"), group: 'game',
       disabled: busy || Boolean(launchHint), hint: launchHint, destination: 'launch' },
-    { id: 'detail', label: '查看游戏详情', group: 'game', disabled: busy },
-    { id: 'files', label: '路径与启动设置…', group: 'game', disabled: busy },
+    { id: 'detail', label: currentTranslate("contextMenu.viewGameDetails"), group: 'game', disabled: busy },
+    { id: 'files', label: currentTranslate("contextMenu.pathsAndLaunchSettings"), group: 'game', disabled: busy },
     backlogAddAction(games, state),
     ...favorites, ...statuses,
-    { id: 'metadata', label: '联网获取资料…', group: 'tools', disabled: busy },
-    { id: 'backup', label: hasSave ? '立即备份存档' : '设置存档与备份…', group: 'tools',
+    { id: 'metadata', label: currentTranslate("contextMenu.fetchMetadata"), group: 'tools', disabled: busy },
+    { id: 'backup', label: hasSave ? currentTranslate("saveBackup.backUpSavesNow") : currentTranslate("contextMenu.saveAndBackupSettings"), group: 'tools',
       disabled: busy || hasSave && Boolean(backupBlocked), destination: hasSave ? 'backup' : 'saves',
-      hint: !hasSave ? '先在存档备份分区选择存档目录或文件' : backupBlocked ? '请先正常退出所有正在运行的游戏，再备份存档' : undefined },
+      hint: !hasSave ? currentTranslate("contextMenu.chooseAFileOrFolderUnder") : backupBlocked ? currentTranslate("contextMenu.exitAllRunningGamesNormallyBefore") : undefined },
   ];
 }
 

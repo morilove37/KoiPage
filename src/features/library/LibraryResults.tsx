@@ -1,3 +1,4 @@
+import { useTranslate } from "@/lib/i18n";
 import type { HTMLAttributes, KeyboardEvent, MouseEvent, RefObject } from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
@@ -278,6 +279,7 @@ export function LibraryResults({
   onRevealMore,
   searchNeedle = '',
 }: LibraryResultsProps) {
+  const t = useTranslate();
   const virtualEnabled = viewMode === 'grid' && games.length >= VIRTUALIZE_MIN_ITEMS;
   const range = useVirtualGrid(gridRef, games.length, virtualEnabled);
   // 未启用虚拟化时 range 就是全量区间，两种模式共用同一段渲染代码。
@@ -420,15 +422,15 @@ export function LibraryResults({
         <div ref={revealSentinel} className="flex flex-col items-center gap-2 py-4">
           <Button variant="outline" onClick={onRevealMore} disabled={loadingMore}>
             {loadingMore
-              ? '正在读取…'
+              ? t("libraryResults.loading")
               : remaining
-                ? `加载更多（已显示 ${remaining.rendered} / ${remaining.total}）`
-                : `加载更多（已读取 ${pages?.loaded ?? 0} / 共 ${pages?.total ?? 0} 部）`}
+                ? t("libraryResults.loadMoreShowingOf", { count: remaining.rendered, v1: remaining.total })
+                : t("libraryResults.loadMoreLoadedOf", { count: pages?.loaded ?? 0, v1: pages?.total ?? 0 })}
           </Button>
           <p className="text-xs text-muted-foreground">
             {remaining
-              ? `搜索、筛选和全选仍覆盖全部 ${remaining.total} 部匹配游戏。`
-              : '搜索、筛选和全选仍覆盖库里全部游戏。'}
+              ? t("libraryResults.searchFiltersAndSelectAllCover", { count: remaining.total })
+              : t("libraryResults.searchFiltersAndSelectAllCover2")}
           </p>
         </div>
       ) : null}

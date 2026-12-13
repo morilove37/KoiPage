@@ -1,3 +1,4 @@
+import { currentTranslate } from "../../lib/i18n-runtime.ts";
 /**
  * 命令面板（Ctrl+K）的数据模型，纯函数零 React。
  *
@@ -10,8 +11,11 @@ export interface PaletteItem {
   id: string;
   label: string;
   hint?: string;
+  keywords?: string;
   kind: 'game' | 'page' | 'action';
   run: () => void;
+  secondaryRun?: () => void;
+  secondaryHint?: string;
 }
 
 /**
@@ -41,14 +45,22 @@ function scoreItem(item: PaletteItem, needle: string): number {
     if (hint.startsWith(needle)) return SCORE_INCLUDES;
     if (hint.includes(needle)) return SCORE_INCLUDES;
   }
-  if (needsSearchIndex(needle) && (matchesPinyinSearch(item.label, needle) || (item.hint ? matchesPinyinSearch(item.hint, needle) : false))) {
+  if (item.keywords && item.keywords.toLowerCase().includes(needle)) {
+    return SCORE_INCLUDES;
+  }
+  if (
+    needsSearchIndex(needle) &&
+    (matchesPinyinSearch(item.label, needle) ||
+      (item.hint ? matchesPinyinSearch(item.hint, needle) : false) ||
+      (item.keywords ? matchesPinyinSearch(item.keywords, needle) : false))
+  ) {
     return SCORE_PINYIN;
   }
   return SCORE_NONE;
 }
 
 /**
- * 空查询直接给前 limit 条（调用方已按「页面 → 游戏」的顺序拼好）；
+ * 空查询直接给前 limit 条（调用方已按「页面 → 动作 → 游戏」的顺序拼好）；
  * 非空查询按分数排序，同分保留入参顺序。
  */
 export function rankItems(items: readonly PaletteItem[], query: string, limit = 20): PaletteItem[] {
@@ -80,13 +92,39 @@ export function moveSelection(index: number, delta: number, total: number): numb
 }
 
 /** 把游戏转成面板条目。取前 50 条由调用方决定，这里只管形状。 */
-export function gameToPaletteItem(game: { id: number; title: string; developer: string }, onOpenGame: (id: number) => void): PaletteItem {
+export function gameToPaletteItem(
+  game: { id: number; title: string; developer: string },
+  onOpenGame: (id: number) => void,
+  onLaunchGame?: (id: number) => void,
+  translate = currentTranslate,
+): PaletteItem {
   return {
     id: `game:${game.id}`,
     label: game.title,
     hint: game.developer || undefined,
     kind: 'game',
     run: () => onOpenGame(game.id),
+    secondaryRun: onLaunchGame ? () => onLaunchGame(game.id) : undefined,
+    secondaryHint: onLaunchGame ? translate("paletteModel.shiftEnterLaunch") : undefined,
+  };
+}
+
+export interface PaletteActionSpec {
+  id: string;
+  label: string;
+  hint?: string;
+  keywords?: string;
+  run: () => void;
+}
+
+export function actionToPaletteItem(spec: PaletteActionSpec): PaletteItem {
+  return {
+    id: spec.id,
+    label: spec.label,
+    hint: spec.hint,
+    keywords: spec.keywords,
+    kind: 'action',
+    run: spec.run,
   };
 }
 
@@ -97,14 +135,14 @@ export interface PalettePage {
 
 /** 侧边栏的八个一级页面，与 routes/pages.tsx 保持一致。 */
 export const PALETTE_PAGES: readonly PalettePage[] = [
-  { path: '/home', label: '首页' },
-  { path: '/library', label: '游戏库' },
-  { path: '/insights', label: '统计' },
-  { path: '/player', label: '播放器' },
-  { path: '/tools', label: '工具' },
-  { path: '/tags', label: '标签' },
-  { path: '/friends', label: '好友' },
-  { path: '/settings', label: '设置' },
+  { path: '/home', get label() { return currentTranslate("nav.home"); } },
+  { path: '/library', get label() { return currentTranslate("nav.library"); } },
+  { path: '/insights', get label() { return currentTranslate("paletteModel.insights"); } },
+  { path: '/player', get label() { return currentTranslate("nav.player"); } },
+  { path: '/tools', get label() { return currentTranslate("paletteModel.tools"); } },
+  { path: '/tags', get label() { return currentTranslate("nav.tags"); } },
+  { path: '/friends', get label() { return currentTranslate("nav.friends"); } },
+  { path: '/settings', get label() { return currentTranslate("nav.settings"); } },
 ];
 
 export function pageToPaletteItem(page: PalettePage, onNavigate: (path: string) => void): PaletteItem {

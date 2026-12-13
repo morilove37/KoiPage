@@ -1,3 +1,4 @@
+import { useTranslate } from "../../lib/i18n-runtime.ts";
 import { useEffect, useRef, useState } from "react";
 import { loadInstallationState, useInstallationStore } from "@/features/installation/store";
 import { launchProfileGet } from './profile-api';
@@ -10,6 +11,7 @@ import { useToast } from "@/components/Toast";
 
 /** Both home and detail use the same click-to-launch behavior. */
 export function useGameLauncher(onLaunched?: () => void) {
+  const t = useTranslate();
   const [dialogGame, setDialogGame] = useState<Game | null>(null);
   const [error, setError] = useState<string | null>(null);
   const toast = useToast();
@@ -29,8 +31,8 @@ export function useGameLauncher(onLaunched?: () => void) {
     try {
       const outcome = await gameProcesses.start(game.id, async () => {
         await loadInstallationState();
-        if (useInstallationStore.getState().archived[game.id]) throw new Error("该游戏已卸载 / 已归档。请重新安装，并在游戏详情中更新路径、恢复为已安装后再启动。");
-        if (!game.exePath?.trim()) throw new Error("尚未设置可执行文件，请在游戏详情的「路径与启动」中选择文件并保存。");
+        if (useInstallationStore.getState().archived[game.id]) throw new Error(t("useGameLauncher.thisGameIsUninstalledOrArchived"));
+        if (!game.exePath?.trim()) throw new Error(t("useGameLauncher.selectAndSaveAnExecutableUnder"));
         const effective = await launchProfileGet(game.id);
         const restartMagpie = effective.magpie && Boolean(effective.profile.scalingMode) && (await magpieStatus()).running;
         // Avoid launching from a page that was left during the preflight.
@@ -42,7 +44,7 @@ export function useGameLauncher(onLaunched?: () => void) {
         setDialogGame(game);
         return;
       }
-      if (outcome.kind === "started") { toast(`已启动「${game.title}」。`); onLaunched?.(); }
+      if (outcome.kind === "started") { toast(t("useGameLauncher.launched", { count: game.title })); onLaunched?.(); }
     } catch (cause) {
       if (mounted.current) setError(errorMessage(cause));
     } finally {

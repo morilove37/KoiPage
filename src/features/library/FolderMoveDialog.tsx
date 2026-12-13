@@ -1,3 +1,4 @@
+import { useTranslate } from "@/lib/i18n";
 import { useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
@@ -12,6 +13,7 @@ export function FolderMoveDialog({ folders, folderId, busy, onClose, onMove }: {
   onClose: () => void;
   onMove: (parentId: string | undefined, beforeId: string | undefined) => Promise<boolean>;
 }) {
+  const t = useTranslate();
   const source = folders.find(folder => folder.id === folderId);
   const [destination, setDestination] = useState(source?.parentId ?? '__root__');
   const [beforeId, setBeforeId] = useState('');
@@ -31,25 +33,25 @@ export function FolderMoveDialog({ folders, folderId, busy, onClose, onMove }: {
     setSaving(true);
     try {
       if (await onMove(parentId, beforeId || undefined)) onClose();
-      else setError('移动失败，请重试。');
+      else setError(t("folderMove.couldNotMoveFolderTryAgain"));
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '移动失败，请重试。');
+      setError(cause instanceof Error ? cause.message : t("folderMove.couldNotMoveFolderTryAgain"));
     } finally {
       setSaving(false);
     }
   };
 
-  return <Dialog open title="移动文件夹" description={source ? `移动「${pathLabel(source.id)}」，子文件夹和游戏归类会一同保留。` : '文件夹不存在，请关闭后重试。'}
+  return <Dialog open title={t("folderMove.moveFolder")} description={source ? t("folderMove.moveWithAllItsSubfoldersAnd", { count: pathLabel(source.id) }) : t("folderMove.folderNoLongerExistsCloseThis")}
     onClose={() => { if (!locked) onClose(); }}
-    footer={<><Button variant="outline" disabled={locked} onClick={onClose}>取消</Button><Button disabled={locked || !source} onClick={() => void move()}>{saving ? '移动中…' : '移动'}</Button></>}>
+    footer={<><Button variant="outline" disabled={locked} onClick={onClose}>{t("common.cancel")}</Button><Button disabled={locked || !source} onClick={() => void move()}>{saving ? t("folderMove.moving") : t("folderMove.move")}</Button></>}>
     <div className="flex flex-col gap-3">
-      <LabeledSelect label="目标位置" value={destination} disabled={locked} onValueChange={value => {
+      <LabeledSelect label={t("folderMove.destination")} value={destination} disabled={locked} onValueChange={value => {
         setDestination(value);
         setBeforeId('');
         setError('');
-      }} options={[{ value: '__root__', label: '顶层文件夹' }, ...destinations.map(folder => ({ value: folder.id, label: pathLabel(folder.id) }))]} />
-      <LabeledSelect label="放置位置" value={beforeId} disabled={locked} onValueChange={setBeforeId}
-        options={[{ value: '', label: '放在末尾' }, ...siblings.map(folder => ({ value: folder.id, label: `放在「${pathLabel(folder.id)}」之前` }))]} />
+      }} options={[{ value: '__root__', label: t("folderMove.topLevel") }, ...destinations.map(folder => ({ value: folder.id, label: pathLabel(folder.id) }))]} />
+      <LabeledSelect label={t("folderMove.position")} value={beforeId} disabled={locked} onValueChange={setBeforeId}
+        options={[{ value: '', label: t("folderMove.moveToEnd") }, ...siblings.map(folder => ({ value: folder.id, label: t("folderMove.before", { count: pathLabel(folder.id) }) }))]} />
       {error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null}
     </div>
   </Dialog>;

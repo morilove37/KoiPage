@@ -50,6 +50,11 @@ fn wide(value: &str) -> Vec<u16> {
 
 #[cfg(windows)]
 fn read_target(target: &str) -> CmdResult<Option<String>> {
+    read_secret(target)?.map(|s| decode_blob(s.as_bytes())).transpose()
+}
+
+#[cfg(windows)]
+pub(crate) fn read_secret(target: &str) -> CmdResult<Option<String>> {
     let target = wide(target);
     let mut credential = std::ptr::null_mut();
     // SAFETY: target is NUL terminated, and credential is a valid output pointer.
@@ -87,7 +92,7 @@ fn read_target(target: &str) -> CmdResult<Option<String>> {
     let bytes = unsafe {
         std::slice::from_raw_parts(entry.CredentialBlob, entry.CredentialBlobSize as usize)
     };
-    decode_blob(bytes).map(Some)
+    String::from_utf8(bytes.to_vec()).map(Some).map_err(|_| CmdError("Windows 凭据数据损坏".into()))
 }
 
 #[cfg(windows)]
@@ -98,8 +103,16 @@ pub(crate) fn load() -> CmdResult<Option<String>> {
 #[cfg(windows)]
 pub(super) fn save(token: &str) -> CmdResult<()> {
     validate_token(token)?;
-    let mut target = wide(TARGET);
-    let mut username = wide("Bangumi Personal Access Token");
+    write_secret(TARGET, "Bangumi Personal Access Token", token)
+}
+
+#[cfg(windows)]
+pub(crate) fn write_secret(target: &str, label: &str, token: &str) -> CmdResult<()> {
+    if token.is_empty() || token.len() > MAX_BLOB_SIZE {
+        return Err(CmdError("凭据长度无效".into()));
+    }
+    let mut target = wide(target);
+    let mut username = wide(label);
     let credential = CREDENTIALW {
         Type: CRED_TYPE_GENERIC,
         TargetName: target.as_mut_ptr(),

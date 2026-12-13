@@ -53,7 +53,7 @@ export function BangumiSyncSettings() {
     </label>
     <label className="flex items-center gap-3 text-sm"><input type="checkbox" role="switch" className="accent-primary" checked={status?.privateNew ?? true} disabled={busy || !status} onChange={event => void act(() => syncConfigure(status?.enabled ?? false, event.target.checked), '新建收藏的隐私设置已保存。')} />新建 Bangumi 收藏仅自己可见</label>
     <p className="text-xs text-muted-foreground">仅影响新建收藏的隐私。</p>
-    <div className="flex flex-wrap items-center gap-3"><Button type="button" disabled={busy || !status?.connected} onClick={() => void act(() => syncRun(true), '本次同步已完成，请查看结果与待处理项。')}>{busy ? '处理中…' : '立即双向同步'}</Button><span className="text-xs text-muted-foreground">手动同步同样可能上传个人记录。</span></div>
+    <div className="flex flex-wrap items-center gap-3"><Button type="button" disabled={busy || !status?.connected} onClick={() => void act(() => syncRun(true), '本次同步已完成，请查看结果与待处理项。')}>{busy ? '处理中…' : '立即双向同步'}</Button><a href="#settings-data" className="text-xs text-primary underline-offset-4 hover:underline">需要把 Bangumi 收藏批量导入为新条目？前往「数据管理」</a><span className="text-xs text-muted-foreground">手动同步同样可能上传个人记录。</span></div>
     <div className="text-xs text-muted-foreground" aria-live="polite">
       <p>上次运行：{status?.lastRunAt ?? '尚未运行'}</p>
       {status?.lastReport && <p className="mt-1">已同步 {status.lastReport.synced} · 上传 {status.lastReport.uploaded} · 下载 {status.lastReport.downloaded} · 冲突 {status.lastReport.conflicts} · 跳过 {status.lastReport.skipped} · 错误 {status.lastReport.errors}</p>}

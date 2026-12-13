@@ -1,4 +1,4 @@
-export interface Account { id:string; username:string; nickname:string; avatar:number; friendCode:string; titles?:FriendTitle[] }
+export interface Account { id:string; username:string; nickname:string; avatar:number; friendCode:string; titles?:FriendTitle[]; emailBound?:boolean; emailMasked?:string|null }
 /** 昵称旁可佩戴的头衔；顺序固定为管理员在前、普通徽章在后。 */
 export type FriendTitle='admin'|'contributor';
 /** 头衔资格与显示状态；`worn` 是普通徽章位当前佩戴项，`none` 表示留空。 */

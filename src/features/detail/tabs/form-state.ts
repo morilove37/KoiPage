@@ -1,3 +1,5 @@
+import { formatDateTime as formatLocalizedDateTime } from "../../../lib/date-format.ts";
+import { currentTranslate } from "../../../lib/i18n-runtime.ts";
 /**
  * 详情页表单的状态与纯函数。
  *
@@ -62,10 +64,10 @@ export function orNull(value: string): string | null {
 }
 
 export function formatDateTime(iso: string | null): string {
-  if (!iso) return '从未';
+  if (!iso) return currentTranslate("time.never");
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
-  return date.toLocaleString('zh-CN', { hour12: false });
+  return formatLocalizedDateTime(date, { hour12: false });
 }
 
 /** Batch launchers (.bat/.cmd) are started through cmd.exe, not directly. */

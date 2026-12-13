@@ -1,8 +1,9 @@
+import { setImmediate } from 'node:timers';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { readFile } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
+import { URL, fileURLToPath } from 'node:url';
 import React from 'react';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -29,6 +30,9 @@ function mount(page, games = []) {
   const slots = [], pending = [];
   let cursor = 0, tree;
   const dispatcher = {
+    useCallback(callback) { cursor++; return callback; },
+    useSyncExternalStore(_subscribe, getSnapshot) { cursor++; return getSnapshot(); },
+    useDebugValue() {},
     useState(initial) {
       const index = cursor++;
       if (!(index in slots)) slots[index] = typeof initial === 'function' ? initial() : initial;

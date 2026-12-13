@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef } from 'react';
 
-import { loadInstallationState } from '@/features/installation/store';
+import { loadInstallationState, refreshInstallationState } from '@/features/installation/store';
 import { useAppStore } from '@/store/app';
 
 import { applyLibraryFolders, ensureLibraryData, readLibraryFolders, refreshLibraryData, useLibraryDataStore } from './data-store';
@@ -28,7 +28,7 @@ export function useLibraryReload({ folderPage, setError, revision, saving }: Lib
     const foldersTask = folderPage ? readLibraryFolders() : Promise.resolve(null);
     await Promise.all([
       refreshLibraryData(),
-      loadInstallationState().catch((cause) => {
+      refreshInstallationState().catch((cause) => {
         setError(cause instanceof Error ? cause.message : String(cause));
       }),
     ]);

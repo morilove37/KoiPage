@@ -1,3 +1,4 @@
+import { useTranslate } from "@/lib/i18n";
 /**
  * The prompt shown when the window's close button is pressed.
  *
@@ -18,9 +19,11 @@ import { settingsGet, settingsSet } from "@/lib/db";
 import { CLOSE_BEHAVIOR_KEY, normalizeCloseBehavior } from "./close-behavior";
 
 export function CloseBehaviorDialog() {
+  const t = useTranslate();
   const [open, setOpen] = useState(false);
   const [remember, setRemember] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState<"tray" | "exit" | null>(null);
+  const busy = pending !== null;
   const [error, setError] = useState<string | null>(null);
   const [runningCount, setRunningCount] = useState(0);
 
@@ -82,7 +85,7 @@ export function CloseBehaviorDialog() {
 
   async function choose(behavior: "tray" | "exit") {
     if (busy) return;
-    setBusy(true);
+    setPending(behavior);
     setError(null);
     try {
       if (remember) {
@@ -95,7 +98,7 @@ export function CloseBehaviorDialog() {
       setError(typeof cause === "string" ? cause : String(cause));
       setOpen(true);
     } finally {
-      setBusy(false);
+      setPending(null);
     }
   }
 
@@ -105,35 +108,37 @@ export function CloseBehaviorDialog() {
       onClose={() => {
         if (!busy) setOpen(false);
       }}
-      title="关闭恋页"
-      description="选择关闭窗口时的行为；之后可在「设置 → 窗口」中修改。"
+      title={t("closeBehavior.closeKoiPage")}
+      description={t("closeBehavior.changeThisLaterInSettingsWindow")}
       className="max-w-md"
       footer={
         <>
-          <label className="mr-auto flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
-            <input
-              type="checkbox"
-              checked={remember}
-              disabled={busy}
-              onChange={(event) => setRemember(event.target.checked)}
-              className="h-4 w-4 accent-[hsl(var(--primary))]"
-            />
-            今后不再提示
-          </label>
-          <Button variant="ghost" disabled={busy} onClick={() => setOpen(false)}>取消</Button>
-          <Button variant="outline" disabled={busy} onClick={() => void choose("exit")}>{runningCount ? '结算并退出' : '直接关闭'}</Button>
-          <Button loading={busy} onClick={() => void choose("tray")}>缩小至托盘</Button>
+          <Button variant="ghost" disabled={busy} onClick={() => setOpen(false)}>{t("common.cancel")}</Button>
+          <Button variant="outline" disabled={busy} loading={pending === "exit"} onClick={() => void choose("exit")}>{runningCount ? t("closeBehavior.savePlaytimeAndExit") : t("closeBehavior.exit")}</Button>
+          <Button disabled={busy} loading={pending === "tray"} onClick={() => void choose("tray")}>{t("closeBehavior.minimizeToTray")}</Button>
         </>
       }
     >
       <div className="space-y-3 text-sm leading-relaxed text-muted-foreground">
-        {runningCount > 0 ? <p className="rounded-md border border-primary/40 bg-primary/10 p-3">还有 {runningCount} 款游戏正在运行。缩小至托盘可以继续计时；结算并退出会保存截至此刻的时长，游戏继续运行，退出后的时间不再记录。</p> : null}
-        <p>
-          <span className="font-medium text-foreground">缩小至托盘</span>：窗口隐藏，应用继续在系统托盘运行；点击托盘图标或菜单「显示恋页」即可恢复。
-        </p>
-        <p>
-          <span className="font-medium text-foreground">直接关闭</span>：退出恋页进程。托盘菜单里的「退出恋页」也会直接退出。
-        </p>
+        {runningCount > 0 ? <p className="rounded-md border border-primary/40 bg-primary/10 p-3">{runningCount} {t("closeBehavior.gamesRunningMinimizeToKeepTracking")}</p> : null}
+        <dl className="divide-y divide-border rounded-xl border border-border bg-muted/30">
+          <div className="p-3">
+            <dt className="font-medium text-foreground">{t("closeBehavior.minimizeToTray")}</dt>
+            <dd className="mt-1 text-xs leading-5">{t("closeBehavior.koipageStaysOpenInTheBackground")}</dd>
+          </div>
+          <div className="p-3">
+            <dt className="font-medium text-foreground">{runningCount ? t("closeBehavior.savePlaytimeAndExit") : t("closeBehavior.exit")}</dt>
+            <dd className="mt-1 text-xs leading-5">{runningCount ? t("closeBehavior.savePlaytimeAndExitKoiPageGames") : t("closeBehavior.exitKoiPageAndRemoveItsTray")}</dd>
+          </div>
+        </dl>
+        <label className="flex w-full cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+          <input
+            type="checkbox"
+            checked={remember}
+            disabled={busy}
+            onChange={(event) => setRemember(event.target.checked)}
+            className="h-4 w-4 accent-[hsl(var(--primary))]"
+          />{t("closeBehavior.rememberMyChoiceAndDonT")} </label>
         {error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null}
       </div>
     </Dialog>

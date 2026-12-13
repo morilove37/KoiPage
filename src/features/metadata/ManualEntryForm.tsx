@@ -14,12 +14,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { BackButton } from "@/components/ui/back-button";
 import { Field, Input, Textarea } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
+import { markGameArchived } from "@/features/installation/store";
 import { gameCreate, gameGet, gameSetTags, gameUpdate, tagCreate, tagsList } from "@/lib/db";
 import type { Game, GameInput, GameDetail, GamePatch, Tag } from "@/lib/db";
 import { formatRating, roundRating } from "@/lib/rating";
+import { GAME_STATUSES, GAME_STATUS_LABELS, type GameStatus } from "@/types/game";
 
 import { errorMessage } from "./fields";
 
@@ -40,6 +44,7 @@ interface ManualForm {
   originalTitle: string;
   developer: string;
   releaseDate: string;
+  status: GameStatus;
   rating: string;
   description: string;
   coverPath: string;
@@ -51,6 +56,7 @@ const EMPTY_FORM: ManualForm = {
   originalTitle: "",
   developer: "",
   releaseDate: "",
+  status: "unplayed",
   rating: "",
   description: "",
   coverPath: "",
@@ -66,6 +72,7 @@ function toForm(game: GameDetail, tags: Tag[]): ManualForm {
     originalTitle: game.originalTitle ?? "",
     developer: game.developer ?? "",
     releaseDate: game.releaseDate ?? "",
+    status: game.status,
     rating: game.rating === null ? "" : formatRating(game.rating),
     description: game.description ?? "",
     coverPath: game.coverPath ?? "",
@@ -132,6 +139,7 @@ export function ManualEntryForm({ gameId, draft, onCreated, onSavingChange, onSa
         originalTitle: draft.originalTitle ?? "",
         developer: draft.developer ?? "",
         releaseDate: draft.releaseDate ?? "",
+        status: draft.status ?? (draft.archived ? "completed" : "unplayed"),
         rating: draft.rating == null ? "" : formatRating(draft.rating),
         description: draft.description ?? "",
         coverPath: draft.coverPath ?? "",
@@ -246,11 +254,13 @@ export function ManualEntryForm({ gameId, draft, onCreated, onSavingChange, onSa
           originalTitle: orNull(form.originalTitle),
           developer: orNull(form.developer),
           releaseDate: orNull(form.releaseDate),
+          status: form.status,
           rating: rating.value,
           coverPath: orNull(form.coverPath),
           description: orNull(form.description),
           tagNames: wantedTags,
         });
+        if (draft.archived) markGameArchived(created.id, true);
         onCreated?.(created);
         return;
       }
@@ -314,9 +324,16 @@ export function ManualEntryForm({ gameId, draft, onCreated, onSavingChange, onSa
 
   return (
     <div className="flex flex-col gap-3">
-      <p className="text-xs text-muted-foreground">
-        {draft ? "没有找到合适的作品，可以在这里填写资料。点击保存后才会加入游戏库。" : "填写资料后保存。清空字段可以移除原有内容。"}
-      </p>
+      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        {draft?.archived ? <Badge variant="secondary">已归档（无游戏文件）</Badge> : null}
+        <p>
+          {draft
+            ? draft.archived
+              ? "填写资料后保存，游戏将直接作为已归档记录加入游戏库。"
+              : "没有找到合适的作品，可以在这里填写资料。点击保存后才会加入游戏库。"
+            : "填写资料后保存。清空字段可以移除原有内容。"}
+        </p>
+      </div>
 
       {loadError ? (
         <div className="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-xs text-destructive">
@@ -362,6 +379,20 @@ export function ManualEntryForm({ gameId, draft, onCreated, onSavingChange, onSa
             disabled={saving}
           />
         </Field>
+        {draft?.archived ? (
+          <Field label="游玩状态">
+            <Select<GameStatus>
+              aria-label="游玩状态"
+              value={form.status}
+              onValueChange={(status) => setForm({ ...form, status })}
+              disabled={saving}
+              options={GAME_STATUSES.map((status) => ({
+                value: status,
+                label: GAME_STATUS_LABELS[status],
+              }))}
+            />
+          </Field>
+        ) : null}
         <Field label="评分" hint="0-10，保留两位小数，留空表示未评分">
           <Input
             type="number"

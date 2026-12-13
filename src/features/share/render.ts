@@ -1,3 +1,4 @@
+import { formatLocalDate } from "../../lib/date-format.ts";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { initDatabase } from "@/lib/db";
 import { coverSrc } from "@/lib/asset";
@@ -103,7 +104,7 @@ export async function renderShare(games: readonly Game[], replaced: ReadonlySet<
   const width = columns <= 2 ? 840 : columns === 3 ? 960 : columns === 4 ? 1120 : 1320;
   const cardWidth = Math.min(360, (width - pad * 2 - gap * (columns - 1)) / columns);
   const coverHeight = Math.round(cardWidth * 4 / 3), cardHeight = coverHeight + 148, rowGap = 28, header = 250;
-  const date = new Date().toLocaleDateString("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit" });
+  const date = formatLocalDate(new Date(), { year: "numeric", month: "2-digit", day: "2-digit" });
   for (let page = 0; page < groups.length; page++) {
     signal.throwIfAborted();
     const group = groups[page], rows = Math.ceil(group.length / columns);

@@ -1,3 +1,4 @@
+import { useTranslate } from "@/lib/i18n";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
@@ -49,6 +50,7 @@ const EMPTY_DRAFT: Draft = { route: "", ending: "", achievedAt: "", notes: "" };
  * in the backend keys on that pair, not on the route alone.
  */
 export default function RoutePanel({ gameId }: { gameId: number }) {
+  const t = useTranslate();
   const [rows, setRows] = useState<RouteProgress[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -91,21 +93,19 @@ export default function RoutePanel({ gameId }: { gameId: number }) {
 
   return (
     <Card>
-      <CardHeader className="flex flex-wrap items-center justify-between gap-2">
-        <CardTitle>路线与结局</CardTitle>
-        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+        <CardTitle>{t("route.routesAndEndings")}</CardTitle>
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           {rows.length > 0 ? (
-            <span>
-              已达成 <span className="font-medium text-foreground">{stats.achieved}</span> / {stats.total}
-              {stats.open > 0 ? ` · 还有 ${stats.open} 个未读` : " · 全部读完"}
+            <span>{t("route.completed")} <span className="font-medium text-foreground">{stats.achieved}</span> / {stats.total}
+              {stats.open > 0 ? t("route.unread", { count: stats.open }) : t("route.allRead")}
             </span>
           ) : null}
-          <Button size="sm" variant="outline" disabled={busy} onClick={() => setDraft({ ...EMPTY_DRAFT })}>
-            添加路线
-          </Button>
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => setDraft({ ...EMPTY_DRAFT })}>{t("route.addRoute")} </Button>
         </div>
       </CardHeader>
       <CardContent className="space-y-2">
+        {stats.total > 0 && <progress className="detail-route-progress" aria-label={t("route.routeProgress")} value={stats.achieved} max={stats.total} />}
         {error ? (
           <p role="alert" className="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-xs text-destructive">
             {error}
@@ -113,13 +113,11 @@ export default function RoutePanel({ gameId }: { gameId: number }) {
         ) : null}
 
         {loading && rows.length === 0 ? (
-          <p className="text-xs text-muted-foreground">正在读取路线记录…</p>
+          <p className="text-xs text-muted-foreground">{t("route.loadingRoutes")}</p>
         ) : rows.length === 0 ? (
-          <p className="text-xs text-muted-foreground">
-            还没有记录路线。把每条线、每个结局都记下来，通关进度就不再只是一个开关。
-          </p>
+          <p className="detail-empty text-sm text-muted-foreground">{t("route.noRoutesYetTrackEachRoute")} </p>
         ) : (
-          <ul className="divide-y divide-border/60">
+          <ul className="detail-route-list">
             {rows.map((row) => {
               const done = Boolean(row.achievedAt);
               return (
@@ -127,7 +125,7 @@ export default function RoutePanel({ gameId }: { gameId: number }) {
                   <button
                     type="button"
                     aria-pressed={done}
-                    title={done ? "标记为未读" : "标记为已达成"}
+                    title={done ? t("route.markAsUnread") : t("route.markAsCompleted")}
                     disabled={busy}
                     onClick={() => void commit(() => routeProgressSave(gameId, {
                       id: row.id,
@@ -142,7 +140,7 @@ export default function RoutePanel({ gameId }: { gameId: number }) {
                       done ? "border-primary bg-primary" : "border-border bg-transparent hover:border-primary/60",
                     )}
                   >
-                    <span className="sr-only">{done ? "已达成" : "未达成"}</span>
+                    <span className="sr-only">{done ? t("route.completed") : t("route.incomplete")}</span>
                   </button>
 
                   <div className="min-w-0 flex-1">
@@ -157,7 +155,7 @@ export default function RoutePanel({ gameId }: { gameId: number }) {
 
                   {done ? (
                     <Badge variant="status" className="shrink-0">
-                      {dateValue(row.achievedAt) || "已达成"}
+                      {dateValue(row.achievedAt) || t("route.completed")}
                     </Badge>
                   ) : null}
 
@@ -173,22 +171,14 @@ export default function RoutePanel({ gameId }: { gameId: number }) {
                         achievedAt: dateValue(row.achievedAt),
                         notes: row.notes ?? "",
                       })}
-                    >
-                      编辑
-                    </Button>
+                    >{t("common.edit")} </Button>
                     {confirming === row.id ? (
                       <>
-                        <Button size="sm" variant="destructive" disabled={busy} onClick={() => void commit(() => routeProgressDelete(row.id))}>
-                          确认删除
-                        </Button>
-                        <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirming(null)}>
-                          取消
-                        </Button>
+                        <Button size="sm" variant="destructive" disabled={busy} onClick={() => void commit(() => routeProgressDelete(row.id))}>{t("route.confirmDeletion")} </Button>
+                        <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirming(null)}>{t("common.cancel")} </Button>
                       </>
                     ) : (
-                      <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirming(row.id)}>
-                        删除
-                      </Button>
+                      <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirming(row.id)}>{t("common.delete")} </Button>
                     )}
                   </div>
                 </li>
@@ -201,11 +191,11 @@ export default function RoutePanel({ gameId }: { gameId: number }) {
       <Dialog
         open={draft !== null}
         onClose={() => { if (!busy) setDraft(null); }}
-        title={draft?.id ? "编辑路线" : "添加路线"}
-        description="路线是这条线怎么走，结局是它停在哪儿；同一条线的多个结局分开记。"
+        title={draft?.id ? t("route.editRoute") : t("route.addRoute")}
+        description={t("route.recordEachEndingSeparatelyEvenWhen")}
         footer={
           <>
-            <Button variant="ghost" disabled={busy} onClick={() => setDraft(null)}>取消</Button>
+            <Button variant="ghost" disabled={busy} onClick={() => setDraft(null)}>{t("common.cancel")}</Button>
             <Button
               disabled={busy || !draft?.route.trim()}
               onClick={() => {
@@ -219,32 +209,32 @@ export default function RoutePanel({ gameId }: { gameId: number }) {
                 }));
               }}
             >
-              {busy ? "保存中…" : "保存"}
+              {busy ? t("route.saving") : t("common.save")}
             </Button>
           </>
         }
       >
         <div className="space-y-3">
-          <Field label="路线">
+          <Field label={t("route.route")}>
             <Input
               autoFocus
               maxLength={120}
-              placeholder="例如：诗音线、True End 前置线"
+              placeholder={t("route.eGShionSRouteOr")}
               value={draft?.route ?? ""}
               onChange={(event) => setDraft((current) => current ? { ...current, route: event.target.value } : current)}
               disabled={busy}
             />
           </Field>
-          <Field label="结局" hint="留空表示这条线还没走到结局。">
+          <Field label={t("route.ending")} hint={t("route.leaveBlankIfYouHavenT")}>
             <Input
               maxLength={120}
-              placeholder="例如：Good End"
+              placeholder={t("route.eGGoodEnd")}
               value={draft?.ending ?? ""}
               onChange={(event) => setDraft((current) => current ? { ...current, ending: event.target.value } : current)}
               disabled={busy}
             />
           </Field>
-          <Field label="达成日期" hint="留空表示还没读到；填了就计入已达成。">
+          <Field label={t("route.completionDate")} hint={t("route.leaveBlankForUnreadRoutesEnter")}>
             <Input
               type="date"
               value={draft?.achievedAt ?? ""}
@@ -252,10 +242,10 @@ export default function RoutePanel({ gameId }: { gameId: number }) {
               disabled={busy}
             />
           </Field>
-          <Field label="备注">
+          <Field label={t("route.notes")}>
             <Textarea
               maxLength={2000}
-              placeholder="攻略要点、选项分支、存档位置…"
+              placeholder={t("route.walkthroughTipsChoicesSaveLocations")}
               value={draft?.notes ?? ""}
               onChange={(event) => setDraft((current) => current ? { ...current, notes: event.target.value } : current)}
               disabled={busy}

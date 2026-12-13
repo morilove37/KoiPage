@@ -1,9 +1,10 @@
+import { formatDateTime } from "../../lib/date-format.ts";
 /**
  * i18n 接入范围（C7）：
  * - 已接入：页面标题与统计副标题、顶部四个动作按钮、拖拽覆盖层、载入失败提示、
  *   大封面区的引导语/开发商兜底/评分/简介兜底/上次游玩/启动按钮组、空态、
  *   四张统计卡、等待清单、游戏库进度、自定义首页 Dialog 与卡片名、全部 aria-label。
- * - 仍保留中文：`playedAt()` 的日期格式（`toLocaleString("zh-CN")`，属本地化数据而非界面文案）、
+ * - 保留原文：
  *   游戏标题/开发商/简介/标签名等用户数据、`launcher.error` 与 `error` 里透出的后端原始消息。
  */
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
@@ -20,7 +21,7 @@ import { CoverImage } from "@/components/ui/cover-image";
 import { GeometryIcon } from "@/components/ui/geometry-icon";
 import { useGameLauncher } from "@/features/launch/useGameLauncher";
 import { useGameProcess } from "@/features/launch/useGameProcess";
-import { ensureLibraryData, refreshLibraryData, useLibraryDataStore } from "@/features/library/data-store";
+import { ensureLibraryData, loadAllLibraryGames, refreshLibraryData, useLibraryDataStore } from "@/features/library/data-store";
 import { useStatusLabel } from "@/features/i18n/status-label";
 import { useTranslate } from "@/lib/i18n";
 import { useLocalizedTags } from "@/lib/localization";
@@ -35,6 +36,8 @@ import { PlayTimeChart } from "./PlayTimeChart";
 import { RecentPlayHistory } from "./RecentPlayHistory";
 import { BirthdayCard } from "@/features/birthdays/BirthdayCard";
 import { FriendPicksCard } from "./FriendPicksCard";
+import { RecommendDialog } from "./RecommendDialog";
+import { refreshQueuedGameIds, useQueuedGameIds } from "@/features/backlog/queue-store";
 import { homeCards, homeCardPreferencesKey, readHiddenHomeCards } from "./card-preferences";
 import type { HomeCardId } from "./card-preferences";
 
@@ -64,10 +67,10 @@ function timestamp(value: string | null): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-/** 只把「尚未游玩」这句交给字典；具体日期仍用 `zh-CN` 数字格式，属本地化数据。 */
+
 function playedAt(value: string | null, neverPlayed: string): string {
   if (!timestamp(value)) return neverPlayed;
-  return new Date(value!).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+  return formatDateTime(new Date(value!), { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
 }
 
 interface Selection {
@@ -268,6 +271,8 @@ export default function HomePage() {
   const games = useLibraryDataStore(state => state.games);
   const tags = useLibraryDataStore(state => state.tags);
   const links = useLibraryDataStore(state => state.links);
+  const loaded = useLibraryDataStore(state => state.loaded);
+  const hasMorePages = useLibraryDataStore(state => state.nextCursor !== null);
   const loading = useLibraryDataStore(state => state.loading);
   const refreshing = useLibraryDataStore(state => state.refreshing);
   const error = useLibraryDataStore(state => state.error);
@@ -276,6 +281,8 @@ export default function HomePage() {
   const [selection, setSelection] = useState<Selection>(INITIAL_SELECTION);
   const [dragging, setDragging] = useState(false);
   const [customizing, setCustomizing] = useState(false);
+  const [recommendOpen, setRecommendOpen] = useState(false);
+  const queuedIds = useQueuedGameIds();
   const [hiddenCards, setHiddenCards] = useState<HomeCardId[]>(() => {
     try { return readHiddenHomeCards(localStorage.getItem(homeCardPreferencesKey)); }
     catch { return []; }
@@ -312,7 +319,13 @@ export default function HomePage() {
   // Join the startup prefetch, or start one if this is the first page.
   useEffect(() => {
     void ensureLibraryData();
+    void refreshQueuedGameIds();
   }, []);
+
+  useEffect(() => {
+    if (!loaded || !hasMorePages || error) return;
+    void loadAllLibraryGames();
+  }, [loaded, hasMorePages, error]);
 
   // Drop a selection whose game disappeared (deleted from 游戏库, or filtered
   // away by a refresh) instead of rendering a stale hero.
@@ -396,11 +409,6 @@ export default function HomePage() {
     });
   };
 
-  const randomGame = () => {
-    if (games.length === 0) return;
-    const picked = games[Math.floor(Math.random() * games.length)];
-    navigate(`/library/${picked.id}`);
-  };
   const waitingGames = useMemo(() => games
     .filter(game => game.status === "unplayed" || game.status === "wishlist")
     .sort((a, b) => b.favorite - a.favorite || timestamp(b.createdAt) - timestamp(a.createdAt) || b.id - a.id), [games]);
@@ -427,7 +435,7 @@ export default function HomePage() {
             void refreshLibraryData();
             setFriendRefresh(key => key + 1);
           }}>{t("common.refresh")}</Button>
-          <Button disabled={loading || games.length === 0} onClick={randomGame}>{t("home.random")} <span aria-hidden="true">↗</span></Button>
+          <Button disabled={loading || games.length === 0} onClick={() => setRecommendOpen(true)}>{t("home.random")} <span aria-hidden="true">↗</span></Button>
         </div>
       </header>
 
@@ -539,6 +547,16 @@ export default function HomePage() {
         </div>
         {preferenceError ? <p role="alert" className="mt-3 text-xs text-destructive">{t("home.prefError")}</p> : null}
       </Dialog> : null}
+      <RecommendDialog
+        open={recommendOpen}
+        onClose={() => setRecommendOpen(false)}
+        games={games}
+        tags={tags}
+        links={links}
+        queuedIds={queuedIds}
+        onOpenGame={(id) => navigate(`/library/${id}`)}
+        onLaunchGame={(game) => void launcher.launch(game)}
+      />
       {launcher.dialogGame ? (
         <Suspense fallback={null}>
           <LaunchDialog open game={launcher.dialogGame} onClose={launcher.closeDialog} />

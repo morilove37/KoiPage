@@ -1,3 +1,4 @@
+import { formatDateTime } from "../../lib/date-format.ts";
 import {useMemo,useRef,useState} from 'react';
 import {Button} from '@/components/ui/button';
 import {GeometryIcon} from '@/components/ui/geometry-icon';
@@ -6,7 +7,7 @@ import {formatPlayTime} from '@/types/game';
 import {groupHistory,historyCoverSource} from './model';
 import type {FriendHistory,SharedLibraryGame} from './types';
 
-const dateTime=(value:string)=>new Date(value).toLocaleString('zh-CN',{year:'numeric',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false});
+const dateTime=(value:string)=>formatDateTime(new Date(value),{year:'numeric',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false});
 const duration=(seconds:number)=>seconds<60?`${Math.max(0,Math.floor(seconds))} 秒`:formatPlayTime(seconds);
 
 function HistoryCover({src}:{src:string|null}){
