@@ -163,7 +163,7 @@ struct GameRow {
 pub(crate) async fn find_duplicate_groups(db: &Pool<Sqlite>) -> CmdResult<Vec<DuplicateGroup>> {
     let rows: Vec<GameRow> = sqlx::query_as(
         "SELECT id, title, original_title, developer, install_path, exe_path, status,
-                play_time_seconds, rating, vndb_id, bangumi_id, description, cover_path
+                play_time_seconds, CAST(rating AS REAL) AS rating, vndb_id, bangumi_id, description, cover_path
          FROM games
          ORDER BY id ASC",
     )
@@ -396,7 +396,7 @@ pub(crate) async fn merge_games_tx(
     let mut tx = db.begin().await?;
 
     let mut primary: FullMergeRow = sqlx::query_as(
-        "SELECT id, title, original_title, developer, release_date, status, rating,
+        "SELECT id, title, original_title, developer, release_date, status, CAST(rating AS REAL) AS rating,
                 favorite, cover_path, description, exe_path, launch_args, workdir,
                 save_path, notes, vndb_id, bangumi_id, twodfan_id
          FROM games WHERE id = ?",
@@ -457,7 +457,7 @@ pub(crate) async fn merge_games_tx(
 
     for dup_id in &unique_dups {
         let dup: FullMergeRow = sqlx::query_as(
-            "SELECT id, title, original_title, developer, release_date, status, rating,
+            "SELECT id, title, original_title, developer, release_date, status, CAST(rating AS REAL) AS rating,
                     favorite, cover_path, description, exe_path, launch_args, workdir,
                     save_path, notes, vndb_id, bangumi_id, twodfan_id
              FROM games WHERE id = ?",
@@ -777,7 +777,7 @@ mod tests {
         .execute(&db)
         .await
         .unwrap();
-        sqlx::query("UPDATE games SET bangumi_id = '176652' WHERE id = 2")
+        sqlx::query("UPDATE games SET bangumi_id = '176652', rating = 8 WHERE id = 2")
             .execute(&db)
             .await
             .unwrap();
@@ -817,8 +817,14 @@ mod tests {
         let groups = find_duplicate_groups(&db).await.unwrap();
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].entries.len(), 2);
+        assert!(groups[0].entries.iter().any(|entry| entry.rating == Some(8.0)));
 
         let report = merge_games_tx(&db, 1, &[2]).await.unwrap();
+        let rating: i64 = sqlx::query_scalar("SELECT rating FROM games WHERE id = 1")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(rating, 8);
         assert_eq!(
             report,
             MergeReport {

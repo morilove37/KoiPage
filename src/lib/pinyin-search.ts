@@ -5,7 +5,103 @@
  * 把「标题 → 全拼 + 首字母 + 假名罗马字」的换算结果缓存下来，
  * 每次输入就只剩字符串包含判断，不必反复调用分词库。
  */
-import { pinyin } from 'pinyin-pro';
+/**
+ * F2：`pinyin-pro`（~220KB 独立 chunk）不再静态进入主入口。
+ * 浏览器里第一次遇到拉丁输入才动态 `import('pinyin-pro')`；在它加载完成前，
+ * 汉字原样保留在索引里，退化为普通子串匹配（假名罗马字不依赖该库，照常工作）。
+ * Node 测试环境则在模块求值时同步加载，保证纯函数 API 仍是同步语义。
+ */
+type PinyinFn = typeof import('pinyin-pro').pinyin;
+declare const require: ((id: string) => unknown) | undefined;
+type NodeRequire = (id: string) => unknown;
+
+let pinyinFn: PinyinFn | null = null;
+let pinyinLoading: Promise<void> | null = null;
+let pinyinLoads = 0;
+let pinyinRevision = 0;
+const pinyinListeners = new Set<() => void>();
+
+export function subscribePinyinReady(listener: () => void): () => void {
+  pinyinListeners.add(listener);
+  return () => {
+    pinyinListeners.delete(listener);
+  };
+}
+
+export function pinyinReadyVersion(): number {
+  return pinyinRevision;
+}
+
+function loadPinyinSyncInNode(): PinyinFn | null {
+  try {
+    // esbuild 打包的 CJS 测试 bundle 直接提供同步 require。
+    if (typeof require === 'function') {
+      const loaded = require('pinyin-pro') as { pinyin?: PinyinFn };
+      if (typeof loaded?.pinyin === 'function') return loaded.pinyin;
+    }
+  } catch {
+    // 继续尝试 ESM 路径
+  }
+  try {
+    const proc = (globalThis as { process?: { getBuiltinModule?: (id: string) => unknown; cwd?: () => string } }).process;
+    const moduleApi = proc?.getBuiltinModule?.('module') as { createRequire?: (file: string) => NodeRequire } | undefined;
+    const requireFn = moduleApi?.createRequire;
+    if (typeof requireFn === 'function') {
+      const base = proc?.cwd ? `${proc.cwd()}/package.json` : import.meta.url;
+      const loaded = requireFn(base)('pinyin-pro') as { pinyin?: PinyinFn };
+      if (typeof loaded?.pinyin === 'function') return loaded.pinyin;
+    }
+  } catch {
+    // 非 Node 或包不可用时保持未加载状态，等待动态 import。
+  }
+  return null;
+}
+
+/** 是否已加载拼音库（未加载时汉字查询降级为子串匹配）。 */
+export function isPinyinReady(): boolean {
+  return pinyinFn !== null;
+}
+
+/** 累计动态加载次数（测试用：确认只加载一次）。 */
+export function pinyinLoadCount(): number {
+  return pinyinLoads;
+}
+
+/**
+ * 确保拼音库已加载。浏览器首次需要拼音时由查询路径自动调用；
+ * 也可以提前调用预热。并发调用共享同一个 Promise，只加载一次。
+ */
+export function ensurePinyinLoaded(): Promise<void> {
+  if (pinyinFn) return Promise.resolve();
+  if (pinyinLoading) return pinyinLoading;
+  pinyinLoads += 1;
+  pinyinLoading = import('pinyin-pro')
+    .then(module => {
+      pinyinFn = module.pinyin;
+      // 未加载期间建出的索引不含拼音，不能留在缓存里。
+      resetSearchIndexCache();
+      pinyinRevision += 1;
+      for (const listener of pinyinListeners) listener();
+    })
+    .catch(error => {
+      pinyinLoading = null;
+      throw error;
+    });
+  return pinyinLoading;
+}
+
+/** 测试/诊断用：丢弃已加载的拼音库，回到降级态。 */
+export function resetPinyinForTests(): void {
+  pinyinFn = null;
+  pinyinLoading = null;
+  pinyinLoads = 0;
+  pinyinRevision = 0;
+  resetSearchIndexCache();
+}
+
+if (typeof window === 'undefined') {
+  pinyinFn = loadPinyinSyncInNode();
+}
 
 export interface SearchIndex {
   /** 全拼 / 罗马字 / 拉丁字母，连续无分隔；未识别的汉字原样保留，至少还能子串命中。 */
@@ -154,13 +250,58 @@ function buildIndex(text: string): SearchIndex {
 
   let plain = '';
   let initials = '';
+  const appendKana = (kana: string) => {
+    const syllables = toRomajiSyllables(kana);
+    plain += syllables.join('');
+    // 逐音节取首字母：「あさひな」→ `asn`，整段只取一个 `a` 的话假名标题的
+    // 缩写搜索永远搜不到。
+    initials += syllables.map((syllable) => syllable.slice(0, 1)).join('');
+  };
+
+  if (pinyinFn) {
+    // 连续汉字段合并成一次 pinyin 调用：`type: 'array'` 对每个汉字各返回
+    // 一个音节，因此仍然逐字贡献首字母（「恋与制作人」→ 5 个音节、lyzzr），
+    // 只是整库构建不再每字调用一次分词库。
+    let hanRun = '';
+    const flushHan = () => {
+      if (!hanRun) return;
+      const syllables = pinyinFn!(hanRun, { toneType: 'none', type: 'array', v: true }) as string[];
+      for (const syllable of syllables) {
+        const value = (syllable ?? '').toLowerCase();
+        plain += value;
+        initials += value.slice(0, 1);
+      }
+      hanRun = '';
+    };
+    for (const segment of segments) {
+      if ('kana' in segment) {
+        flushHan();
+        appendKana(segment.kana);
+        continue;
+      }
+      const char = segment.char;
+      if (HAN_CHAR.test(char)) {
+        hanRun += char;
+        continue;
+      }
+      flushHan();
+      if (WHITESPACE.test(char)) continue;
+      const lowered = char.toLowerCase();
+      if (LATIN_TOKEN.test(lowered)) {
+        plain += lowered;
+        initials += lowered;
+      }
+      // 标点、符号、括号一律不入索引，否则「恋-与」这类标题会被符号切断。
+    }
+    flushHan();
+    return { plain, initials };
+  }
+
+  // 拼音库尚未加载完成：不调用任何同步换算，汉字原样留在索引里，查询退化为
+  // 普通子串匹配（结果只是暂时缺少拼音命中，不会出错）；加载完成后缓存清空重建。
   for (const segment of segments) {
     if ('kana' in segment) {
-      const syllables = toRomajiSyllables(segment.kana);
-      plain += syllables.join('');
-      // 逐音节取首字母：「あさひな」→ `asn`，整段只取一个 `a` 的话假名标题的
-      // 缩写搜索永远搜不到。
-      initials += syllables.map((syllable) => syllable.slice(0, 1)).join('');
+      appendKana(segment.kana);
       continue;
     }
     const char = segment.char;
@@ -172,15 +313,9 @@ function buildIndex(text: string): SearchIndex {
       continue;
     }
     if (HAN_CHAR.test(char)) {
-      // 逐字取拼音：单个汉字的分词结果是确定的，而逐字处理能保证
-      // 每个字都贡献一个首字母，不会被分词库合并成词组而丢掉缩写。
-      const [syllable] = pinyin(char, { toneType: 'none', type: 'array', v: true });
-      const value = (syllable ?? char).toLowerCase();
-      plain += value;
-      initials += value.slice(0, 1);
-      continue;
+      plain += char;
+      initials += char;
     }
-    // 标点、符号、括号一律不入索引，否则「恋-与」这类标题会被符号切断。
   }
   return { plain, initials };
 }
@@ -261,5 +396,8 @@ export function needsSearchIndex(needle: string): boolean {
 /** 组合入口：既非拉丁也非假名就直接放弃，交给调用方的原串匹配。 */
 export function matchesPinyinSearch(text: string, needle: string): boolean {
   if (!needsSearchIndex(needle)) return false;
+  if (typeof window !== 'undefined' && !pinyinFn && isLatinNeedle(needle)) {
+    void ensurePinyinLoaded().catch(() => {});
+  }
   return matchesSearch(searchIndex(text), needle);
 }

@@ -164,10 +164,7 @@ pub async fn game_media_search(app: AppHandle, game_id: i64) -> CmdResult<Vec<Ca
         .map(str::trim)
         .filter(|id| !id.is_empty())
         .ok_or_else(|| error("请先为游戏绑定 VNDB 条目。"))?;
-    let client = crate::net::proxy::apply(Client::builder())
-        .connect_timeout(Duration::from_secs(5))
-        .timeout(Duration::from_secs(8))
-        .build()
+    let client = crate::net::proxy::shared(crate::net::proxy::Profile::MediaSearch)
         .map_err(|_| error("无法初始化官方 PV 搜索。"))?;
     let items = vndb_pvs(&client, id).await?;
     if let Ok(mut history) = SEARCH_HISTORY.lock() {
@@ -191,10 +188,12 @@ mod tests {
     #[tokio::test]
     #[ignore = "requests the live VNDB and Steam public catalogs"]
     async fn vndb_steam_link_locates_an_official_pv() {
-        let client = Client::builder()
-            .timeout(Duration::from_secs(8))
-            .build()
-            .unwrap();
+        // G2: the only remaining `Client::builder()` in this file lives in this
+        // ignored live test; route it through the shared no-redirect client too
+        // so the whole crate has a single construction point (`crate::net::proxy`).
+        let client = crate::net::proxy::shared(crate::net::proxy::Profile::NoRedirect)
+            .unwrap()
+            .clone();
         let items = vndb_pvs(&client, "v4").await.unwrap();
         assert!(
             items.iter().any(|item| {

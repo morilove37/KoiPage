@@ -63,19 +63,35 @@ test("the primary action follows the state instead of disabling a button", () =>
   const idle = { soundtrackActive: false, playing: false };
   const playing = { soundtrackActive: true, playing: true };
   const paused = { soundtrackActive: true, playing: false };
-  assert.equal(playAreaActionLabel("loading", "pv", idle), null);
-  assert.equal(playAreaActionLabel("error", "pv", idle), null);
-  assert.equal(playAreaActionLabel("empty", "pv", idle), null);
-  assert.equal(playAreaActionLabel("local", "pv", idle), "播放 PV");
-  assert.equal(playAreaActionLabel("external", "pv", idle), "打开 PV 链接 ↗");
-  assert.equal(playAreaActionLabel("local", "ost", idle), "播放原声带");
-  assert.equal(playAreaActionLabel("local", "ost", paused), "继续播放");
-  assert.equal(playAreaActionLabel("local", "ost", playing), "暂停");
+  // The label is always an i18n key resolved by the caller's translator: the
+  // helper keeps no built-in language table, so switching the UI language
+  // switches these labels too. A translator that echoes the key exposes the
+  // exact keys the panel asks the dictionary for.
+  const asked = [];
+  const t = (key) => {
+    asked.push(key);
+    return `<${key}>`;
+  };
+  assert.equal(playAreaActionLabel("loading", "pv", idle, t), null);
+  assert.equal(playAreaActionLabel("error", "pv", idle, t), null);
+  assert.equal(playAreaActionLabel("empty", "pv", idle, t), null);
+  assert.equal(playAreaActionLabel("local", "pv", idle, t), "<gameMedia.playPv>");
+  assert.equal(playAreaActionLabel("external", "pv", idle, t), "<gameMedia.openPvLink>");
+  assert.equal(playAreaActionLabel("local", "ost", idle, t), "<gameMedia.playSoundtrack>");
+  assert.equal(playAreaActionLabel("local", "ost", paused, t), "<gameMedia.resumePlayback>");
+  assert.equal(playAreaActionLabel("local", "ost", playing, t), "<player.pause>");
   // A soundtrack with no local file has nothing to toggle in-app.
-  assert.equal(playAreaActionLabel("external", "ost", idle), null);
+  assert.equal(playAreaActionLabel("external", "ost", idle, t), null);
   // …unless this game's queue is already loaded and running: then the honest
   // action is pause/resume, whatever the listing now says.
-  assert.equal(playAreaActionLabel("external", "ost", paused), "继续播放");
-  assert.equal(playAreaActionLabel("external", "ost", playing), "暂停");
+  assert.equal(playAreaActionLabel("external", "ost", paused, t), "<gameMedia.resumePlayback>");
+  assert.equal(playAreaActionLabel("external", "ost", playing, t), "<player.pause>");
+  assert.deepEqual(asked, [
+    "gameMedia.playPv", "gameMedia.openPvLink", "gameMedia.playSoundtrack", "gameMedia.resumePlayback",
+    "player.pause", "gameMedia.resumePlayback", "player.pause",
+  ]);
+  // Without a translator the pure helper returns the key itself — never a
+  // hard-coded Chinese label that would ignore the active locale.
+  assert.equal(playAreaActionLabel("local", "pv", idle), "gameMedia.playPv");
+  assert.equal(playAreaActionLabel("local", "ost", paused), "gameMedia.resumePlayback");
 });
-

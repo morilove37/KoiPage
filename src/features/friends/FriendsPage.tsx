@@ -1,3 +1,4 @@
+import { PersistentToast, ToastNotice } from "@/components/Toast";
 import { formatDateTime } from "../../lib/date-format.ts";
 /**
  * i18n 状态：页面标题与副标题、侧栏导航与好友码区、登录/注册表单的字段标签与
@@ -11,15 +12,18 @@ import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {Link,useSearchParams} from 'react-router-dom';
 import {GeometryIcon} from '@/components/ui/geometry-icon';
 import {cn} from '@/lib/utils';
-import {startVisibilityInterval} from '@/lib/visibility-interval';
 import {MailboxPanel} from './MailboxPanel';
 import {useMailbox} from './useMailbox';
+import {InteractPanel} from './InteractPanel';
+import {useInteractions} from './useInteractions';
+import {ShareToFriendDialog} from './ShareToFriendDialog';
+import type {ShareDialogFriend} from './ShareToFriendDialog';
+import {unreadForFriend} from './interaction-model';
 import {Button,buttonClassName} from '@/components/ui/button';
 import {Card,CardContent,CardHeader,CardTitle} from '@/components/ui/card';
 import {Field,Input} from '@/components/ui/input';
 import {Badge} from '@/components/ui/badge';
 import {ConfirmDialog} from '@/components/ui/dialog';
-import {formatPlayTime} from '@/types/game';
 import {writeText} from '@tauri-apps/plugin-clipboard-manager';
 import {useTranslate} from '@/lib/i18n';
 import {errorMessage} from '@/features/io/io';
@@ -28,7 +32,10 @@ import {RegistrationConsent} from '@/features/legal/RegistrationConsent';
 import {emptyRegistrationConsent,isRegistrationConsentValid,isPolicyService} from '@/features/legal/consent';
 import * as api from './api';
 import {startFriendsPolling} from './polling';
-import {clearSnapshotCache,createSnapshotController,elapsedSeconds,normalizePrivacy,offlineStatusLabel,readFriendsSnapshot,sortFriends} from './model';
+import {clearSnapshotCache,createSnapshotController,normalizePrivacy,offlineStatusLabel,readFriendsSnapshot,sortFriends} from './model';
+import {LiveElapsed} from './LiveElapsed';
+import {HIDDEN_GAMES_SAVE_DELAY_MS,createHiddenGamesSaver,sameHiddenGames,toggleHiddenGame} from './privacy-draft';
+import type {HiddenGamesSaver} from './privacy-draft';
 import {useFriendsStore} from './store';
 import {FriendAvatar as Avatar} from './FriendAvatar';
 import {avatarPreset} from './avatar-catalog';
@@ -39,7 +46,7 @@ import {TitleBadges} from './TitleBadge';
 import {TitleRedemption,TitleSettings,useTitleActions,visibleTitles} from './TitleSettings';
 import {SecurityEmailCode} from './SecurityEmailCode';
 import {EmailBindingSection} from './EmailBindingSection';
-import type {Account,FriendsStatus,ViewSnapshot,HideableGame,UserSearchResult,FriendRelation,TitleState} from './types';
+import type {Account,FriendsStatus,ViewSnapshot,HideableGame,UserSearchResult,FriendRelation,TitleState,InteractionKind} from './types';
 import type {ReportReason} from './api';
 
 function formatSyncTime(value:string|number|null|undefined):string|null{
@@ -65,11 +72,13 @@ export default function FriendsPage(){
   useEffect(()=>setPasswordCode(''),[accountId,account?.emailMasked]);
   const [params,setParams]=useSearchParams();
   const tab=params.get('tab')??'friends';
-  const section=['friends','mail','discover','settings'].includes(tab)?tab:'friends';
+  const section=['friends','interact','mail','discover','settings'].includes(tab)?tab:'friends';
   const go=(value:string)=>setParams(value==='friends'?{}:{tab:value});
   const mail=useMailbox(account?.id);
+  const interact=useInteractions(account?.id);
+  const [shareDialog,setShareDialog]=useState<{open:boolean;kind?:InteractionKind;lockedFriend?:ShareDialogFriend|null}>({open:false});
   const toast=useToast();
-  useEffect(()=>{setSearchResults(null);setAddTarget(null);setReportTarget(null);setConfirm(null);setNewPassword('');setTitleState(null);setTitleSupported(null);setAvatarOpen(false);},[account?.id]);
+  useEffect(()=>{setSearchResults(null);setAddTarget(null);setReportTarget(null);setConfirm(null);setNewPassword('');setTitleState(null);setTitleSupported(null);setAvatarOpen(false);setShareDialog({open:false});},[account?.id]);
   const [viewState,setViewState]=useState<{accountId:string;value:ViewSnapshot|null}>(()=>({accountId:account?.id??'',value:account?readFriendsSnapshot(account.id):null})),[error,setError]=useState(''),[busy,setBusy]=useState(false);
   const view=viewState.accountId===account?.id?viewState.value:null;
   const [mode,setMode]=useState<'login'|'register'|'reset'>('login'),[username,setUsername]=useState(''),[password,setPassword]=useState(''),[resetCode,setResetCode]=useState('');
@@ -85,7 +94,7 @@ export default function FriendsPage(){
   const [avatarOpen,setAvatarOpen]=useState(false);
   const [addQuery,setAddQuery]=useState(''),[searching,setSearching]=useState(false),[searchResults,setSearchResults]=useState<UserSearchResult[]|null>(null),[addTarget,setAddTarget]=useState<UserSearchResult|null>(null);
   const [reportTarget,setReportTarget]=useState<ReportTarget|null>(null);
-  const [games,setGames]=useState<HideableGame[]>([]),[query,setQuery]=useState(''),[clock,setClock]=useState(Date.now());
+  const [games,setGames]=useState<HideableGame[]>([]),[query,setQuery]=useState('');
   const [friendQuery,setFriendQuery]=useState('');
   const [presence,setPresence]=useState<'all'|'online'|'playing'>('all');
   const [refreshing,setRefreshing]=useState(false);
@@ -132,7 +141,6 @@ export default function FriendsPage(){
     const stopPolling=startFriendsPolling(()=>next.refresh());
     return()=>{alive=false;stopPolling();next.dispose();if(controller.current===next)controller.current=null;};
   },[accountId,refreshStatus]);
-  useEffect(()=>{const stop=startVisibilityInterval(1000,()=>setClock(Date.now()),{immediate:false});return stop;},[]);
   const [titleSupported,setTitleSupported]=useState<boolean|null>(null);
   const [titleAttempt,setTitleAttempt]=useState(0);
   useEffect(()=>{
@@ -196,7 +204,55 @@ export default function FriendsPage(){
   const requiresConsent=mode==='register'||isPolicyService(config?.serverUrl??'');
   useEffect(()=>{setRegistrationConsent(emptyRegistrationConsent());},[config?.serverUrl]);
   const privacy=normalizePrivacy(config);
-  const togglePrivacy=(patch:Partial<typeof privacy>)=>void perform(()=>api.savePrivacy({...privacy,...patch}),t('friends.privacySaved'));
+  // Hidden games are edited optimistically and saved after a short pause, so
+  // ticking several checkboxes neither locks the page nor sends one IPC per click.
+  const [hiddenDraft,setHiddenDraft]=useState<number[]|null>(null);
+  const hiddenSaver=useRef<HiddenGamesSaver|null>(null);
+  // The saver effect is keyed on the account id only; keep the translator and
+  // toast of the latest render in refs so a language switch never tears it down.
+  const tRef=useRef(t); tRef.current=t;
+  const toastRef=useRef(toast); toastRef.current=toast;
+  useEffect(()=>{
+    setHiddenDraft(null);
+    const saver=createHiddenGamesSaver({
+      delay:HIDDEN_GAMES_SAVE_DELAY_MS,
+      save:async ids=>{
+        const state=useFriendsStore.getState();
+        // A queued save flushed during an account switch must never write the
+        // previous account's selection into the newly signed-in account.
+        const currentStatus=state.status;
+        if(!accountId||currentStatus?.account?.id!==accountId)return;
+        const current=normalizePrivacy(currentStatus.config);
+        const next=await api.savePrivacy({...current,hiddenGameIds:ids});
+        const latest=useFriendsStore.getState();
+        if(latest.status?.account?.id===accountId)latest.apply(next,latest.epoch);
+      },
+      onSaved:ids=>{setHiddenDraft(current=>current&&sameHiddenGames(current,ids)?null:current);},
+      onError:(cause,ids)=>{
+        if(!active.current)return;
+        setHiddenDraft(current=>current&&sameHiddenGames(current,ids)?null:current);
+        toastRef.current(tRef.current('friends.hiddenGamesSaveFailed',{message:errorMessage(cause)}),{tone:'error'});
+      },
+    });
+    hiddenSaver.current=saver;
+    return()=>{hiddenSaver.current=null;void saver.flush();saver.dispose();};
+  },[accountId]);
+  const hiddenGameIds=hiddenDraft??privacy.hiddenGameIds;
+  const toggleHiddenGameLocal=(id:number,hidden:boolean)=>{
+    const next=toggleHiddenGame(hiddenGameIds,id,hidden);
+    setHiddenDraft(next);
+    hiddenSaver.current?.change(next);
+  };
+  const togglePrivacy=(patch:Partial<typeof privacy>)=>void perform(()=>api.savePrivacy({...privacy,...patch,hiddenGameIds}),t('friends.privacySaved'));
+  async function copyFriendCode(code:string){
+    try{
+      await writeText(code);
+      if(active.current)toast(t('friends.codeCopied'));
+    }catch(cause){
+      if(active.current)toast(t('friends.codeCopyFailed'),{tone:'error'});
+      console.error('[friends] copy friend code',cause);
+    }
+  }
   const action=(name:string,target:string,value:Record<string,unknown>={})=>void perform(async()=>{
     const result=await api.friendsAction(name,target,value);
     if(searchResults!==null&&addQuery.trim()){
@@ -250,6 +306,7 @@ export default function FriendsPage(){
   const filteredFriends=filter==='playing'?playing:filter==='online'?online:matching;
   const tabs=[
     {id:'friends',label:t('friends.tabFriends'),icon:'friends',count:0},
+    {id:'interact',label:t('friends.tabInteract'),icon:'heart',count:interact.unread},
     {id:'mail',label:t('friends.tabMail'),icon:'mail',count:mail.mailbox?.unread??0},
     {id:'discover',label:t('friends.tabDiscover'),icon:'search',count:view?.incoming.length??0},
     {id:'settings',label:t('friends.tabSettings'),icon:'settings',count:0},
@@ -269,9 +326,9 @@ export default function FriendsPage(){
     <header className="page-header -mx-4 -mt-4 -mb-2 flex flex-wrap items-center justify-between gap-3 px-4 pt-4 pb-2 sm:-mx-6 sm:-mt-6 sm:px-6 sm:pt-6 lg:-mx-8 lg:-mt-8 lg:px-8 lg:pt-8"><div><h1 className="text-2xl font-semibold">{t('friends.title')}</h1><p className="mt-1 text-sm text-muted-foreground">{t('friends.description')}</p></div>
       <div className="flex items-center gap-2">{account?<Button variant="outline" disabled={busy||status?.deletionPending} onClick={()=>void perform(api.logoutFriends,t('friends.logoutDone'),true)}>{t('friends.logout')}</Button>:null}</div></header>
     {!account?<div className="text-xs text-muted-foreground"><LegalDocuments/></div>:null}
-    {error?<p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{error}</p>:null}
-    {status?.libraryError?<p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm leading-relaxed text-destructive">{account?<>{privacy.shareLibrary?t('friends.libraryErrorShared'):t('friends.libraryErrorHidden')}</>:<>{t('friends.libraryErrorAnonymous')}</>}</p>:null}
-    {!account&&status?.historyError?<p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{t('friends.historyErrorAnonymous')}</p>:null}
+    {error?<ToastNotice message={error} />:null}
+    {status?.libraryError?<PersistentToast role="alert" message={account ? (privacy.shareLibrary ? t("friends.libraryErrorShared") : t("friends.libraryErrorHidden")) : t("friends.libraryErrorAnonymous")} />:null}
+    {!account&&status?.historyError?<PersistentToast role="alert" message={t('friends.historyErrorAnonymous')} />:null}
     {status?.deletionPending?<section role="status" className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-muted/40 p-4 text-sm">{t('friends.deletionPending')}<Link to="/settings#settings-account" className={buttonClassName({variant:'outline',size:'sm'})}>{t('friends.deletionPendingAction')}</Link></section>:null}
     {account&&status&&!status.connected&&!status.deletionPending?<section role="status" className="rounded-lg border border-border bg-muted/40 p-4 text-sm">
       <p className="font-medium">{t('friends.connectionLostTitle')}</p>
@@ -320,7 +377,7 @@ export default function FriendsPage(){
         <Button type="submit" disabled={busy||!config?.serverUrl||(requiresConsent&&(!isRegistrationConsentValid(registrationConsent)||!isPolicyService(config.serverUrl)))}>{busy?t('friends.processing'):mode==='login'?t('friends.submitLogin'):mode==='register'?t('friends.submitRegister'):t('friends.submitReset')}</Button>
       </form></CardContent></Card>:<>
       <div className="friends-hub">
-        <div className="friends-banner bg-card">
+        {!(section==='interact' && params.get('peer')) && <div className="friends-banner bg-card">
           <div className="friends-id">
             <Link to="/friends/me" aria-label={t('friends.myProfile')} className="friends-portrait"><Avatar user={account}/></Link>
             <div className="min-w-0">
@@ -336,18 +393,19 @@ export default function FriendsPage(){
           </div>
           <div className="friends-code">
             <div><p className="text-xs text-muted-foreground">{t('friends.friendCode')}</p><code className="select-all text-sm font-semibold tracking-wider">{account.friendCode}</code></div>
-            <Button size="sm" variant="outline" onClick={()=>void perform(async()=>{await writeText(account.friendCode);},t('friends.codeCopied'))}>{t('common.copy')}</Button>
+            <Button size="sm" variant="outline" onClick={()=>void copyFriendCode(account.friendCode)}>{t('common.copy')}</Button>
           </div>
           <Link to="/friends/me" className={buttonClassName({variant:'outline'})}>{t('friends.myProfile')} <span aria-hidden="true">↗</span></Link>
-        </div>
+        </div>}
         <nav aria-label={t('friends.navAria')} className="friends-tabs bg-card">
           <span aria-hidden="true" className="friends-slider" style={{transform:`translateX(${tabs.findIndex(item=>item.id===section)*100}%)`}}/>
           {tabs.map(item=><button key={item.id} type="button" aria-current={section===item.id?'page':undefined} onClick={()=>go(item.id)}>
             <GeometryIcon name={item.icon}/><span>{item.label}</span>
-            {item.count>0?<span className="friends-badge" aria-label={item.id==='mail'?t('friends.unreadMail',{count:item.count}):t('friends.pendingRequestsAria',{count:item.count})}>{item.count>99?'99+':item.count}</span>:null}
+            {item.count>0?<span className="friends-badge" aria-label={item.id==='mail'?t('friends.unreadMail',{count:item.count}):item.id==='interact'?t('friends.unreadInteractions',{count:item.count}):t('friends.pendingRequestsAria',{count:item.count})}>{item.count>99?'99+':item.count}</span>:null}
           </button>)}
         </nav>
         <div ref={directory} key={section} data-friends-section={section} className="friends-content min-w-0 space-y-5">
+          {section==='interact'?<InteractPanel key={account.id} interact={interact} friends={friends} peerId={params.get("peer")} onSelect={peer=>setParams(peer?{tab:"interact",peer}:{tab:"interact"})} onOpenShare={opts=>setShareDialog({open:true,kind:opts?.kind??'phrase',lockedFriend:opts?.lockedFriend??null})}/>:null}
           {section==='mail'?<MailboxPanel key={account.id} mail={mail}/>:null}
           {section==='settings'?<div className="friends-settings">
         <div className="friends-account">
@@ -385,7 +443,10 @@ export default function FriendsPage(){
           <div className="privacy-row">
             <label className="privacy-option"><input type="checkbox" className="accent-primary" checked={privacy.invisible} disabled={busy} onChange={e=>togglePrivacy({invisible:e.target.checked})}/><span>{t('friends.invisible')}<span className="mt-1 block text-xs text-muted-foreground">{t('friends.invisibleHint')}</span></span></label>
           </div>
-          <details><summary className="cursor-pointer text-sm">{t('friends.hiddenGames',{count:privacy.hiddenGameIds.length})}</summary><div className="mt-3 space-y-2"><Input aria-label={t('friends.hiddenGamesSearch')} placeholder={t('friends.hiddenGamesPlaceholder')} value={query} onChange={e=>setQuery(e.target.value)}/><div className="max-h-48 space-y-2 overflow-y-auto">{selected.map(game=><label key={game.id} className="flex items-center gap-2 text-xs"><input type="checkbox" className="accent-primary" checked={privacy.hiddenGameIds.includes(game.id)} disabled={busy} onChange={e=>togglePrivacy({hiddenGameIds:e.target.checked?[...privacy.hiddenGameIds,game.id]:privacy.hiddenGameIds.filter(id=>id!==game.id)})}/><span className="truncate">{game.title}</span></label>)}</div>{matchingGames.length>200?<p role="status" className="text-xs text-muted-foreground">{t('friends.hiddenGamesTruncated')}</p>:null}{!games.length?<p className="text-xs text-muted-foreground">{t('friends.hiddenGamesEmpty')}</p>:null}</div></details>
+          <div className="privacy-row">
+            <label className="privacy-option"><input type="checkbox" className="accent-primary" checked={privacy.receiveInteractions} disabled={busy} onChange={e=>togglePrivacy({receiveInteractions:e.target.checked})}/><span>{t('friends.receiveInteractions')}<span className="mt-1 block text-xs leading-relaxed text-muted-foreground">{t('friends.receiveInteractionsHint')}</span></span></label>
+          </div>
+          <details><summary className="cursor-pointer text-sm">{t('friends.hiddenGames',{count:hiddenGameIds.length})}</summary><div className="mt-3 space-y-2"><Input aria-label={t('friends.hiddenGamesSearch')} placeholder={t('friends.hiddenGamesPlaceholder')} value={query} onChange={e=>setQuery(e.target.value)}/><div className="max-h-48 space-y-2 overflow-y-auto">{selected.map(game=><label key={game.id} className="flex items-center gap-2 text-xs"><input type="checkbox" className="accent-primary" checked={hiddenGameIds.includes(game.id)} disabled={busy} onChange={e=>toggleHiddenGameLocal(game.id,e.target.checked)}/><span className="truncate">{game.title}</span></label>)}</div>{matchingGames.length>200?<p role="status" className="text-xs text-muted-foreground">{t('friends.hiddenGamesTruncated')}</p>:null}{!games.length?<p className="text-xs text-muted-foreground">{t('friends.hiddenGamesEmpty')}</p>:null}</div></details>
           <p className="text-xs leading-relaxed text-muted-foreground">{t('friends.hiddenGamesNote')}</p>
             <p className="privacy-sync-note text-xs leading-relaxed text-muted-foreground">{t('friends.syncNote')}</p>
         </CardContent></Card>
@@ -441,7 +502,7 @@ export default function FriendsPage(){
           const live=!view.stale&&friend.online;
           const game=live?friend.game:null;
           const href=`/friends/${encodeURIComponent(friend.id)}`;
-          return <article key={friend.id} data-presence={game?'playing':live?'online':'offline'} className="friend-tile bg-card">
+          return <article key={friend.id} data-presence={game?'playing':live?'online':'offline'} className="friend-tile glass-tile bg-card">
             <div className="friends-id">
               <Link to={href} aria-label={t('friends.viewProfileOf',{name:friend.nickname})} className="friends-portrait"><Avatar user={friend}/></Link>
               <div className="min-w-0">
@@ -450,23 +511,26 @@ export default function FriendsPage(){
               </div>
             </div>
             <div className="friend-activity">
-              <p><span aria-hidden="true" className="friend-dot"/>{view.stale?t('friends.statusStale'):live?game?t('friends.playing'):t('friends.online'):offlineStatusLabel(friend.lastSeenAt,view,clock)}</p>
+              <p><span aria-hidden="true" className="friend-dot"/>{view.stale?t('friends.statusStale'):live?game?t('friends.playing'):t('friends.online'):offlineStatusLabel(friend.lastSeenAt,view)}</p>
               {game?<div className="friend-game">
                 <span className="friend-equalizer" aria-hidden="true"><i/><i/><i/><i/></span>
                 <div className="min-w-0"><p className="truncate text-sm font-medium" title={game.title}>{game.title}</p>
-                <p className="text-xs text-muted-foreground">{t('friends.playedThisSession',{time:formatPlayTime(elapsedSeconds(game,view,clock))})}</p></div>
+                <LiveElapsed className="block text-xs text-muted-foreground" game={game} view={view}/></div>
               </div>:null}
             </div>
           <div className="friend-actions">
             <Link to={href}>{t('friends.openLibrary')} <GeometryIcon name="arrow-left" className="size-4 rotate-180"/></Link>
-            <details className="relative"
+            <div className="flex items-center gap-1">
+              {(()=>{const friendUnread=unreadForFriend(interact.inbox,friend.id,privacy.receiveInteractions);return <Button type="button" size="sm" variant="ghost" className="h-8 gap-1.5 px-2.5 text-xs" onClick={()=>setParams({tab:'interact',peer:friend.id})}><span>{t('friends.recommendToFriend')}</span>{friendUnread>0?<span aria-label={t('friends.unreadInteractions',{count:friendUnread})} className="inline-flex min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold leading-4 text-primary-foreground tabular-nums">{friendUnread>99?'99+':friendUnread}</span>:null}</Button>;})()}
+              <details className="relative"
               onBlur={event=>{if(!event.currentTarget.contains(event.relatedTarget))event.currentTarget.open=false;}}
               onKeyDown={event=>{if(event.key==='Escape'){event.stopPropagation();event.currentTarget.open=false;event.currentTarget.querySelector('summary')?.focus();}}}
-              ><summary aria-label={t('friends.manage',{name:friend.nickname})} className="flex size-7 cursor-pointer list-none items-center justify-center rounded-lg text-muted-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden"><span aria-hidden="true">•••</span></summary><div className="absolute bottom-8 right-0 z-10 flex w-36 flex-col rounded-xl border border-border bg-background p-1.5 text-foreground shadow-lg [.glass_&]:border-[hsl(var(--glass-border))] [.glass_&]:bg-[hsl(var(--glass-strong))] [.glass_&]:backdrop-blur-glass [.glass_&]:backdrop-saturate-150 [.glass_&]:shadow-glass-lg">
+              ><summary aria-label={t('friends.manage',{name:friend.nickname})} className="flex size-7 cursor-pointer list-none items-center justify-center rounded-lg text-muted-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden"><span aria-hidden="true">•••</span></summary><div className="lg-popover absolute bottom-8 right-0 z-10 flex w-36 flex-col rounded-xl border border-border p-1.5 text-foreground shadow-lg">
               <button type="button" className="rounded-lg px-3 py-2 text-left text-xs hover:bg-muted" disabled={busy} onClick={()=>setReportTarget({id:friend.id,username:friend.username,nickname:friend.nickname,gameKey:null,defaultReason:'cover'})}>{t('friends.report')}</button>
               <button type="button" disabled={busy} className="rounded-lg px-3 py-2 text-left text-xs hover:bg-muted" onClick={()=>setConfirm({action:'block',user:friend})}>{t('friends.block')}</button>
               <button type="button" disabled={busy} className="rounded-lg px-3 py-2 text-left text-xs text-destructive hover:bg-destructive/5" onClick={()=>setConfirm({action:'remove',user:friend})}>{t('friends.remove')}</button>
             </div></details>
+            </div>
           </div>
         </article>})}</div>}
       {view?.blocked.length?<details className="rounded-lg border border-border bg-card p-4"><summary className="cursor-pointer text-sm">{t('friends.blockedTitle',{count:view.blocked.length})}</summary><div className="mt-3 space-y-2">{view.blocked.map(user=><div key={user.id} className="flex items-center justify-between gap-3 text-sm"><span>{user.nickname}</span><Button size="sm" variant="ghost" disabled={busy} onClick={()=>action('unblock',user.id)}>{t('friends.unblock')}</Button></div>)}</div></details>:null}
@@ -481,5 +545,13 @@ export default function FriendsPage(){
       <TitleSettings state={titleState} disabled={titleActions.busy} onSave={titleActions.save}/>
     </AvatarPickerDialog>:null}
     <ReportDialog open={Boolean(reportTarget)} busy={busy} defaultReason={reportTarget?.defaultReason??'cover'} target={reportTarget?{username:reportTarget.username,nickname:reportTarget.nickname}:null} onClose={()=>setReportTarget(null)} onSubmit={submitReport}/>
+    <ShareToFriendDialog
+      open={shareDialog.open}
+      initialKind={shareDialog.kind}
+      lockedFriend={shareDialog.lockedFriend}
+      friends={friends}
+      onClose={()=>setShareDialog({open:false})}
+      onSent={()=>{void interact.refresh();}}
+    />
   </div>;
 }

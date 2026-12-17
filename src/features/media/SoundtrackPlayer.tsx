@@ -16,16 +16,30 @@ import {
 } from "./api";
 import { canRetryLocalDecode, nextTrackIndex, playbackTime } from "./model";
 import { activeLine, parseLrc, type LyricLine } from "./lyrics";
+import {
+  DEFAULT_SOUNDTRACK_VOLUME,
+  RESUME_MIN_SECONDS,
+  SAVE_INTERVAL_MS,
+  centeredScrollTop,
+  lyricScrollTarget,
+  readSavedVolume,
+  resumePosition,
+  shouldAutoScrollLyrics,
+  shouldPersistPosition,
+  shouldWriteNow,
+  writeSavedVolume,
+} from "./playback-persist";
 import { useSoundtrack } from "./soundtrack-store";
 
 const progressStyles = "h-5 min-w-12 flex-1 cursor-pointer appearance-none rounded-full bg-transparent bg-center bg-no-repeat outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default [&::-webkit-slider-thumb]:size-3 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-primary [&::-moz-range-thumb]:size-3 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-0 [&::-moz-range-thumb]:bg-primary";
 
-/** Below this a saved mark just means "opened it once", so we start over. */
-const RESUME_MIN_SECONDS = 5;
-/** A mark this close to the end would immediately fire `onEnded` again. */
-const RESUME_TAIL_SECONDS = 10;
-/** Writes are throttled: `timeupdate` fires ~4×/s and each write is an IPC. */
-const SAVE_INTERVAL_MS = 5000;
+function browserStorage(): Storage | null {
+  try {
+    return typeof window === "undefined" ? null : window.localStorage;
+  } catch {
+    return null;
+  }
+}
 
 /** Reads the saved mark, treating "barely started" as "not started". */
 async function savedPosition(mediaId: number): Promise<number> {
@@ -67,10 +81,11 @@ export default function SoundtrackPlayer() {
   const playingOtherGame = !!track && browsedGameId !== null && browsedGameId !== track.gameId;
   const audioRef = useRef<HTMLAudioElement>(null);
   const lastToggle = useRef(toggleVersion);
-  const volumeRef = useRef(0.8);
-  const previousVolume = useRef(0.8);
+  const initialVolume = useRef(readSavedVolume(browserStorage()));
+  const volumeRef = useRef(initialVolume.current);
+  const previousVolume = useRef(initialVolume.current > 0 ? initialVolume.current : DEFAULT_SOUNDTRACK_VOLUME);
   const loadingRef = useRef(false);
-  const [volume, setVolume] = useState(0.8);
+  const [volume, setVolume] = useState(initialVolume.current);
   const [position, setPosition] = useState(0);
   const [duration, setDuration] = useState(0);
   const [error, setError] = useState("");
@@ -79,9 +94,46 @@ export default function SoundtrackPlayer() {
   /** Position restored from the database, applied once metadata is known. */
   const resumeAt = useRef(0);
   const lastSave = useRef(0);
+  /**
+   * The last known playback snapshot, owned by this component rather than read
+   * back from the `<audio>` element. The element's `src` is cleared during
+   * cleanup, so a save that inspected it would always bail out and lose the
+   * mark when pausing or closing the player.
+   */
+  const playback = useRef<{ trackId: number | null; at: number; duration: number | null }>({ trackId: null, at: 0, duration: null });
+  const lyricsList = useRef<HTMLOListElement>(null);
+  const lyricsManualScrollAt = useRef(0);
   const [lyrics, setLyrics] = useState<LyricLine[]>([]);
   const [showLyrics, setShowLyrics] = useState(false);
   const compatible = track?.value.startsWith("cue://") || compatibleRequest === request;
+
+  /** Write the mark for whatever track `playback` currently describes. */
+  function persistPosition(force: boolean) {
+    const snapshot = playback.current;
+    if (snapshot.trackId === null || !shouldPersistPosition(snapshot.at)) return;
+    const now = Date.now();
+    if (!shouldWriteNow(lastSave.current, now, force)) return;
+    lastSave.current = now;
+    const total = snapshot.duration !== null && Number.isFinite(snapshot.duration) ? snapshot.duration : null;
+    void mediaProgressSave(snapshot.trackId, snapshot.at, total).catch(() => undefined);
+  }
+
+  /**
+   * Reflect the element's current time into the snapshot/state.
+   *
+   * Called on `timeupdate`, and explicitly when the element is about to be
+   * torn down: clearing `src` or calling `pause()` may not emit a final
+   * `timeupdate`, and `pause` listeners run in an order we don't control.
+   */
+  function syncSnapshotFromAudio(audio: HTMLAudioElement) {
+    if (!audio.getAttribute("src")) return;
+    const at = audio.currentTime;
+    if (!Number.isFinite(at)) return;
+    if (playback.current.trackId === null) return;
+    playback.current.at = at;
+    if (Number.isFinite(audio.duration) && audio.duration > 0) playback.current.duration = audio.duration;
+    setPosition(at);
+  }
 
   useEffect(() => {
     const audio = audioRef.current;
@@ -92,15 +144,24 @@ export default function SoundtrackPlayer() {
     setError("");
     resumeAt.current = 0;
     lastSave.current = 0;
+    playback.current = { trackId: track.id, at: 0, duration: null };
     loadingRef.current = true;
     setPreparing(compatible);
     audio.volume = volumeRef.current;
     void mediaUrl(track, compatible).then(async (url) => {
       if (!active) return;
-      audio.src = url;
       // Ask for the saved mark before playing: seeking after `play()` starts
-      // would be audible, and on a 40-minute OST track that matters.
-      resumeAt.current = await savedPosition(track.id);
+      // would be audible, and on a 40-minute OST track that matters. The mark
+      // must be in hand before `src` is set: metadata can arrive immediately
+      // for cached sources, and `onLoadedMetadata` reads `resumeAt`.
+      const saved = await savedPosition(track.id);
+      if (!active) return;
+      resumeAt.current = saved;
+      // A previous source cannot leak into this load: the effect cleanup above
+      // always clears `src` and resets the element before we get here.
+      // `resumeAt` is always set before `src`, so `onLoadedMetadata` can
+      // never run "too early" and miss the mark for cached/local files.
+      audio.src = url;
       if (useSoundtrack.getState().pauseVersion === playPauseVersion) {
         await audio.play();
       }
@@ -120,6 +181,11 @@ export default function SoundtrackPlayer() {
     return () => {
       active = false;
       loadingRef.current = false;
+      // The source is about to be cleared: remember where playback really was
+      // before teardown (the track may be mid-sentence, so read the element,
+      // not the snapshot that only `timeupdate` refreshes).
+      syncSnapshotFromAudio(audio);
+      persistPosition(true);
       audio.pause();
       audio.removeAttribute("src");
       audio.load();
@@ -157,22 +223,9 @@ export default function SoundtrackPlayer() {
    */
   useEffect(() => {
     if (!track) return;
-    const mediaId = track.id;
-    const save = (force: boolean) => {
-      const audio = audioRef.current;
-      if (!audio || !audio.getAttribute("src") || audio.error) return;
-      const at = audio.currentTime;
-      if (!Number.isFinite(at) || at < RESUME_MIN_SECONDS) return;
-      const now = Date.now();
-      if (!force && now - lastSave.current < SAVE_INTERVAL_MS) return;
-      lastSave.current = now;
-      const total = Number.isFinite(audio.duration) ? audio.duration : null;
-      void mediaProgressSave(mediaId, at, total).catch(() => undefined);
-    };
-    const timer = window.setInterval(() => save(false), SAVE_INTERVAL_MS);
+    const timer = window.setInterval(() => persistPosition(false), SAVE_INTERVAL_MS);
     return () => {
       window.clearInterval(timer);
-      save(true);
     };
   }, [track]);
 
@@ -198,15 +251,30 @@ export default function SoundtrackPlayer() {
   function setAudioVolume(value: number) {
     setVolume(value);
     volumeRef.current = value;
+    writeSavedVolume(browserStorage(), value);
     if (value > 0) previousVolume.current = value;
     if (audioRef.current) audioRef.current.volume = value;
   }
+
+  const currentLine = activeLine(lyrics, position);
+
+  // Keep the highlighted line centered in the lyric list as playback advances.
+  // Declared before the early return so hook order never changes.
+  useEffect(() => {
+    if (!showLyrics || currentLine < 0) return;
+    const list = lyricsList.current;
+    if (!list) return;
+    const target = lyricScrollTarget(currentLine, lyrics.length);
+    const item = target >= 0 ? list.children[target] as HTMLElement | undefined : undefined;
+    if (!item) return;
+    if (!shouldAutoScrollLyrics(Date.now(), lyricsManualScrollAt.current)) return;
+    list.scrollTo({ top: centeredScrollTop(item.offsetTop, item.offsetHeight, list.clientHeight), behavior: "smooth" });
+  }, [currentLine, showLyrics, lyrics.length]);
 
   if (!track) return null;
   const percentage = duration ? Math.min(100, (position / duration) * 100) : 0;
   const playLabel = soundtrack.playing ? t("player.pause") : t("player.play");
   const canStep = (direction: -1 | 1) => nextTrackIndex(soundtrack.index, soundtrack.tracks.length, direction, soundtrack.loop) !== null;
-  const currentLine = activeLine(lyrics, position);
   const lyricsAvailable = track.source === "file";
 
   return (
@@ -215,24 +283,49 @@ export default function SoundtrackPlayer() {
         ref={audioRef}
         preload="metadata"
         aria-hidden="true"
-        onPlay={() => { setError(""); soundtrack.setPlaying(true); soundtrack.stopVideo(); }}
-        onPause={() => soundtrack.setPlaying(false)}
-        onTimeUpdate={(event) => setPosition(event.currentTarget.currentTime)}
+        onPlay={(event) => { setError(""); soundtrack.setPlaying(true); soundtrack.stopVideo(); syncSnapshotFromAudio(event.currentTarget); }}
+        onPause={(event) => {
+          // Pausing the <audio> element directly (e.g. another player, OS media
+          // keys, or a source swap) must write the real position immediately.
+          soundtrack.setPlaying(false);
+          // A pause fired while the source is being torn down has no position
+          // to read any more; cleanup already persisted the real snapshot.
+          if (!event.currentTarget.getAttribute("src")) return;
+          syncSnapshotFromAudio(event.currentTarget);
+          persistPosition(true);
+          setPosition(event.currentTarget.currentTime);
+        }}
+        onTimeUpdate={(event) => {
+          const audio = event.currentTarget;
+          syncSnapshotFromAudio(audio);
+          persistPosition(false);
+        }}
         onLoadedMetadata={(event) => {
           const audio = event.currentTarget;
           const target = resumeAt.current;
+          if (!(target > 0)) return;
           resumeAt.current = 0;
-          if (target <= 0) return;
           // Drop the mark if it would land in the last few seconds: resuming
           // there just replays the outro and immediately advances the track.
           const end = Number.isFinite(audio.duration) ? audio.duration : 0;
-          if (end > 0 && target >= end - RESUME_TAIL_SECONDS) return;
-          audio.currentTime = target;
-          setPosition(target);
+          if (end > 0) playback.current.duration = end;
+          const resume = resumePosition(target, end);
+          if (resume <= 0) return;
+          audio.currentTime = resume;
+          playback.current.at = resume;
+          setPosition(resume);
         }}
-        onDurationChange={(event) => setDuration(Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : 0)}
+        onDurationChange={(event) => {
+          const value = Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : 0;
+          setDuration(value);
+          if (value > 0) playback.current.duration = value;
+        }}
         onEnded={() => {
           soundtrack.setPlaying(false);
+          // A finished track has no resume point; drop the snapshot so the
+          // pause fired during teardown does not write the outro position back.
+          playback.current = { trackId: null, at: 0, duration: null };
+          resumeAt.current = 0;
           if (track) void mediaProgressClear(track.id).catch(() => undefined);
           soundtrack.step(1);
         }}
@@ -240,6 +333,7 @@ export default function SoundtrackPlayer() {
           const audio = event.currentTarget;
           if (!audio.getAttribute("src")) return;
           soundtrack.setPlaying(false);
+          playback.current = { trackId: null, at: 0, duration: null };
           if (!compatible && canRetryLocalDecode(audio.error?.code)) setCompatibleRequest(request);
           else setError(t("soundtrackPlayer.cannotPlayAudio"));
         }}
@@ -302,6 +396,7 @@ export default function SoundtrackPlayer() {
             if (!audioRef.current || !duration) return;
             const next = Number(event.target.value);
             audioRef.current.currentTime = next;
+            playback.current.at = next;
             setPosition(next);
           }}
         />
@@ -311,7 +406,13 @@ export default function SoundtrackPlayer() {
         lyrics.length > 0 ? (
           // `max-h` + scroll keeps the bar from pushing the page around when
           // a full sheet is loaded; `scroll-mt` leaves room for the highlight.
-          <ol className="max-h-32 overflow-y-auto rounded border border-border/60 bg-background/40 px-2 py-1 text-xs leading-5">
+          <ol
+            ref={lyricsList}
+            className="relative max-h-32 overflow-y-auto rounded border border-border/60 bg-background/40 px-2 py-1 text-xs leading-5"
+            onWheel={() => { lyricsManualScrollAt.current = Date.now(); }}
+            onTouchMove={() => { lyricsManualScrollAt.current = Date.now(); }}
+            onPointerDown={() => { lyricsManualScrollAt.current = Date.now(); }}
+          >
             {lyrics.map((line, index) => (
               <li
                 key={line.at + "-" + index}
@@ -328,6 +429,7 @@ export default function SoundtrackPlayer() {
                     const audio = audioRef.current;
                     if (!audio) return;
                     audio.currentTime = line.at;
+                    playback.current.at = line.at;
                     setPosition(line.at);
                   }}
                 >
@@ -348,4 +450,3 @@ export default function SoundtrackPlayer() {
     </section>
   );
 }
-

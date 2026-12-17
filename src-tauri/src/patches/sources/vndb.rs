@@ -118,14 +118,12 @@ fn classify_release(rel: &KanaRelease) -> PatchCategory {
 }
 
 fn build_client() -> CmdResult<reqwest::Client> {
-    crate::net::proxy::apply(
-        reqwest::Client::builder()
-            .user_agent("KoiPage/0.8 (https://github.com/morilove37/koipage)")
-            .timeout(std::time::Duration::from_secs(15)),
-    )
-    .build()
-    .map_err(|e| CmdError(format!("创建 VNDB 客户端失败：{e}")))
+    crate::net::proxy::shared(crate::net::proxy::Profile::Plain)
+        .map_err(|e| CmdError(format!("创建 VNDB 客户端失败：{}", e.0)))
 }
+
+const VNDB_USER_AGENT: &str = "KoiPage/0.8 (https://github.com/morilove37/koipage)";
+const VNDB_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 pub async fn resolve_vn_id_by_keyword(keyword: &str) -> CmdResult<Option<String>> {
     let clean = keyword.trim();
@@ -140,6 +138,8 @@ pub async fn resolve_vn_id_by_keyword(keyword: &str) -> CmdResult<Option<String>
     });
     let resp = client
         .post(VN_ENDPOINT)
+        .header(reqwest::header::USER_AGENT, VNDB_USER_AGENT)
+        .timeout(VNDB_TIMEOUT)
         .json(&body)
         .send()
         .await
@@ -266,6 +266,8 @@ pub async fn search_vndb_patches(vndb_id: &str) -> CmdResult<Vec<PatchCandidate>
 
     let resp = client
         .post(RELEASE_ENDPOINT)
+        .header(reqwest::header::USER_AGENT, VNDB_USER_AGENT)
+        .timeout(VNDB_TIMEOUT)
         .json(&body)
         .send()
         .await

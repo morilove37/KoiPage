@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
+import { useTranslate } from '@/lib/i18n';
 import { networkProxyGet, networkProxySave, networkProxyTest, type ProxyConfig } from '@/lib/db';
 
 const PLACEHOLDER = 'http://127.0.0.1:7890';
@@ -15,6 +16,7 @@ const PLACEHOLDER = 'http://127.0.0.1:7890';
  * uses it without a restart.
  */
 export function ProxySettings() {
+  const t = useTranslate();
   const [enabled, setEnabled] = useState(false);
   const [url, setUrl] = useState('');
   const [loaded, setLoaded] = useState(false);
@@ -92,12 +94,12 @@ export function ProxySettings() {
   }
 
   return (
-    <div className="space-y-3">
+    <div data-tip-editor="" className="space-y-3">
       <div className="flex items-center justify-between gap-4">
         <div>
-          <p id="proxy-label" className="text-sm font-medium">使用代理连接外网</p>
+          <p id="proxy-label" className="text-sm font-medium">{t('settingsUi.proxy.label')}</p>
           <p className="mt-1 text-xs text-muted-foreground">
-            资料匹配、AI 助手与分享上传都会走这个代理。2DFan 在部分网络下无法直连，开启后可以正常搜索攻略。
+            {t('settingsUi.proxy.description')}
           </p>
         </div>
         <button
@@ -111,9 +113,9 @@ export function ProxySettings() {
 
       <div className="flex flex-wrap items-end gap-2">
         <label className="flex min-w-0 flex-1 flex-col gap-1.5 text-xs text-muted-foreground">
-          代理地址
+          {t('settingsUi.proxy.address')}
           <Input
-            aria-label="代理地址"
+            aria-label={t('settingsUi.proxy.address')}
             value={url}
             disabled={!loaded || saving}
             spellCheck={false}
@@ -124,21 +126,21 @@ export function ProxySettings() {
           />
         </label>
         <Button type="button" variant="outline" disabled={!loaded || saving || !url.trim()} onClick={() => void save({ enabled: true, url })}>
-          {saving ? '保存中…' : '保存'}
+          {saving ? t('settingsUi.proxy.saving') : t('common.save')}
         </Button>
         <Button type="button" variant="ghost" disabled={!loaded || testing || !url.trim()} onClick={() => void test()}>
-          {testing ? '测试中…' : '测试连接'}
+          {testing ? t('settingsUi.proxy.testing') : t('settingsUi.proxy.test')}
         </Button>
       </div>
 
-      <p className="text-xs text-muted-foreground">
-        支持 http、https、socks4、socks5（socks5h 会在代理解析 DNS，适合 DNS 被污染的线路）。地址可省略协议，默认按 http 处理。
+      <p className="text-xs text-muted-foreground" data-setting-tip="">
+        {t('settingsUi.proxy.hint')}
       </p>
-      {probe === 'checking' ? <p className="text-xs text-muted-foreground">正在检查代理是否可用…</p> : null}
-      {probe === 'ok' && probeNote ? <p className="text-xs text-emerald-500">代理可用 — {probeNote}</p> : null}
+      {probe === 'checking' ? <p className="text-xs text-muted-foreground">{t('settingsUi.proxy.checking')}</p> : null}
+      {probe === 'ok' && probeNote ? <p className="text-xs text-emerald-500">{t('settingsUi.proxy.ok', { note: probeNote })}</p> : null}
       {probe === 'fail' ? (
         <p role="status" className="text-xs text-amber-500">
-          代理当前连不上{probeNote ? `（${probeNote}）` : ''}。如果代理软件没有打开或没在监听这个端口，请先启动它，或关闭上面的开关改用直连。
+          {probeNote ? t('settingsUi.proxy.failWithNote', { note: probeNote }) : t('settingsUi.proxy.fail')}
         </p>
       ) : null}
       {error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null}

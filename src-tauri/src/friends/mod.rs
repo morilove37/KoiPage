@@ -4,6 +4,7 @@ mod credentials;
 mod deletion;
 mod feedback;
 mod history;
+mod interact;
 mod library;
 pub mod model;
 mod runtime;
@@ -11,6 +12,7 @@ use crate::commands::error::{CmdError, CmdResult};
 use model::*;
 use reqwest::Method;
 pub use runtime::{FriendsState, stop};
+pub use interact::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter, Manager};
@@ -43,6 +45,8 @@ pub struct Preferences {
     #[serde(default)]
     share_history: bool,
     invisible: bool,
+    #[serde(default = "model::default_true")]
+    receive_interactions: bool,
     hidden_game_ids: Vec<i64>,
 }
 
@@ -181,23 +185,25 @@ pub async fn friends_authenticate(app: AppHandle, input: AuthInput) -> CmdResult
     let mut config = inner.config.clone();
     config.enabled = true;
     let saved = runtime::load_preferences(&app, &account.id).await;
-    let (share_game, share_library, share_history, invisible, hidden_game_ids) = saved
+    let (share_game, share_library, share_history, invisible, receive_interactions, hidden_game_ids) = saved
         .map(|prefs| {
             (
                 prefs.share_game,
                 prefs.share_library,
                 prefs.share_history,
                 prefs.invisible,
+                prefs.receive_interactions,
                 prefs.hidden_game_ids,
             )
         })
-        .unwrap_or((false, false, false, false, Vec::new()));
+        .unwrap_or((false, false, false, false, true, Vec::new()));
     // Same account: keep the previous privacy choices. Different account:
     // start private so another user's library is never published by default.
     config.share_game = share_game;
     config.share_library = share_library;
     config.share_history = share_history;
     config.invisible = invisible;
+    config.receive_interactions = receive_interactions;
     config.hidden_game_ids = hidden_game_ids;
     runtime::save(&app, &config).await?;
     runtime::save_account(&app, &account).await;
@@ -317,6 +323,8 @@ pub async fn friends_preferences(app: AppHandle, input: Preferences) -> CmdResul
     next.share_library = input.share_library;
     next.share_history = input.share_history;
     next.invisible = input.invisible;
+    let receive_changed = inner.config.receive_interactions != input.receive_interactions;
+    next.receive_interactions = input.receive_interactions;
     next.hidden_game_ids = input.hidden_game_ids;
     next.hidden_game_ids.sort_unstable();
     next.hidden_game_ids.dedup();
@@ -328,16 +336,23 @@ pub async fn friends_preferences(app: AppHandle, input: Preferences) -> CmdResul
             share_library: next.share_library,
             share_history: next.share_history,
             invisible: next.invisible,
+            receive_interactions: next.receive_interactions,
             hidden_game_ids: next.hidden_game_ids.clone(),
         };
         if let Err(error) = runtime::save_preferences(&app, &saved).await {
             crate::app_warn!("[friends] {error:?}");
         }
     }
+    let receive_interactions = next.receive_interactions;
     inner.config = next;
     inner.generation += 1;
     inner.library_pending = true;
     inner.history_pending = true;
+    // Sync the receive switch to the server before announcing success; a failed
+    // sync is reported to the caller instead of being silently swallowed.
+    if inner.account.is_some() {
+        if receive_changed { runtime::rpc(&mut inner, "koipage_interact_settings", json!({"p_receive_interactions": receive_interactions})).await?; }
+    }
     let _ = app.emit("friends-status-changed", inner.status());
     drop(inner);
     // Persist restrictive choices first. Failed remote updates stay visible and
@@ -768,9 +783,16 @@ pub async fn friends_report(
     game_key: Option<String>,
     reason: String,
     detail: Option<String>,
+    interaction_id: Option<String>,
 ) -> CmdResult<Value> {
     if !valid_uuid(&target) {
         return Err(CmdError("FRIENDS_INPUT: 举报对象无效".into()));
+    }
+    let interaction_id = interaction_id
+        .map(|id| id.trim().to_string())
+        .filter(|id| !id.is_empty());
+    if interaction_id.as_deref().is_some_and(|id| !valid_uuid(id)) {
+        return Err(CmdError("FRIENDS_INPUT: 举报的互动记录无效".into()));
     }
     if !["cover", "content", "other"].contains(&reason.as_str()) {
         return Err(CmdError("FRIENDS_INPUT: 举报原因无效".into()));
@@ -797,6 +819,7 @@ pub async fn friends_report(
             "p_reason":reason,
             "p_game_key":game_key,
             "p_detail":(!detail.is_empty()).then_some(detail),
+            "p_interaction_id":interaction_id,
         }),
     )
     .await

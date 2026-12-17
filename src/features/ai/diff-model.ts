@@ -26,14 +26,14 @@ const statusLabels: Record<string, string> = {
 const fieldOrder = [
   'title', 'originalTitle', 'developer', 'releaseDate', 'rating', 'status', 'favorite',
   'description', 'notes', 'installPath', 'exePath', 'launchArgs', 'workdir', 'savePath',
-  'vndbId', 'bangumiId',
+  'vndbId', 'bangumiId', 'tagNames',
 ] as const;
 
 const fieldLabels: Record<string, string> = {
   title: '标题', originalTitle: '原名', developer: '开发商', releaseDate: '发售日', rating: '评分',
   status: '状态', favorite: '收藏', description: '简介', notes: '备注', installPath: '安装路径',
   exePath: '启动程序', launchArgs: '启动参数', workdir: '工作目录', savePath: '存档路径',
-  vndbId: 'VNDB 编号', bangumiId: 'Bangumi 编号',
+  vndbId: 'VNDB 编号', bangumiId: 'Bangumi 编号', tagNames: '标签',
 };
 
 /** 把任意字段值折算成可比对的完整文本；null 与空串视为同一件事。 */
@@ -46,6 +46,8 @@ function raw(field: string, value: unknown): string {
     const rating = Number(value);
     return Number.isFinite(rating) ? rating.toFixed(1) : String(value);
   }
+  // 标签补丁是一组名称；旧值也可能是一组名称（调用方负责把 id 换成名称）。
+  if (Array.isArray(value)) return value.map(item => String(item)).join('、');
   if (typeof value === 'boolean') return value ? '是' : '否';
   return String(value);
 }
@@ -74,9 +76,12 @@ export function diffGame(before: Game, after: Partial<Game>): FieldDiff[] {
   const patch = after as unknown as Record<string, unknown>;
   const diffs: FieldDiff[] = [];
   for (const field of fieldOrder) {
-    if (!Object.prototype.hasOwnProperty.call(patch, field)) continue;
+    // apply_metadata 的资料条目用 titleOriginal 命名原名，与游戏的 originalTitle 是同一个字段。
+    const patchKey = field === 'originalTitle' && !Object.prototype.hasOwnProperty.call(patch, field)
+      ? 'titleOriginal' : field;
+    if (!Object.prototype.hasOwnProperty.call(patch, patchKey)) continue;
     const previous = raw(field, source[field]);
-    const next = raw(field, patch[field]);
+    const next = raw(field, patch[patchKey]);
     if (previous === next) continue;
     diffs.push({ field, label: fieldLabels[field] ?? field, before: cell(previous), after: cell(next), changed: true });
   }

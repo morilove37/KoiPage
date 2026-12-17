@@ -111,6 +111,7 @@ pub async fn archive_extract(
     archive: String,
     destination: String,
     password: Option<String>,
+    keep_originals: Option<bool>,
 ) -> CmdResult<ExtractResult> {
     let archive = required_path(&archive, "archive")?;
     let destination = required_path(&destination, "destination")?;
@@ -124,8 +125,15 @@ pub async fn archive_extract(
         .map_err(|error| CmdError(format!("无法创建解压目录：{error}")))?;
 
     let app_for_work = app.clone();
+    let keep_originals = keep_originals.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
-        extract_blocking(&app_for_work, &archive, &destination, password.as_deref())
+        extract_blocking(
+            &app_for_work,
+            &archive,
+            &destination,
+            password.as_deref(),
+            keep_originals,
+        )
     })
     .await
     .map_err(|error| CmdError(format!("解压任务失败：{error}")))?
@@ -331,6 +339,7 @@ fn extract_blocking(
     archive: &Path,
     destination: &Path,
     password: Option<&str>,
+    keep_originals: bool,
 ) -> CmdResult<ExtractResult> {
     let Some(first) = first_volume(archive) else {
         return Ok(ExtractResult::failed(
@@ -472,7 +481,13 @@ fn extract_blocking(
         // The user asked for the original archives to be cleaned up after a
         // successful extraction. Move them to the Recycle Bin so the action is
         // recoverable; a cleanup failure must never fail the extraction itself.
-        let (deleted_files, cleanup_warning) = remove_originals(&first);
+        // When `keep_originals` is set the volumes stay where they are and
+        // nothing is reported as deleted.
+        let (deleted_files, cleanup_warning) = if keep_originals {
+            (Vec::new(), None)
+        } else {
+            remove_originals(&first)
+        };
         return Ok(ExtractResult {
             status: ExtractStatus::Ok,
             archive: archive_label,
@@ -639,7 +654,7 @@ fn remove_originals(first: &Path) -> (Vec<String>, Option<String>) {
 }
 
 #[cfg(windows)]
-fn recycle_files(paths: &[PathBuf]) -> Result<(), String> {
+pub(crate) fn recycle_files(paths: &[PathBuf]) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::UI::Shell::{
         SHFileOperationW, SHFILEOPSTRUCTW, FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION,
@@ -669,7 +684,7 @@ fn recycle_files(paths: &[PathBuf]) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-fn recycle_files(_paths: &[PathBuf]) -> Result<(), String> {
+pub(crate) fn recycle_files(_paths: &[PathBuf]) -> Result<(), String> {
     Err("当前系统不支持回收站删除".to_string())
 }
 

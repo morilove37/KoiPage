@@ -1,5 +1,5 @@
 const stacks = new WeakMap<Document, HTMLElement[]>();
-const focusableSelector = 'a[href],area[href],button,input,select,textarea,[tabindex],[contenteditable="true"]';
+const focusableSelector = 'a[href],area[href],button,summary,input,select,textarea,[tabindex],[contenteditable="true"]';
 
 /** A portal needs a real keyboard boundary in addition to aria-modal semantics. */
 export function mountDialogFocus(panel: HTMLElement, onClose: () => void, returnFocus: Element | null): () => void {

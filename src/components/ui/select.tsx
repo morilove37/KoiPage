@@ -11,7 +11,7 @@ import type { KeyboardEvent, ReactNode, Ref } from "react";
 
 import { createPortal } from "react-dom";
 
-import { GLASS_CLASS } from "@/lib/theme";
+import { getGlassPortalTarget, useGlassTheme } from "./glass-theme";
 import { cn } from "@/lib/utils";
 
 /**
@@ -113,31 +113,7 @@ function scrollParent(node: HTMLElement | null): HTMLElement | null {
  * The portal is what makes this necessary: the portalled panel leaves the shell,
  * so the `[.glass_&]:` ancestor variants no longer match on their own.
  */
-function useGlassTheme(): boolean {
-  const [glass, setGlass] = useState(
-    () => typeof document !== "undefined" && document.documentElement.classList.contains(GLASS_CLASS),
-  );
-
-  useLayoutEffect(() => {
-    const read = () => document.documentElement.classList.contains(GLASS_CLASS);
-    setGlass(read());
-
-    const root = document.documentElement;
-    const observer = new MutationObserver(() => setGlass(read()));
-    observer.observe(root, { attributes: true, attributeFilter: ["class"] });
-
-    const media = window.matchMedia("(prefers-color-scheme: dark)");
-    const onScheme = () => setGlass(read());
-    media.addEventListener("change", onScheme);
-
-    return () => {
-      observer.disconnect();
-      media.removeEventListener("change", onScheme);
-    };
-  }, []);
-
-  return glass;
-}
+export { useGlassTheme, getGlassPortalTarget } from "./glass-theme";
 
 export function Select<T extends string = string>({
   value,
@@ -173,10 +149,7 @@ export function Select<T extends string = string>({
    * panel back in the root stacking context, where its `z-index` means what it
    * says. React event bubbling still works through a portal.
    */
-  const [portalTarget, setPortalTarget] = useState<HTMLElement | null>(null);
-  useEffect(() => {
-    setPortalTarget(document.body);
-  }, []);
+  const portalTarget = getGlassPortalTarget();
 
   /**
    * The panel must match the *active* theme, and portalling it out of the shell

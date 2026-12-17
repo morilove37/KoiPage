@@ -50,21 +50,35 @@ export function PatchesTab({ game, onGameUpdated }: PatchesTabProps) {
     void loadPatches();
   }, [loadPatches]);
 
+  /**
+   * 安装向导同一时间只处理一个种子：弹窗打开期间拖入新文件或下载完成都不能覆盖它，
+   * 否则旧种子的 staging 目录会失去引用、变成孤儿解包目录。
+   */
+  const requestInstall = useCallback((seed: PatchInstallSeed) => {
+    setInstallSeed((current) => current ?? seed);
+  }, []);
+
+  const openSources = useCallback(() => setSourcesOpen(true), []);
+  const closeSources = useCallback(() => setSourcesOpen(false), []);
+  const refreshFinder = useCallback(() => setFinderRevision((n) => n + 1), []);
+
   return (
     <>
       <InstalledPatchesPanel
         patches={patches}
         loading={loading}
         error={error}
-        onStartInstall={(seed) => setInstallSeed(seed)}
+        dropDisabled={installSeed !== null}
+        onStartInstall={requestInstall}
         onRefresh={() => void loadPatches()}
       />
 
       <PatchFinderPanel
         key={`patch-finder:${game.id}:${finderRevision}`}
         gameId={game.id}
-        onOpenSourcesDialog={() => setSourcesOpen(true)}
-        onDownloadedForInstall={(seed) => setInstallSeed(seed)}
+        installBusy={installSeed !== null}
+        onOpenSourcesDialog={openSources}
+        onDownloadedForInstall={requestInstall}
       />
 
       <PatchInstallDialog
@@ -83,8 +97,8 @@ export function PatchesTab({ game, onGameUpdated }: PatchesTabProps) {
 
       <CustomPatchSourcesDialog
         open={sourcesOpen}
-        onClose={() => setSourcesOpen(false)}
-        onSaved={() => setFinderRevision((n) => n + 1)}
+        onClose={closeSources}
+        onSaved={refreshFinder}
       />
     </>
   );

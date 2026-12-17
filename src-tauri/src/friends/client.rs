@@ -17,18 +17,19 @@ fn retryable_query(method: &Method, path: &str) -> bool {
 }
 impl Api {
     pub fn new(config: &Config) -> CmdResult<Self> {
-        let mut builder = Client::builder()
-            .timeout(Duration::from_secs(30))
-            .connect_timeout(Duration::from_secs(8))
-            .redirect(reqwest::redirect::Policy::none());
-        if config.server_url.trim_end_matches('/') == Config::default().server_url {
-            builder = builder.no_proxy();
-        }
+        // The default server is contacted directly (no proxy); a custom server
+        // keeps reqwest's standard environment proxy behaviour. Both share one
+        // pooled client that is rebuilt when the app proxy changes.
+        let profile = if config.server_url.trim_end_matches('/') == Config::default().server_url {
+            crate::net::proxy::Profile::FriendsDirect
+        } else {
+            crate::net::proxy::Profile::FriendsCustom
+        };
+        let http = crate::net::proxy::shared(profile)
+            .map_err(|_| CmdError("FRIENDS_NETWORK: 无法建立连接".into()))?;
         Ok(Self {
             config: config.clone(),
-            http: builder
-                .build()
-                .map_err(|_| CmdError("FRIENDS_NETWORK: 无法建立连接".into()))?,
+            http,
         })
     }
     pub async fn request(
@@ -192,6 +193,12 @@ fn response_error(status: u16, value: &Value) -> CmdError {
         ("LIBRARY_BANNED", "该账号的游戏库已被管理员关闭或封禁")
     } else if auth_code == "FRIENDS_LIBRARY_CLOSED" || message.contains("FRIENDS_LIBRARY_CLOSED") {
         ("LIBRARY_CLOSED", "该账号的公开游戏库已被管理员强制关闭，请联系管理员处理")
+    } else if message.contains("FRIENDS_GAME_BLOCKED") {
+        ("GAME_BLOCKED", "该作品已被服务端限制公开，无法分享给好友")
+    } else if message.contains("FRIENDS_CUSTOM_GAME") {
+        ("CUSTOM_GAME", "自定义游戏或自定义封面作品不支持分享给好友")
+    } else if message.contains("FRIENDS_INTERACT_DISABLED") {
+        ("INTERACT_DISABLED", "对方已关闭接收好友推游与短句提醒")
     } else if message.contains("FRIENDS_UPGRADE_REQUIRED") {
         ("UPGRADE_REQUIRED", "请更新客户端后使用账号注销服务")
     } else if auth_code == "FRIENDS_UPDATE_REQUIRED" {
@@ -230,12 +237,19 @@ fn response_error(status: u16, value: &Value) -> CmdError {
         ("REQUEST", "好友申请已变化，请刷新后重试")
     } else if status == 401 || status == 403 {
         ("SESSION", "登录信息无效，请重新登录")
+    } else if status == 404 {
+        ("UNAVAILABLE", "当前服务版本未开放此接口 (404)")
     } else if (400..500).contains(&status) {
         ("INPUT", "请求未被接受，请检查账号、密码或服务配置")
     } else {
         ("NETWORK", "好友服务暂时不可用，请稍后重试")
     };
     CmdError(format!("FRIENDS_{kind}: {summary}"))
+}
+
+#[cfg(test)]
+pub(super) fn map_error_for_test(status: u16, value: &Value) -> CmdError {
+    response_error(status, value)
 }
 
 #[cfg(test)]
@@ -319,6 +333,13 @@ mod tests {
             assert!(error.0.starts_with(expected), "{code} -> {}", error.0);
             assert!(!error.0.contains("secret-upstream-detail"));
         }
+    }
+
+    #[test]
+    fn http_404_maps_to_unavailable_for_older_servers() {
+        let error = response_error(404, &json!({"message":"Not found"}));
+        assert!(error.0.starts_with("FRIENDS_UNAVAILABLE:"), "{}", error.0);
+        assert!(error.0.contains("404"), "{}", error.0);
     }
 
     #[tokio::test]

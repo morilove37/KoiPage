@@ -95,6 +95,9 @@ pub fn merge_into(primary: &mut MetadataDetail, secondary: MetadataDetail) {
     if primary.bangumi_id.is_none() {
         primary.bangumi_id = secondary.bangumi_id.clone();
     }
+    if primary.twodfan_id.is_none() {
+        primary.twodfan_id = secondary.twodfan_id.clone();
+    }
     // Age rating is a provider-wide fact, not a user preference: any source that
     // knows the game is adults-only should be able to force censorship on.
     if primary.nsfw.is_none() || secondary.nsfw == Some(true) {
@@ -311,6 +314,52 @@ mod tests {
 
         assert_eq!(primary.ratings.len(), 2);
         assert_eq!(primary.rating, Some(9.2), "bangumi should win after merging");
+    }
+
+    #[test]
+    fn merge_vndb_and_twodfan_preserves_both_ids_and_description_choices() {
+        use super::super::Provider;
+        let mut primary = MetadataDetail {
+            provider: Some(Provider::Vndb),
+            external_id: Some("v17".into()),
+            title: "Ever17 -the out of infinity-".into(),
+            title_original: Some("Ever17 -the out of infinity-".into()),
+            vndb_id: Some("v17".into()),
+            description: Some("English VNDB intro".into()),
+            description_lang: Some("en".into()),
+            description_source: Some(Provider::Vndb),
+            ratings: vec![rating("vndb", 8.5)],
+            rating: Some(8.5),
+            tags: vec!["Sci-fi".into()],
+            attribution: Some("VNDB".into()),
+            ..Default::default()
+        };
+        let secondary = MetadataDetail {
+            provider: Some(Provider::TwoDfan),
+            external_id: Some("234".into()),
+            title: "Ever17".into(),
+            title_zh: Some("时空轮回".into()),
+            twodfan_id: Some("234".into()),
+            description: Some("中文 2DFan 简介".into()),
+            description_lang: Some("zh".into()),
+            description_source: Some(Provider::TwoDfan),
+            ratings: vec![rating("2dfan", 9.0)],
+            tags: vec!["sci-fi".into(), "悬疑".into()],
+            attribution: Some("2DFan".into()),
+            ..Default::default()
+        };
+
+        merge_into(&mut primary, secondary);
+
+        assert_eq!(primary.vndb_id.as_deref(), Some("v17"));
+        assert_eq!(primary.twodfan_id.as_deref(), Some("234"));
+        assert_eq!(primary.title_zh.as_deref(), Some("时空轮回"));
+        assert_eq!(primary.description.as_deref(), Some("中文 2DFan 简介"));
+        assert_eq!(primary.description_source, Some(Provider::TwoDfan));
+        assert_eq!(primary.description_options.len(), 2);
+        assert_eq!(primary.tags, vec!["Sci-fi", "悬疑"]);
+        assert_eq!(primary.ratings.len(), 2);
+        assert_eq!(primary.attribution.as_deref(), Some("VNDB、2DFan"));
     }
 
     #[test]

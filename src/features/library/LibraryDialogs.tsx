@@ -1,5 +1,6 @@
-import { useTranslate, currentTranslate } from "@/lib/i18n";
+import { useTranslate } from "@/lib/i18n";
 import { lazy, Suspense, useMemo } from 'react';
+import { useStatusLabel } from '@/features/i18n/status-label';
 
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog, Dialog } from '@/components/ui/dialog';
@@ -9,15 +10,21 @@ import type { GameContextAction, GameContextActionId } from './context-menu';
 import { FolderGamePicker } from './FolderGamePicker';
 import { FolderMoveDialog } from './FolderMoveDialog';
 import type { LibraryFolder } from './folders';
-import LaunchDialog from '@/features/launch/LaunchDialog';
-import MetadataDialog from '@/features/metadata/MetadataDialog';
-import ScanDialog from '@/features/scan/ScanDialog';
-import BatchImportDialog from '@/features/scan/BatchImportDialog';
 import type { PendingImport } from '@/features/scan/BatchImportDialog';
-import { GAME_STATUSES, GAME_STATUS_LABELS } from '@/types/game';
+import type { MetadataIdLookup } from '@/features/metadata/id-lookup';
+import { GAME_STATUSES } from '@/types/game';
 import type { Game, GameInput } from '@/types/game';
 
 const ShareDialog = lazy(() => import('@/features/share/ShareDialog'));
+/**
+ * 低频弹窗按需加载：启动器、元数据抓取/编辑、扫描与批量导入各带着自己的表单、
+ * 网络与解析逻辑，只有真正打开时才值得进入主入口 chunk。懒加载后组件仍接收
+ * 同样的 props，只是首次打开要多等一个 chunk。
+ */
+const LaunchDialog = lazy(() => import('@/features/launch/LaunchDialog'));
+const MetadataDialog = lazy(() => import('@/features/metadata/MetadataDialog'));
+const ScanDialog = lazy(() => import('@/features/scan/ScanDialog'));
+const BatchImportDialog = lazy(() => import('@/features/scan/BatchImportDialog'));
 
 /** The context-menu snapshot the page took when the menu was opened. */
 export interface LibraryContextMenuSnapshot {
@@ -50,7 +57,7 @@ export interface LibraryDialogsProps {
   onScanConfirmed: (
     games: GameInput[],
     mode: 'manual' | 'automatic',
-    options?: { initialManual?: boolean },
+    options?: { initialManual?: boolean; initialIds?: MetadataIdLookup },
   ) => void;
 
   pickerFolder: LibraryFolder | null;
@@ -73,6 +80,7 @@ export interface LibraryDialogsProps {
   metadataKey: string;
   /** Whether the queued item skips online search and opens manual entry. */
   metadataManual: boolean;
+  metadataInitialIds?: MetadataIdLookup;
   importProgressLabel: string;
   onFinishMetadataStep: () => void;
   onMetadataCreated: (game: Game) => void;
@@ -95,22 +103,31 @@ export interface LibraryDialogsProps {
   onCancelDelete: () => void;
 }
 
-const KEYBOARD_HELP: ReadonlyArray<readonly [string, string]> = [
-  ['← / →', currentTranslate("libraryDialogs.previousNextGame")],
-  ['↑ / ↓', currentTranslate("libraryDialogs.previousNextRowPreviousNextGame")],
-  ['Page Up / Page Down', currentTranslate("libraryDialogs.backForwardTenGames")],
-  ['Home / End', currentTranslate("libraryDialogs.firstLastGame")],
-  ['Enter', currentTranslate("libraryDialogs.openDetails")],
-  ['/', currentTranslate("libraryDialogs.focusSearch")],
-  ['Shift + F', currentTranslate("libraryDialogs.toggleFilters")],
-  ['L', currentTranslate("libraryDialogs.launchWithSavedProfile")],
-  ['F', currentTranslate("libraryDialogs.toggleFavorite")],
-  ['X', currentTranslate("libraryDialogs.selectThisGameAndEnterMulti")],
-  ['Ctrl / Cmd + A', currentTranslate("libraryDialogs.selectAllFilteredGamesInMulti")],
-  ['1 – 6', currentTranslate("libraryDialogs.setStatusTo", { count: GAME_STATUSES.map((status) => GAME_STATUS_LABELS[status]).join(' / ') })],
-  ['Esc', currentTranslate("libraryDialogs.exitMultiSelectOrClearKeyboard")],
-  [currentTranslate("libraryDialogs.orF1"), currentTranslate("libraryDialogs.showThisHelp")],
-];
+/**
+ * 快捷键速查表在渲染时按当前语言现算，而不是模块加载时冻结一份——
+ * 那样切换语言后弹窗内容仍是旧语种，直到整页刷新。
+ */
+function keyboardHelpRows(
+  t: (key: string, params?: Record<string, string | number>) => string,
+  statusLabelOf: (status: (typeof GAME_STATUSES)[number]) => string,
+): ReadonlyArray<readonly [string, string]> {
+  return [
+    ['← / →', t("libraryDialogs.previousNextGame")],
+    ['↑ / ↓', t("libraryDialogs.previousNextRowPreviousNextGame")],
+    ['Page Up / Page Down', t("libraryDialogs.backForwardTenGames")],
+    ['Home / End', t("libraryDialogs.firstLastGame")],
+    ['Enter', t("libraryDialogs.openDetails")],
+    ['/', t("libraryDialogs.focusSearch")],
+    ['Shift + F', t("libraryDialogs.toggleFilters")],
+    ['L', t("libraryDialogs.launchWithSavedProfile")],
+    ['F', t("libraryDialogs.toggleFavorite")],
+    ['X', t("libraryDialogs.selectThisGameAndEnterMulti")],
+    ['Alt / Cmd + A', t("libraryDialogs.selectAllFilteredGamesInMulti")],
+    ['1 – 6', t("libraryDialogs.setStatusTo", { count: GAME_STATUSES.map((status) => statusLabelOf(status)).join(' / ') })],
+    ['Esc', t("libraryDialogs.exitMultiSelectOrClearKeyboard")],
+    [t("libraryDialogs.orF1"), t("libraryDialogs.showThisHelp")],
+  ];
+}
 
 /**
  * Every dialog the library can open, mounted from one place so the page body
@@ -149,6 +166,7 @@ export function LibraryDialogs({
   metadataGame,
   metadataKey,
   metadataManual,
+  metadataInitialIds,
   importProgressLabel,
   onFinishMetadataStep,
   onMetadataCreated,
@@ -167,14 +185,21 @@ export function LibraryDialogs({
   onCancelDelete,
 }: LibraryDialogsProps) {
   const t = useTranslate();
-  const existingTitles = useMemo(() => {
+  const statusLabelOf = useStatusLabel();
+  const keyboardHelpRowsForRender = useMemo(
+    () => keyboardHelpRows(t, statusLabelOf),
+    [t, statusLabelOf],
+  );
+  // 弹窗关着时直接返回空数组，不遍历整库 games；只有打开扫描弹窗时才收集现有标题。
+  const scanTitles = useMemo(() => {
+    if (!scanOpen) return [];
     const titles: string[] = [];
     for (const game of games) {
       if (game.title.trim()) titles.push(game.title);
       if (game.originalTitle?.trim()) titles.push(game.originalTitle);
     }
     return titles;
-  }, [games]);
+  }, [scanOpen, games]);
 
   return (
     <>
@@ -189,26 +214,39 @@ export function LibraryDialogs({
         />
       ) : null}
       {launchGame ? (
-        <LaunchDialog open game={launchGame} onClose={onCloseLaunch} onLaunched={onLaunched} />
+        <Suspense fallback={null}>
+          <LaunchDialog open game={launchGame} onClose={onCloseLaunch} onLaunched={onLaunched} />
+        </Suspense>
       ) : null}
       {metadataEditGame ? (
-        <MetadataDialog
-          open
-          gameId={metadataEditGame.id}
-          installPath={metadataEditGame.installPath}
-          initialQuery={metadataEditGame.title}
-          onClose={onCloseMetadataEdit}
-          onApplied={onMetadataApplied}
-        />
+        <Suspense fallback={null}>
+          <MetadataDialog
+            open
+            gameId={metadataEditGame.id}
+            installPath={metadataEditGame.installPath}
+            initialQuery={metadataEditGame.title}
+            savedIds={{
+              vndbId: metadataEditGame.vndbId ?? undefined,
+              twodfanId: metadataEditGame.twodfanId ?? undefined,
+            }}
+            onClose={onCloseMetadataEdit}
+            onApplied={onMetadataApplied}
+          />
+        </Suspense>
       ) : null}
 
-      <ScanDialog
-        open={scanOpen}
-        onClose={onCloseScan}
-        onConfirmed={onScanConfirmed}
-        initialPaths={pendingScanPaths ?? undefined}
-        existingTitles={existingTitles}
-      />
+      {scanOpen ? (
+        <Suspense fallback={<p role="status" className="text-xs text-muted-foreground">{t("libraryDialogs.loadingScanDialog")}</p>}>
+          <ScanDialog
+            open={scanOpen}
+            onClose={onCloseScan}
+            onConfirmed={onScanConfirmed}
+            initialPaths={pendingScanPaths ?? undefined}
+            existingTitles={scanTitles}
+            existingGames={games}
+          />
+        </Suspense>
+      ) : null}
       {pickerFolder ? (
         <FolderGamePicker
           key={pickerFolder.id}
@@ -236,29 +274,34 @@ export function LibraryDialogs({
       ) : null}
 
       {metadataGame ? (
-        <MetadataDialog
-          key={metadataKey}
-          open
-          draft={metadataGame}
-          draftKey={metadataKey}
-          installPath={metadataGame.installPath}
-          initialQuery={metadataGame.title}
-          autoSearchOnOpen={!metadataManual && Boolean(metadataGame.title.trim())}
-          initialMode={metadataManual ? 'manual' : 'search'}
-          progressLabel={importProgressLabel}
-          onClose={onFinishMetadataStep}
-          onCreated={onMetadataCreated}
-          onCancelBatch={onCancelMetadataBatch}
-        />
+        <Suspense fallback={<p role="status" className="text-xs text-muted-foreground">{t("libraryDialogs.loadingMetadataDialog")}</p>}>
+          <MetadataDialog
+            key={metadataKey}
+            open
+            draft={metadataGame}
+            draftKey={metadataKey}
+            installPath={metadataGame.installPath}
+            initialQuery={metadataGame.title}
+            initialIds={metadataInitialIds}
+            autoSearchOnOpen={!metadataManual && !metadataInitialIds && Boolean(metadataGame.title.trim())}
+            initialMode={metadataManual ? 'manual' : 'search'}
+            progressLabel={importProgressLabel}
+            onClose={onFinishMetadataStep}
+            onCreated={onMetadataCreated}
+            onCancelBatch={onCancelMetadataBatch}
+          />
+        </Suspense>
       ) : null}
 
       {batchDrafts ? (
-        <BatchImportDialog
-          drafts={batchDrafts}
-          onFinished={onBatchFinished}
-          onClose={onCloseBatch}
-          onManual={onBatchManual}
-        />
+        <Suspense fallback={<p role="status" className="text-xs text-muted-foreground">{t("libraryDialogs.loadingBatchImportDialog")}</p>}>
+          <BatchImportDialog
+            drafts={batchDrafts}
+            onFinished={onBatchFinished}
+            onClose={onCloseBatch}
+            onManual={onBatchManual}
+          />
+        </Suspense>
       ) : null}
 
       {/*
@@ -278,7 +321,7 @@ export function LibraryDialogs({
         }
       >
         <dl className="grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-2 text-sm">
-          {KEYBOARD_HELP.map(([keys, meaning]) => (
+          {keyboardHelpRowsForRender.map(([keys, meaning]) => (
             <div key={keys} className="contents">
               <dt className="justify-self-end whitespace-nowrap rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-xs">{keys}</dt>
               <dd className="text-muted-foreground">{meaning}</dd>

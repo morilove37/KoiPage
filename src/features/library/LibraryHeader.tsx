@@ -1,6 +1,12 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { CSSProperties } from "react";
+import { createPortal } from "react-dom";
+
 import { useTranslate } from "@/lib/i18n";
-import { Button, buttonClassName } from '@/components/ui/button';
+import { Button } from '@/components/ui/button';
 import { GeometryIcon } from '@/components/ui/geometry-icon';
+import { getGlassPortalTarget } from '@/components/ui/glass-theme';
+import { PageHeader } from '@/components/ui/page-header';
 import { cn } from '@/lib/utils';
 
 /**
@@ -9,6 +15,11 @@ import { cn } from '@/lib/utils';
  * 只放三样东西：标题（含结果数副标题）、添加游戏、以及收进「更多」的
  * 低频动作。视图切换和筛选都下移到 {@link LibraryFilterBar} 的第二行，
  * 这样打开库页时第一屏看到的是游戏而不是一整排按钮。
+ *
+ * A4：页头统一由 {@link PageHeader} 渲染；「更多」菜单 Portal 到 document.body，
+ * 使用 `lg-popover`（玻璃主题下为 `--glass-strong` + 强调模糊），避免被吸顶
+ * 页头或滚动容器的层叠/裁剪上下文截断；外部 pointerdown、Escape、滚动与尺寸
+ * 变化都会关闭或重新定位。
  */
 export interface LibraryHeaderProps {
   folderPage: boolean;
@@ -24,12 +35,36 @@ export interface LibraryHeaderProps {
   folderBusy: boolean;
   selectMode: boolean;
   visibleCount: number;
+  creditsSyncBusy?: boolean;
+  creditsSyncLabel?: string;
   onAddGame: () => void;
   onShare: () => void;
   onEnterSelectMode: () => void;
   onExitSelectMode: () => void;
   onKeyboardHelp: () => void;
+  onSyncCredits?: () => void;
   onReload: () => void;
+}
+
+const MENU_WIDTH = 192;
+const VIEWPORT_MARGIN = 8;
+
+/** 计算 Portal 菜单相对触发按钮的固定定位坐标（右对齐，视口不足时向左/向上翻转）。 */
+export function computeAnchoredMenuPosition(
+  trigger: { left: number; right: number; top: number; bottom: number; width: number },
+  menuWidth: number,
+  menuHeight: number,
+  viewport: { width: number; height: number },
+): { left: number; top: number } {
+  let left = trigger.right - menuWidth;
+  if (left + menuWidth > viewport.width - VIEWPORT_MARGIN) left = viewport.width - VIEWPORT_MARGIN - menuWidth;
+  if (left < VIEWPORT_MARGIN) left = VIEWPORT_MARGIN;
+  let top = trigger.bottom + 4;
+  if (top + menuHeight > viewport.height - VIEWPORT_MARGIN) {
+    const above = trigger.top - 4 - menuHeight;
+    top = above >= VIEWPORT_MARGIN ? above : Math.max(VIEWPORT_MARGIN, viewport.height - VIEWPORT_MARGIN - menuHeight);
+  }
+  return { left: Math.round(left), top: Math.round(top) };
 }
 
 export function LibraryHeader({
@@ -44,114 +79,204 @@ export function LibraryHeader({
   folderBusy,
   selectMode,
   visibleCount,
+  creditsSyncBusy,
+  creditsSyncLabel,
   onAddGame,
   onShare,
   onEnterSelectMode,
   onExitSelectMode,
   onKeyboardHelp,
+  onSyncCredits,
   onReload,
 }: LibraryHeaderProps) {
   const t = useTranslate();
   const canAddGame = !customFolderView || customMode === 'games' || customMode === 'mixed';
   const busy = loading || refreshing;
 
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [menuPosition, setMenuPosition] = useState<{ left: number; top: number } | null>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  const closeMenu = useCallback((restoreFocus = false) => {
+    setMenuOpen(false);
+    setMenuPosition(null);
+    if (restoreFocus) triggerRef.current?.focus();
+  }, []);
+
+  const updatePosition = useCallback(() => {
+    const trigger = triggerRef.current;
+    if (!trigger) return;
+    const rect = trigger.getBoundingClientRect();
+    const height = menuRef.current?.offsetHeight ?? 196;
+    setMenuPosition(
+      computeAnchoredMenuPosition(
+        { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width },
+        MENU_WIDTH,
+        height,
+        { width: window.innerWidth, height: window.innerHeight },
+      ),
+    );
+  }, []);
+
+  // 打开后测量实际菜单高度并居中定位；重排完成前以 estimated 高度兜底。
+  useLayoutEffect(() => {
+    if (!menuOpen) return;
+    updatePosition();
+  }, [menuOpen, updatePosition]);
+
+  // 外部 pointerdown 关闭；菜单或触发器内部的按下不关闭。
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target instanceof Node ? event.target : null;
+      if (!target) return;
+      if (menuRef.current?.contains(target) || triggerRef.current?.contains(target)) return;
+      closeMenu();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeMenu(true);
+      }
+    };
+    const onViewportChange = () => updatePosition();
+    const onBlur = () => closeMenu();
+    const onScroll = (event: Event) => {
+      const target = event.target;
+      if (target instanceof Node && menuRef.current?.contains(target)) return;
+      if (target === document) return;
+      closeMenu();
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('resize', onViewportChange);
+    window.addEventListener('blur', onBlur);
+    document.addEventListener('scroll', onScroll, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('resize', onViewportChange);
+      window.removeEventListener('blur', onBlur);
+      document.removeEventListener('scroll', onScroll, true);
+    };
+  }, [menuOpen, closeMenu, updatePosition]);
+
+  const portalTarget = typeof document !== 'undefined' ? getGlassPortalTarget() : null;
+  const runAndClose = (action: () => void) => {
+    closeMenu(true);
+    action();
+  };
+  const style: CSSProperties | undefined = menuPosition
+    ? { position: 'fixed', left: menuPosition.left, top: menuPosition.top, width: MENU_WIDTH, zIndex: 80 }
+    : { position: 'fixed', left: 0, top: 0, width: MENU_WIDTH, zIndex: 80, visibility: 'hidden' };
+
   return (
-    <header className="page-header -mx-6 -mt-4 -mb-1 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-6 pt-4 pb-3">
-      <div className={cn('min-w-0', folderPage ? 'flex-1' : 'flex-1')}>
-        <h1
-          className="flex min-w-0 items-start gap-2 text-xl font-bold tracking-tight"
-          title={title}
-        >
-          {folderPage ? <GeometryIcon name="folder" className="mt-1 size-5 shrink-0 text-primary" /> : null}
-          <span className="min-w-0 break-words [overflow-wrap:anywhere]">{title}</span>
-        </h1>
-        <p className="text-xs text-muted-foreground">{subtitle}</p>
-      </div>
+    <PageHeader
+      title={title}
+      description={subtitle}
+      icon={folderPage ? <GeometryIcon name="folder" className="size-5 shrink-0 text-primary" /> : null}
+      actionsClassName="gap-2"
+      actions={
+        <>
+          {!folderOverview ? (
+            selectMode ? (
+              <Button variant="outline" onClick={onExitSelectMode}>{t("libraryHeader.exitMultiSelect")} </Button>
+            ) : (
+              <Button
+                variant="outline"
+                onClick={onEnterSelectMode}
+                disabled={visibleCount === 0}
+                title={visibleCount === 0 ? t("libraryHeader.noGamesAvailableToSelect") : t("libraryHeader.enterMultiSelectForBulkActions")}
+              >{t("libraryHeader.multiSelect")} </Button>
+            )
+          ) : null}
 
-      <div className="flex shrink-0 items-center gap-2">
-        {!folderOverview ? (
-          selectMode ? (
-            <Button variant="outline" onClick={onExitSelectMode}>{t("libraryHeader.exitMultiSelect")} </Button>
-          ) : (
-            <Button
-              variant="outline"
-              onClick={onEnterSelectMode}
-              disabled={visibleCount === 0}
-              title={visibleCount === 0 ? t("libraryHeader.noGamesAvailableToSelect") : t("libraryHeader.enterMultiSelectForBulkActions")}
-            >{t("libraryHeader.multiSelect")} </Button>
-          )
-        ) : null}
+          {canAddGame ? (
+            <Button onClick={onAddGame}>
+              <svg viewBox="0 0 24 24" aria-hidden="true" className="size-4" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round">
+                <path d="M12 5v14M5 12h14" />
+              </svg>{t("libraryEmptyState.addGame")} </Button>
+          ) : null}
 
-        {canAddGame ? (
-          <Button onClick={onAddGame}>
-            <svg viewBox="0 0 24 24" aria-hidden="true" className="size-4" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round">
-              <path d="M12 5v14M5 12h14" />
-            </svg>{t("libraryEmptyState.addGame")} </Button>
-        ) : null}
-
-        <details
-          className="group relative z-20"
-          onBlur={(event) => {
-            if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
-          }}
-          onKeyDown={(event) => {
-            if (event.key === 'Escape' && event.currentTarget.open) {
-              event.currentTarget.open = false;
-              event.currentTarget.querySelector('summary')?.focus();
-            }
-          }}
-        >
-          <summary
+          <Button
+            ref={triggerRef}
+            type="button"
+            variant="outline"
+            size="icon"
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            aria-controls="library-header-more-menu"
             aria-label={t("detailHeader.moreActions")}
             title={t("detailHeader.moreActions")}
-            className={buttonClassName({
-              variant: 'outline',
-              size: 'icon',
-              className:
-                'w-10 cursor-pointer list-none rounded-xl text-sm font-semibold [&::-webkit-details-marker]:hidden',
-            })}
+            className="w-10 rounded-xl text-sm font-semibold"
+            onClick={() => {
+              if (menuOpen) closeMenu();
+              else {
+                setMenuOpen(true);
+                setMenuPosition(null);
+              }
+            }}
           >
             ···
-          </summary>
-          <div className="absolute right-0 top-full mt-1 grid w-40 gap-1 rounded-lg border border-border bg-background p-1.5 text-foreground shadow-lg [.glass_&]:border-glass-border [.glass_&]:bg-glass-strong [.glass_&]:shadow-glass-lg [.glass_&]:backdrop-blur-[var(--glass-blur)] [.glass_&]:backdrop-saturate-150">
-            {!folderOverview ? (
-              <Button
-                size="sm"
-                variant="ghost"
-                className="justify-start"
-                disabled={loading}
-                onClick={(event) => {
-                  event.currentTarget.closest('details')?.removeAttribute('open');
-                  onShare();
-                }}
-              >{t("libraryHeader.shareActivity")} </Button>
-            ) : null}
-            {!folderOverview ? (
-              <Button
-                size="sm"
-                variant="ghost"
-                className="justify-start"
-                title={t("libraryHeader.keyboardShortcutsAlsoAvailableWith")}
-                onClick={(event) => {
-                  event.currentTarget.closest('details')?.removeAttribute('open');
-                  onKeyboardHelp();
-                }}
-              >{t("libraryHeader.keyboardShortcuts")} </Button>
-            ) : null}
+          </Button>
+        </>
+      }
+    >
+      {menuOpen && portalTarget ? createPortal(
+        <div
+          ref={menuRef}
+          id="library-header-more-menu"
+          role="menu"
+          aria-label={t("detailHeader.moreActions")}
+          data-library-header-menu=""
+          className={cn(
+            'lg-popover grid gap-1 rounded-lg border border-border p-1.5 shadow-lg',
+          )}
+          style={style}
+        >
+          {!folderOverview ? (
             <Button
               size="sm"
               variant="ghost"
+              role="menuitem"
               className="justify-start"
-              disabled={folderBusy}
-              loading={busy}
-              onClick={(event) => {
-                event.currentTarget.closest('details')?.removeAttribute('open');
-                onReload();
-              }}
-            >{t("common.refresh")} </Button>
-          </div>
-        </details>
-      </div>
-    </header>
+              disabled={loading}
+              onClick={() => runAndClose(onShare)}
+            >{t("libraryHeader.shareActivity")} </Button>
+          ) : null}
+          {!folderOverview ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              role="menuitem"
+              className="justify-start"
+              title={t("libraryHeader.keyboardShortcutsAlsoAvailableWith")}
+              onClick={() => runAndClose(onKeyboardHelp)}
+            >{t("libraryHeader.keyboardShortcuts")} </Button>
+          ) : null}
+          {!folderOverview && onSyncCredits ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              role="menuitem"
+              className="justify-start"
+              disabled={creditsSyncBusy}
+              onClick={() => runAndClose(onSyncCredits)}
+            >{creditsSyncBusy && creditsSyncLabel ? creditsSyncLabel : t("libraryHeader.syncPeople")}</Button>
+          ) : null}
+          <Button
+            size="sm"
+            variant="ghost"
+            role="menuitem"
+            className="justify-start"
+            disabled={folderBusy}
+            loading={busy}
+            onClick={() => runAndClose(onReload)}
+          >{t("common.refresh")} </Button>
+        </div>,
+        portalTarget,
+      ) : null}
+    </PageHeader>
   );
 }

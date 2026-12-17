@@ -1,7 +1,9 @@
 import {requestEmailProof} from './email-verification';
 import {invoke} from '@/lib/logging';
 import {initDatabase} from '@/lib/db';
-import type {FriendsStatus,Privacy,Snapshot,HideableGame,FriendProfile,ProfileFilters,UserSearchResult,FriendRelation,FriendHistory,HistorySession,CoverStatus,SharedLibraryGame,TitleState,TitleBadgeState,TitleClaimResult,FriendTitle} from './types';
+import type {FriendsStatus,Privacy,Snapshot,HideableGame,FriendProfile,ProfileFilters,UserSearchResult,FriendRelation,FriendHistory,HistorySession,CoverStatus,SharedLibraryGame,TitleState,TitleBadgeState,TitleClaimResult,FriendTitle,InteractionKind,InteractionFilter,InteractionInbox,ShareableGame} from './types';
+import {validPhraseCode} from './phrases';
+import {parseInteractionInbox,parseShareable,interactionError} from './interaction-model';
 import type {RegistrationConsentValue} from '@/features/legal/consent';
 import type {MailFilter,Mailbox} from './types';
 import {parseMailbox} from './mailbox-model';
@@ -88,8 +90,8 @@ export async function friendsRequestUser(target:string):Promise<{status:string}>
   return{status:isRecord(value)&&typeof value.status==='string'?value.status:'pending'};
 }
 export type ReportReason='cover'|'content'|'other';
-export async function friendsReport(input:{target:string;gameKey?:string|null;reason:ReportReason;detail?:string|null}):Promise<{duplicate:boolean}>{
-  const value=await call<unknown>('friends_report',{target:input.target,gameKey:input.gameKey??null,reason:input.reason,detail:input.detail??null});
+export async function friendsReport(input:{target:string;gameKey?:string|null;reason:ReportReason;detail?:string|null;interactionId?:string|null}):Promise<{duplicate:boolean}>{
+  const value=await call<unknown>('friends_report',{target:input.target,gameKey:input.gameKey??null,reason:input.reason,detail:input.detail??null,interactionId:input.interactionId??null});
   return{duplicate:isRecord(value)&&value.duplicate===true};
 }
 export async function friendsHistory({target,days=7}:{target:string;days?:number}):Promise<FriendHistory>{
@@ -125,4 +127,25 @@ export async function friendsCoverStatus():Promise<CoverStatus[]>{
 }
 export async function friendsVerifyCover(input:{gameId:number;verified:boolean}):Promise<void>{
   await call<unknown>('friends_verify_cover',{gameId:input.gameId,verified:input.verified});
+}
+
+// ── 好友互推与固定短句（零自由文本）────────────────────────────────────────────
+export async function friendsShareableGames():Promise<ShareableGame[]>{
+  try{return parseShareable(await call<unknown>('friends_shareable_games'));}catch(cause){throw interactionError(cause);}
+}
+export async function friendsInteractSend(input:{target:string;kind:InteractionKind;phraseCode?:string|null;gameId?:number|null}):Promise<{id:string|null;createdAt:string|null}>{
+  if(input.kind==='phrase'&&!validPhraseCode('phrase',input.phraseCode))throw Error('不支持的互动内容');
+  if(input.kind==='game_share'&&!validPhraseCode('game_share',input.phraseCode??null))throw Error('不支持的互动内容');
+  if(input.kind==='game_share'&&!(typeof input.gameId==='number'&&Number.isSafeInteger(input.gameId)&&input.gameId>0))throw Error('请选择要分享的游戏');
+  try{
+    const value=await call<unknown>('friends_interact_send',{target:input.target,kind:input.kind,phraseCode:input.kind==='phrase'?input.phraseCode??null:input.phraseCode??null,gameId:input.kind==='game_share'?input.gameId:null});
+    const record=isRecord(value)?value:{};
+    return{id:text(record.id),createdAt:text(record.createdAt)};
+  }catch(cause){throw interactionError(cause);}
+}
+export async function friendsInteract(action:'list'|'read'|'read_friend'|'read_all'='list',id:string|null=null,friend:string|null=null,filter:InteractionFilter='all',offset=0):Promise<InteractionInbox>{
+  try{
+    const value=await call<unknown>('friends_interact',{action,id:action==='read'?id:null,friend:action==='read'||action==='read_friend'?friend:null,filter,offset});
+    return parseInteractionInbox(value);
+  }catch(cause){throw interactionError(cause);}
 }

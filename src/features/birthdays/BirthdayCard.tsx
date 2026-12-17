@@ -8,7 +8,8 @@ import { BirthdayDetailDialog, BirthdayListDialog, BirthdayRow } from './Birthda
 import { useBirthdays, useLocalBirthdayDay } from './useBirthdays';
 
 export function BirthdayCard({ games }: { games: Game[] }) {
-  const libraryKey = JSON.stringify(games.map(g => [g.id, g.vndbId, g.bangumiId]));
+  // 只有收藏列表的身份（id / 外部 id）变化时才换 key；同一列表重渲染不触发重新订阅。
+  const libraryKey = useMemo(() => JSON.stringify(games.map(g => [g.id, g.vndbId, g.bangumiId])), [games]);
   const { snapshot, error, starting, refresh, sync, cancel } = useBirthdays(libraryKey);
   const now = useLocalBirthdayDay();
   const [listOpen, setListOpen] = useState(false);

@@ -26,13 +26,12 @@ use crate::commands::error::{CmdError, CmdResult};
 pub const ENABLED_KEY: &str = "global_hotkey_enabled";
 pub const SPEC_KEY: &str = "global_hotkey_spec";
 
-/// `Ctrl+Alt+K` — unlikely to collide with a game's own hotkeys.
-pub const DEFAULT_SPEC: &str = "Ctrl+Alt+K";
+/// `Alt+Shift+K` — unlikely to collide with a game's own hotkeys.
+pub const DEFAULT_SPEC: &str = "Alt+Shift+K";
 
 /// Modifier bits, mirroring the Win32 `MOD_*` constants so the parser stays
 /// testable on any platform.
 const MOD_ALT: u32 = 0x0001;
-const MOD_CONTROL: u32 = 0x0002;
 const MOD_SHIFT: u32 = 0x0004;
 const MOD_WIN: u32 = 0x0008;
 /// Held keys must not repeat, or holding the combination would flicker the window.
@@ -71,7 +70,26 @@ const NAMED: &[(&str, u32, &str)] = &[
     ("RIGHT", 0x27, "Right"),
 ];
 
-/// Parse `Ctrl+Alt+K` into modifier bits and a virtual-key code.
+/// Preserve the main key of older shortcuts without triggering game skip.
+pub(super) fn migrate_spec(spec: String) -> String {
+    let mut changed = false;
+    let parts: Vec<_> = spec.split('+').map(|part| {
+        if matches!(part.trim().to_ascii_uppercase().as_str(), "CTRL" | "CONTROL") {
+            changed = true;
+            "Alt+Shift"
+        } else {
+            part
+        }
+    }).collect();
+    if changed {
+        if let Ok(key) = parse(&parts.join("+")) {
+            return describe(key.modifiers, key.display);
+        }
+    }
+    spec
+}
+
+/// Parse `Alt+Shift+K` into modifier bits and a virtual-key code.
 ///
 /// A modifier is mandatory: a bare key would swallow that key everywhere in
 /// Windows, including inside games.
@@ -91,7 +109,7 @@ pub fn parse(spec: &str) -> CmdResult<Hotkey> {
         seen += 1;
         let upper = part.to_ascii_uppercase();
         match upper.as_str() {
-            "CTRL" | "CONTROL" => { modifiers |= MOD_CONTROL; continue; }
+            "CTRL" | "CONTROL" => return Err(CmdError("请使用 Alt、Shift 或 Win，避免 Ctrl 触发游戏快进".into())),
             "ALT" => { modifiers |= MOD_ALT; continue; }
             "SHIFT" => { modifiers |= MOD_SHIFT; continue; }
             "WIN" | "META" | "SUPER" | "CMD" => { modifiers |= MOD_WIN; continue; }
@@ -106,7 +124,7 @@ pub fn parse(spec: &str) -> CmdResult<Hotkey> {
         return Err(CmdError("快捷键不能为空".into()));
     }
     if modifiers == 0 {
-        return Err(CmdError("全局快捷键至少需要一个修饰键（Ctrl、Alt、Shift 或 Win）".into()));
+        return Err(CmdError("全局快捷键至少需要一个修饰键（Alt、Shift 或 Win）".into()));
     }
     let (key, display) = key.ok_or_else(|| CmdError(format!("「{raw}」缺少主键")))?;
     Ok(Hotkey { modifiers: modifiers | MOD_NOREPEAT, key, display })
@@ -163,7 +181,6 @@ const FKEYS: &[&str] = &[
 /// Human-readable modifier order for the canonical string.
 pub fn describe(modifiers: u32, key: &str) -> String {
     let mut parts: Vec<&str> = Vec::new();
-    if modifiers & MOD_CONTROL != 0 { parts.push("Ctrl"); }
     if modifiers & MOD_ALT != 0 { parts.push("Alt"); }
     if modifiers & MOD_SHIFT != 0 { parts.push("Shift"); }
     if modifiers & MOD_WIN != 0 { parts.push("Win"); }
@@ -298,6 +315,7 @@ pub async fn hotkey_get(app: AppHandle, state: tauri::State<'_, HotkeyState>) ->
         .map(|value| value == "true").unwrap_or(false);
     let spec = super::settings::settings_get_impl(&db, SPEC_KEY).await?
         .filter(|value| !value.trim().is_empty())
+        .map(super::hotkey::migrate_spec)
         .unwrap_or_else(|| DEFAULT_SPEC.to_string());
     let error = state.0.lock().ok().and_then(|slot| slot.1.clone());
     Ok(HotkeySettings { enabled, spec, error })
@@ -331,6 +349,7 @@ pub fn spawn_startup(app: AppHandle) {
             .map(|value| value == "true").unwrap_or(false);
         if !enabled { return; }
         let spec = super::settings::settings_get_impl(&db, SPEC_KEY).await.ok().flatten()
+            .map(super::hotkey::migrate_spec)
             .unwrap_or_else(|| DEFAULT_SPEC.to_string());
         let state = app.state::<HotkeyState>();
         if let Err(error) = apply(&app, &state, true, &spec) {
@@ -344,19 +363,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn migrate_old_shortcuts() {
+        assert_eq!(migrate_spec("Ctrl+Alt+K".into()), DEFAULT_SPEC);
+        assert_eq!(migrate_spec("Control + F6".into()), "Alt+Shift+F6");
+        assert_eq!(migrate_spec("Win+B".into()), "Win+B");
+        assert!(parse("Ctrl+K").is_err());
+    }
+
+    #[test]
     fn a_full_combination_parses_to_bits_and_a_key() {
-        let hotkey = parse("Ctrl+Alt+K").unwrap();
+        let hotkey = parse("Alt+Shift+K").unwrap();
         assert_eq!(hotkey.key, 0x4B);
-        assert_eq!(hotkey.modifiers & MOD_CONTROL, MOD_CONTROL);
+        assert_eq!(hotkey.modifiers & MOD_SHIFT, MOD_SHIFT);
         assert_eq!(hotkey.modifiers & MOD_ALT, MOD_ALT);
         assert_eq!(hotkey.modifiers & MOD_NOREPEAT, MOD_NOREPEAT);
-        assert_eq!(describe(hotkey.modifiers, hotkey.display), "Ctrl+Alt+K");
+        assert_eq!(describe(hotkey.modifiers, hotkey.display), "Alt+Shift+K");
     }
 
     #[test]
     fn modifiers_are_case_insensitive_and_order_free() {
         assert_eq!(parse("alt+shift+f5").unwrap().key, 0x74);
-        assert_eq!(parse("SHIFT+CTRL+WIN+M").unwrap().key, 0x4D);
+        assert_eq!(parse("SHIFT+WIN+M").unwrap().key, 0x4D);
         assert_eq!(parse(" Win + Space ").unwrap().key, 0x20);
     }
 
@@ -368,24 +395,24 @@ mod tests {
 
     #[test]
     fn two_main_keys_are_refused() {
-        assert!(parse("Ctrl+K+L").is_err());
+        assert!(parse("Alt+K+L").is_err());
     }
 
     #[test]
     fn unknown_keys_are_refused_with_a_hint() {
-        let error = parse("Ctrl+F25").unwrap_err();
+        let error = parse("Alt+F25").unwrap_err();
         assert!(error.0.contains("不受支持"));
     }
 
     #[test]
     fn function_keys_cover_the_whole_row() {
-        assert_eq!(parse("Ctrl+F1").unwrap().key, 0x70);
-        assert_eq!(parse("Ctrl+F24").unwrap().key, 0x87);
+        assert_eq!(parse("Alt+F1").unwrap().key, 0x70);
+        assert_eq!(parse("Alt+F24").unwrap().key, 0x87);
     }
 
     #[test]
     fn describe_orders_modifiers_consistently() {
-        let bits = MOD_SHIFT | MOD_ALT | MOD_CONTROL | MOD_WIN;
-        assert_eq!(describe(bits, "K"), "Ctrl+Alt+Shift+Win+K");
+        let bits = MOD_SHIFT | MOD_ALT | MOD_WIN;
+        assert_eq!(describe(bits, "K"), "Alt+Shift+Win+K");
     }
 }

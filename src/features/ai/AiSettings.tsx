@@ -38,7 +38,7 @@ export function AiSettings() {
   }
   const disabled = busy || loading;
   return <div className="space-y-4">
-    <p className="text-sm leading-relaxed text-muted-foreground">填写支持工具调用的兼容 Chat Completions 接口。AI 可查询游戏，修改标题、开发商、发售日期、评分和简介（包括翻译后直接替换），也可修改状态和收藏、添加标签、打开详情和启动游戏。资料修改按你的明确指令直接保存。</p>
+    <p className="text-sm leading-relaxed text-muted-foreground">填写支持工具调用的兼容 Chat Completions 接口。AI 可查询游戏，修改标题、开发商、发售日期、评分和简介（包括翻译后直接替换），也可修改状态和收藏、添加标签、打开详情和启动游戏。所有写入都会先显示修改前后对照并要求你确认；启动游戏需确认。关闭面板不会中断正在进行的任务，可在 AI 面板点「停止后续操作」中止。</p>
     <fieldset disabled={disabled} className="grid gap-4">
       <label className="text-sm">API 地址<input className={input} autoComplete="off" spellCheck={false} placeholder="https://你的服务地址/v1" value={config.baseUrl} onChange={e => { setConfig({ ...config, baseUrl: e.target.value, hasKey: false }); toast(''); }} />
         <span className="mt-1 block text-xs text-muted-foreground">填写服务商提供的基础地址，通常以 /v1 结尾；也可填写完整 /chat/completions 地址。本机服务支持 HTTP。仅支持 OpenAI 兼容接口，Anthropic（/anthropic）等原生协议地址不适用。</span></label>

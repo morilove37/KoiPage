@@ -220,6 +220,7 @@ impl Dav {
     fn request(&self, method: &'static [u8], url: Url) -> reqwest::RequestBuilder {
         self.client
             .request(Method::from_bytes(method).unwrap(), url)
+            .timeout(Duration::from_secs(600))
             .basic_auth(&self.c.username, Some(&self.password))
     }
     async fn send(req: reqwest::RequestBuilder) -> CmdResult<reqwest::Response> {
@@ -256,11 +257,7 @@ impl Dav {
         let c = config(app).await?;
         let password =
             read_secret(&c.target("password")?)?.ok_or_else(|| err("请在本机重新保存密码"))?;
-        let client = crate::net::proxy::apply(Client::builder())
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(600))
-            .build()
+        let client = crate::net::proxy::shared(crate::net::proxy::Profile::WebDav)
             .map_err(|_| err("初始化失败"))?;
         let mut d = Self {
             client,

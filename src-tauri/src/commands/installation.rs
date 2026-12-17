@@ -71,7 +71,7 @@ mod tests {
     }
 }
 
-async fn set_archived(db: &SqlitePool, game_id: i64, archived: bool) -> CmdResult<()> {
+pub(crate) async fn set_archived(db: &SqlitePool, game_id: i64, archived: bool) -> CmdResult<()> {
     let mut tx = db.begin().await?;
     // Serialize against path edits before reading the paths used for restoration.
     sqlx::query("UPDATE games SET id=id WHERE 0")

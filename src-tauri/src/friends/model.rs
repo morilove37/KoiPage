@@ -15,7 +15,13 @@ pub struct Config {
     pub share_library: bool,
     pub share_history: bool,
     pub invisible: bool,
+    #[serde(default = "default_true")]
+    pub receive_interactions: bool,
     pub hidden_game_ids: Vec<i64>,
+}
+
+pub fn default_true() -> bool {
+    true
 }
 
 impl Default for Config {
@@ -31,6 +37,7 @@ impl Default for Config {
             share_library: false,
             share_history: false,
             invisible: false,
+            receive_interactions: true,
             hidden_game_ids: Vec::new(),
         }
     }

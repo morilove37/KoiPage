@@ -21,6 +21,19 @@ export interface AutomaticBackupResult {
   message: string;
 }
 
+/** 自动探测存档位置的结果（`save_path_detect` 的返回结构）。 */
+export interface SaveDetectCandidate {
+  path: string;
+  reason: string;
+  fileCount: number;
+  latestModifiedAt: string | null;
+  confidence: number;
+}
+export interface SaveDetectResult {
+  engine: string | null;
+  candidates: SaveDetectCandidate[];
+}
+
 export function parseAutomaticBackupResult(value: string | null): AutomaticBackupResult | null {
   try {
     const parsed: unknown = JSON.parse(value ?? 'null');
@@ -64,6 +77,29 @@ export function formatSnapshotSize(bytes: number): string {
 export function snapshotDate(value: string): string {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : formatDateTime(date, { hour12: false });
+}
+
+/**
+ * 存档路径可能是目录，也可能指向某个存档文件；「打开存档源目录」统一解析到目录。
+ *
+ * 仅凭字符串判断：带尾部斜杠、或不带扩展名的最后一段视为目录；最后一段带扩展名
+ * 视为文件，取其父目录（盘符根保留反斜杠，避免 `C:` 变成盘符相对路径）。
+ * 路径里混用两种分隔符时，父目录按原样截取，交给系统打开端处理。
+ */
+export function saveSourceDirectory(path: string): string {
+  const trimmed = path.trim();
+  if (!trimmed) return '';
+  const withoutTrailing = trimmed.replace(/[\\/]+$/, '');
+  if (!withoutTrailing) return trimmed.slice(0, 1);
+  if (/[\\/]$/.test(trimmed)) return /^[A-Za-z]:$/.test(withoutTrailing) ? `${withoutTrailing}\\` : withoutTrailing;
+  const separator = Math.max(withoutTrailing.lastIndexOf('\\'), withoutTrailing.lastIndexOf('/'));
+  const base = withoutTrailing.slice(separator + 1);
+  if (separator >= 0 && /\.[^./\\]+$/.test(base)) {
+    const parent = withoutTrailing.slice(0, separator);
+    if (/^[A-Za-z]:$/.test(parent)) return `${parent}${withoutTrailing[separator]}`;
+    return parent || withoutTrailing.slice(0, separator + 1);
+  }
+  return withoutTrailing;
 }
 
 /** One file's presence on each side of a comparison. */

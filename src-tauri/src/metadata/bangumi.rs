@@ -131,15 +131,8 @@ fn request_with_token(
     {
         return Err(super::CmdError("Bangumi 令牌仅可用于官方 API".into()));
     }
-    let client = crate::net::proxy::apply(
-        reqwest::Client::builder()
-            .user_agent(super::USER_AGENT)
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .timeout(std::time::Duration::from_secs(20)),
-    )
-    .build()
-    .map_err(|_| super::CmdError("无法创建 Bangumi 资料连接".into()))?;
+    let client = crate::net::proxy::shared(crate::net::proxy::Profile::BangumiMetadata)
+        .map_err(|_| super::CmdError("无法创建 Bangumi 资料连接".into()))?;
     let mut request = client
         .request(method, url)
         .header("Accept", "application/json");
@@ -389,6 +382,7 @@ pub async fn detail(id: &str) -> super::CmdResult<MetadataDetail> {
         tags: super::merge::dedupe_tags(tags.into_iter().map(|(name, _)| name)),
         vndb_id: None,
         bangumi_id: Some(subject.id.to_string()),
+        twodfan_id: None,
         nsfw: subject.nsfw,
         attribution: Some("Bangumi".to_string()),
     })

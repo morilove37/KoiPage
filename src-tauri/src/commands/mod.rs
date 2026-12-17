@@ -8,9 +8,12 @@ pub mod error;
 pub mod auto_backup;
 pub mod backlog;
 pub mod backup;
+pub mod boss_key;
 pub mod webdav;
 pub mod collection_import;
+pub mod disk_usage;
 pub mod installation;
+pub mod overlay;
 pub mod save_backups;
 pub mod save_detect;
 pub mod launch_profiles;
@@ -40,6 +43,7 @@ pub mod play_sessions;
 pub mod credits;
 pub mod route_progress;
 pub mod scan_roots;
+pub mod screenshot_toast;
 pub mod screenshots;
 pub mod settings;
 pub mod tags;
@@ -156,6 +160,11 @@ pub fn migrations() -> Vec<tauri_plugin_sql::Migration> {
         version: 15,
         description: "credits localization cache and sync state",
         sql: include_str!("../../migrations/0015_credits_localization_and_sync.sql"),
+        kind: MigrationKind::Up,
+    }, tauri_plugin_sql::Migration {
+        version: 16,
+        description: "query performance indexes",
+        sql: include_str!("../../migrations/0016_query_indexes.sql"),
         kind: MigrationKind::Up,
     }]
 }

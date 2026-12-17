@@ -11,6 +11,7 @@ import {
   shiftDay,
   shiftYear,
   startOfWeek,
+  windowLength,
 } from "../src/features/insights/insights-model.ts";
 
 const day = (date, seconds = 0, sessions = seconds > 0 ? 1 : 0) => ({ date, seconds, sessions });
@@ -99,37 +100,112 @@ test("startOfWeek 跨年时回到上一年的周一", () => {
   assert.equal(startOfWeek("2027-01-01"), "2026-12-28");
 });
 
-test("periodWindows 的周窗口是本周一到今天 + 上周完整七天", () => {
+test("periodWindows 的周窗口：本周一到今天，上期是紧挨着本周一之前的同样天数", () => {
   const windows = periodWindows("2026-12-10", "week");
   assert.deepEqual(windows, {
     current: { from: "2026-12-07", to: "2026-12-10" },
+    previous: { from: "2026-12-03", to: "2026-12-06" },
+  });
+  assert.equal(windowLength(windows.current), 4);
+  assert.equal(windowLength(windows.previous), 4);
+  // 周一：本期只有今天一天，上期就是昨天一天。
+  assert.deepEqual(periodWindows("2026-12-07", "week"), {
+    current: { from: "2026-12-07", to: "2026-12-07" },
+    previous: { from: "2026-12-06", to: "2026-12-06" },
+  });
+  // 周日：本期整周七天，上期是上一个整周。
+  assert.deepEqual(periodWindows("2026-12-13", "week"), {
+    current: { from: "2026-12-07", to: "2026-12-13" },
     previous: { from: "2026-11-30", to: "2026-12-06" },
   });
 });
 
-test("periodWindows 的月窗口处理跨月与 12 月回卷", () => {
+test("periodWindows 的周窗口跨年、跨月都保持等长", () => {
+  // 2027-01-01 是周五：本期 2026-12-28..2027-01-01（5 天）。
+  const windows = periodWindows("2027-01-01", "week");
+  assert.deepEqual(windows, {
+    current: { from: "2026-12-28", to: "2027-01-01" },
+    previous: { from: "2026-12-23", to: "2026-12-27" },
+  });
+  assert.equal(windowLength(windows.previous), windowLength(windows.current));
+});
+
+test("periodWindows 的月窗口：本月至今天，上期截至上月末且天数相同", () => {
   assert.deepEqual(periodWindows("2026-03-15", "month"), {
     current: { from: "2026-03-01", to: "2026-03-15" },
-    previous: { from: "2026-02-01", to: "2026-02-28" },
+    previous: { from: "2026-02-14", to: "2026-02-28" },
   });
   assert.deepEqual(periodWindows("2026-01-05", "month"), {
     current: { from: "2026-01-01", to: "2026-01-05" },
-    previous: { from: "2025-12-01", to: "2025-12-31" },
+    previous: { from: "2025-12-27", to: "2025-12-31" },
   });
-});
-
-test("periodWindows 的月窗口在闰年二月给出 29 天", () => {
+  // 三月底：本期 31 天，上期同样是 31 天，往前跨过整月 29 天的二月落到 1 月 30 日。
+  assert.deepEqual(periodWindows("2024-03-31", "month"), {
+    current: { from: "2024-03-01", to: "2024-03-31" },
+    previous: { from: "2024-01-30", to: "2024-02-29" },
+  });
+  // 闰年 2 月只有 29 天：满 29 天的三月，上期正好是完整二月 1 日..29 日。
+  assert.deepEqual(periodWindows("2024-03-29", "month"), {
+    current: { from: "2024-03-01", to: "2024-03-29" },
+    previous: { from: "2024-02-01", to: "2024-02-29" },
+  });
   assert.deepEqual(periodWindows("2024-03-10", "month")?.previous, {
-    from: "2024-02-01",
+    from: "2024-02-20",
     to: "2024-02-29",
   });
 });
 
-test("periodWindows 的年窗口按日历对齐去年同期", () => {
-  assert.deepEqual(periodWindows("2026-12-10", "year"), {
+test("periodWindows 的年窗口按日历对齐去年同期，且闰年多出的一天也补进上期", () => {
+  const plain = periodWindows("2026-12-10", "year");
+  assert.deepEqual(plain, {
     current: { from: "2026-01-01", to: "2026-12-10" },
     previous: { from: "2025-01-01", to: "2025-12-10" },
   });
+  assert.equal(windowLength(plain.previous), windowLength(plain.current));
+  // 2024 是闰年，到 3 月 10 日今年已过 70 天；去年同期终点仍是 2023-03-10，
+  // 起点往前推 69 天，落在 2022-12-31，两段都是 70 天。
+  const leap = periodWindows("2024-03-10", "year");
+  assert.deepEqual(leap, {
+    current: { from: "2024-01-01", to: "2024-03-10" },
+    previous: { from: "2022-12-31", to: "2023-03-10" },
+  });
+  assert.equal(windowLength(leap.current), 70);
+  assert.equal(windowLength(leap.previous), 70);
+  // 2 月 29 日当天：本期 60 天（1 月 1 日..2 月 29 日），去年同一天收成
+  // 2 月 28 日，作为上期终点，起点往前推 59 天落在 2022-12-31，仍是 60 天。
+  assert.deepEqual(periodWindows("2024-02-29", "year")?.previous, {
+    from: "2022-12-31",
+    to: "2023-02-28",
+  });
+  assert.equal(windowLength(periodWindows("2024-02-29", "year").previous), 60);
+});
+
+test("periodWindows 的三种粒度、每个日期都给出等长的两段窗口", () => {
+  for (const scope of ["week", "month", "year"]) {
+    for (let offset = 0; offset < 800; offset += 1) {
+      const today = shiftDay("2024-01-01", offset);
+      const windows = periodWindows(today, scope);
+      assert.ok(windows, `${scope} ${today}`);
+      const current = windowLength(windows.current);
+      assert.equal(current, windowLength(windows.previous), `${scope} ${today}`);
+      assert.equal(windows.current.to, today);
+      // 周/月的上期紧挨在本期之前、不重叠；年粒度上期终点是去年同一天。
+      if (scope === "year") {
+        assert.equal(windows.previous.to, shiftYear(today, -1), `${scope} ${today}`);
+        assert.ok(windows.previous.to < windows.current.from, `${scope} ${today}`);
+      } else {
+        assert.equal(shiftDay(windows.previous.to, 1), windows.current.from, `${scope} ${today}`);
+      }
+    }
+  }
+});
+
+test("windowLength 对闭区间与非法窗口给出正确天数", () => {
+  assert.equal(windowLength({ from: "2026-12-07", to: "2026-12-07" }), 1);
+  assert.equal(windowLength({ from: "2026-12-07", to: "2026-12-13" }), 7);
+  assert.equal(windowLength({ from: "2024-02-28", to: "2024-03-01" }), 3);
+  assert.equal(windowLength({ from: "2026-12-08", to: "2026-12-07" }), 0);
+  assert.equal(windowLength({ from: "bad", to: "2026-12-07" }), 0);
 });
 
 test("periodWindows 对非法日期返回 null", () => {

@@ -33,6 +33,7 @@ export function metadataInput(
       case "rating": input.rating = detail.rating === null ? null : roundRating(detail.rating); break;
       case "vndb_id": input.vndbId = detail.vndbId; break;
       case "bangumi_id": input.bangumiId = detail.bangumiId; break;
+      case "twodfan_id": input.twodfanId = detail.twodfanId; break;
       case "tags": input.tagNames = detail.tags; break;
     }
   }
@@ -41,7 +42,7 @@ export function metadataInput(
 }
 
 /** Every source `metadata_search` accepts, in display order. */
-export const ALL_PROVIDERS: readonly MetadataProvider[] = ["nextmoe", "vndb", "bangumi", "2dfan", "dlsite", "getchu"];
+export const ALL_PROVIDERS: readonly MetadataProvider[] = ["nextmoe", "vndb", "bangumi", "2dfan", "dlsite"];
 
 /**
  * Display names for the sources.
@@ -55,7 +56,6 @@ export const PROVIDER_LABELS: Record<MetadataProvider, string> = {
   bangumi: "Bangumi",
   '2dfan': "2DFan",
   dlsite: "DLsite",
-  getchu: "Getchu",
 };
 
 export function providerLabel(provider: MetadataProvider | null | undefined): string {
@@ -77,6 +77,7 @@ export const FIELD_ORDER: readonly MetadataField[] = [
   "tags",
   "vndb_id",
   "bangumi_id",
+  "twodfan_id",
 ];
 
 export const FIELD_LABELS: Record<MetadataField, string> = {
@@ -89,6 +90,7 @@ export const FIELD_LABELS: Record<MetadataField, string> = {
   tags: "标签",
   vndb_id: "VNDB ID",
   bangumi_id: "Bangumi ID",
+  twodfan_id: "2DFan ID",
 };
 
 /** Hints shown for fields that usually deserve a second look. */
@@ -159,6 +161,8 @@ export function hasFieldData(detail: MetadataDetail, field: MetadataField): bool
       return isPresent(detail.vndbId);
     case "bangumi_id":
       return isPresent(detail.bangumiId);
+    case "twodfan_id":
+      return isPresent(detail.twodfanId);
   }
 }
 
@@ -185,6 +189,8 @@ export function fieldPreview(detail: MetadataDetail, field: MetadataField): stri
       return detail.vndbId?.trim() ?? "";
     case "bangumi_id":
       return detail.bangumiId?.trim() ?? "";
+    case "twodfan_id":
+      return detail.twodfanId?.trim() ?? "";
   }
 }
 
@@ -221,7 +227,6 @@ const SOURCE_LABELS: Record<string, string> = {
   erogamescape: "ErogameScape",
   howlongtobeat: "HowLongToBeat",
   dlsite: "DLsite",
-  getchu: "Getchu",
   "ci-en": "Ci-en",
   ci_en: "Ci-en",
   steam: "Steam",

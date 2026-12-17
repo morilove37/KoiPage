@@ -1,16 +1,17 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Button } from "./button";
 import { Input } from "./input";
 import { useTranslate } from "@/lib/i18n";
 
-/** A path can be typed, pasted, or selected with the native file dialog. */
-export function PathInput({ label, value, onChange, kind, disabled = false }: {
+/** A path can be typed, pasted, or selected with the native file dialog; `actions` adds caller-owned buttons after the pickers. */
+export function PathInput({ label, value, onChange, kind, disabled = false, actions }: {
   label: string;
   value: string;
   onChange: (value: string) => void;
   kind: "file" | "directory" | "either";
   disabled?: boolean;
+  actions?: ReactNode;
 }) {
   const [picking, setPicking] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -52,6 +53,7 @@ export function PathInput({ label, value, onChange, kind, disabled = false }: {
         aria-label={t("ui.chooseFileTitle", { label })} onClick={() => void pick(false)}>{t("ui.chooseFile")}</Button> : null}
       {kind !== "file" ? <Button variant="outline" size="sm" disabled={disabled || picking}
         aria-label={t("ui.chooseFolderTitle", { label })} onClick={() => void pick(true)}>{t("ui.chooseFolder")}</Button> : null}
+      {actions}
     </div>
     {error ? <span role="alert" className="text-xs text-destructive">{error}</span> : null}
   </div>;

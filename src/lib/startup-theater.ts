@@ -13,8 +13,40 @@ export interface StartupTheaterHandle {
   finished: Promise<void>;
   markAppReady: () => void;
   skip: () => void;
+  /**
+   * F1：持久化的「跳过开场动画 / 极速启动」开关命中时调用。立刻结束整个
+   * 开场剧场（取消已排队的帧、完成 `finished`），不绘制任何后续画面；重复调用无害。
+   */
+  finishNow: () => void;
   isComplete: () => boolean;
   destroy: () => void;
+}
+
+/**
+ * 萤火粒子光晕贴图：只在这里用一次 createRadialGradient 预烘焙成小尺寸离屏画布，
+ * 动画期间每帧只做一次 `drawImage` + `globalAlpha`，不再为每只萤火虫新建渐变。
+ * 贴图取样半径占满画布（R = size/2），绘制时按 `f.size * 4.5` 缩放。
+ */
+function createFireflySprite(warm: boolean): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  const sprite = document.createElement('canvas');
+  const size = 64;
+  sprite.width = size;
+  sprite.height = size;
+  const ctx = sprite.getContext('2d');
+  if (!ctx) return null;
+  const r = size / 2;
+  const core = warm ? '255, 232, 180' : '218, 255, 232';
+  const halo = warm ? '244, 194, 120' : '138, 232, 184';
+  const gradient = ctx.createRadialGradient(r, r, 0, r, r, r);
+  gradient.addColorStop(0, `rgba(${core}, 0.88)`);
+  gradient.addColorStop(0.35, `rgba(${halo}, 0.36)`);
+  gradient.addColorStop(1, `rgba(${halo}, 0)`);
+  ctx.fillStyle = gradient;
+  ctx.beginPath();
+  ctx.arc(r, r, r, 0, Math.PI * 2);
+  ctx.fill();
+  return sprite;
 }
 
 interface StarSeed {
@@ -863,6 +895,7 @@ export function startStartupTheater(
       finished,
       markAppReady: () => {},
       skip: () => {},
+      finishNow: () => {},
       isComplete: () => complete,
       destroy: () => { destroyed = true; },
     };
@@ -876,6 +909,7 @@ export function startStartupTheater(
       finished,
       markAppReady: () => {},
       skip: () => {},
+      finishNow: () => {},
       isComplete: () => complete,
       destroy: () => { destroyed = true; },
     };
@@ -896,18 +930,28 @@ export function startStartupTheater(
   const fireflies = buildFireflies(16);
   const petals = buildPetals(10);
   const grainPattern = createGrainPattern(ctx);
+  const fireflySprites = { warm: createFireflySprite(true), cool: createFireflySprite(false) };
 
   let width = 0;
   let height = 0;
   let dpr = 1;
   let page1Cache: HTMLCanvasElement | null = null;
   let page2BackdropCache: HTMLCanvasElement | null = null;
+  let page2BackdropKey = '';
+  let colophonSprite: HTMLCanvasElement | null = null;
+  let colophonSpriteKey = '';
 
   const emblemImage = new Image();
   let emblemLoaded = false;
   emblemImage.onload = () => { emblemLoaded = true; };
   emblemImage.src = '/brand/koipage-192.png';
 
+  /**
+   * 只重画第一页封面缓存（体积小、mount 前需要它做首帧底图）。第二页的
+   * 全屏夜景（含逐像素噪点与多组 shadowBlur）不再在这里同步绘制：把它留给
+   * `ensurePage2Backdrop()`，等 React 挂载完成、第一页开始翻起后再按需生成，
+   * 避免阻塞 mount()。尺寸变化时先丢弃旧缓存，下一帧实际需要时再重建。
+   */
   const rebuildBuffers = () => {
     width = Math.max(1, window.innerWidth);
     height = Math.max(1, window.innerHeight);
@@ -915,10 +959,42 @@ export function startStartupTheater(
     canvas.width = Math.round(width * dpr);
     canvas.height = Math.round(height * dpr);
     page1Cache = renderPage1Cover(width, height, dpr, grainPattern);
-    page2BackdropCache = renderPage2Backdrop(width, height, dpr, grainPattern);
+    page2BackdropCache = null;
+    page2BackdropKey = '';
   };
 
   rebuildBuffers();
+
+  const ensurePage2Backdrop = () => {
+    const key = `${width}x${height}@${dpr}`;
+    if (page2BackdropCache && page2BackdropKey === key) return;
+    page2BackdropCache = renderPage2Backdrop(width, height, dpr, grainPattern);
+    page2BackdropKey = key;
+  };
+
+  /**
+   * 尾页徽章（含 shadowBlur 与多组渐变）预渲染成一张整屏透明贴图，动画期间
+   * 只按 `colophonReveal` 的缓动值设置 `globalAlpha` 后 drawImage 复用；
+   * 尺寸或徽标加载状态变化时自动重建。避免每帧重跑阴影模糊与文字排版。
+   */
+  const ensureColophonSprite = (): HTMLCanvasElement | null => {
+    const key = `${width}x${height}@${dpr}:${emblemLoaded ? 'emblem' : 'plain'}`;
+    if (colophonSprite && colophonSpriteKey === key) return colophonSprite;
+    try {
+      const off = document.createElement('canvas');
+      off.width = Math.round(width * dpr);
+      off.height = Math.round(height * dpr);
+      const offCtx = off.getContext('2d');
+      if (!offCtx) return null;
+      offCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      drawColophon(offCtx, width, height, 1, emblemImage, emblemLoaded);
+      colophonSprite = off;
+      colophonSpriteKey = key;
+      return off;
+    } catch {
+      return null;
+    }
+  };
 
   const drawPage1 = (target: CanvasRenderingContext2D) => {
     if (page1Cache) {
@@ -956,7 +1032,8 @@ export function startStartupTheater(
       target.restore();
     }
 
-    // Organic glowing fireflies with subtle trails
+    // Organic glowing fireflies: pre-baked glow sprites scaled + alpha-pulsed per
+    // frame (no per-frame createRadialGradient / shadowBlur).
     for (const f of fireflies) {
       const cx = f.xFrac * width;
       const cy = f.yFrac * height;
@@ -964,20 +1041,29 @@ export function startStartupTheater(
       const fy = cy + Math.cos(elapsedMs * f.sy + f.phase * 1.3) * f.ry;
       const pulse = 0.55 + 0.45 * Math.sin(elapsedMs * 0.004 + f.phase);
 
-      const coreColor = f.warm ? 'rgba(255, 232, 180,' : 'rgba(218, 255, 232,';
-      const haloColor = f.warm ? 'rgba(244, 194, 120,' : 'rgba(138, 232, 184,';
-
-      const halo = target.createRadialGradient(fx, fy, 0, fx, fy, f.size * 4.5);
-      halo.addColorStop(0, `${coreColor} ${(0.88 * pulse).toFixed(3)})`);
-      halo.addColorStop(0.35, `${haloColor} ${(0.36 * pulse).toFixed(3)})`);
-      halo.addColorStop(1, `${haloColor} 0)`);
-      target.fillStyle = halo;
-      target.beginPath();
-      target.arc(fx, fy, f.size * 4.5, 0, Math.PI * 2);
-      target.fill();
+      const sprite = f.warm ? fireflySprites.warm : fireflySprites.cool;
+      if (!sprite) continue;
+      const radius = f.size * 4.5;
+      target.save();
+      target.globalAlpha = clamp01(pulse);
+      target.drawImage(sprite, fx - radius, fy - radius, radius * 2, radius * 2);
+      target.restore();
     }
 
-    drawColophon(target, width, height, colophonReveal, emblemImage, emblemLoaded);
+    // Colophon medallion is shadow-blurred + gradient heavy: render once into a
+    // transparent sprite and fade it with globalAlpha instead of redrawing per frame.
+    const easedReveal = 1 - Math.pow(1 - clamp01(colophonReveal), 3);
+    if (easedReveal > 0.005) {
+      const sprite = ensureColophonSprite();
+      if (sprite) {
+        target.save();
+        target.globalAlpha = easedReveal;
+        target.drawImage(sprite, 0, 0, width, height);
+        target.restore();
+      } else {
+        drawColophon(target, width, height, colophonReveal, emblemImage, emblemLoaded);
+      }
+    }
   };
 
   let rafId = 0;
@@ -985,13 +1071,12 @@ export function startStartupTheater(
 
   const latchAct3 = (nowMs: number) => {
     if (state.act3StartMs !== null || !state.appReady) return;
-    if (state.skipRequested) {
-      state.act3StartMs = nowMs;
-      state.act3DurationMs = THEATER_TIMING.SKIP_TURN_DURATION_MS;
-    } else if (nowMs - state.startTimeMs >= THEATER_TIMING.ACT3_EARLIEST_START_MS) {
-      state.act3StartMs = nowMs;
-      state.act3DurationMs = THEATER_TIMING.ACT3_DURATION_MS;
-    }
+    // F1：移除 1720ms 硬锁。appReady 一旦为真，下一帧就进入第三幕翻页；
+    // 用户点跳过时仍沿用更短的 SKIP_TURN_DURATION_MS。
+    state.act3StartMs = nowMs;
+    state.act3DurationMs = state.skipRequested
+      ? THEATER_TIMING.SKIP_TURN_DURATION_MS
+      : THEATER_TIMING.ACT3_DURATION_MS;
   };
 
   const renderFrame = (nowMs: number) => {
@@ -1002,13 +1087,22 @@ export function startStartupTheater(
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
 
-    if (frame.act3Progress <= 0) {
+    // Act 1 开始（或用户已请求跳过、或第三幕已接管）之前，第一页封面完整盖住
+    // 画面：不绘制第二页、也不生成第二页夜景缓存，只做一次整页 blit。
+    const finaleStarted = frame.act1Progress > 0 || frame.act3Progress > 0 || frame.done;
+    if (frame.act3Progress <= 0 && !finaleStarted) {
+      drawPage1(ctx);
+    } else if (frame.act3Progress <= 0) {
+      // 第一页开始卷起：此刻才按需绘制第二页夜景底图，随后叠加粒子与卷页。
+      ensurePage2Backdrop();
       drawPage2Composite(ctx, frame.elapsedMs, frame.colophonReveal);
       if (frame.act1Progress < 1) {
         const act1Geom = computePageTurnGeometry(width, height, frame.act1Progress);
         paintCurledPage(ctx, width, height, act1Geom, drawPage1, 'vellum', grainPattern);
       }
     } else if (!frame.done) {
+      // 跳过路径可能跳过 act1Progress<1 的帧，这里同样保证夜景底图就绪。
+      ensurePage2Backdrop();
       const act3Geom = computePageTurnGeometry(width, height, frame.act3Progress);
       paintCurledPage(
         ctx,
@@ -1071,6 +1165,17 @@ export function startStartupTheater(
     window.removeEventListener('resize', onResize);
     page1Cache = null;
     page2BackdropCache = null;
+    page2BackdropKey = '';
+    colophonSprite = null;
+    colophonSpriteKey = '';
+  };
+
+  const finishNow = () => {
+    if (rafId) {
+      window.cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+    finishOnce();
   };
 
   return {
@@ -1082,6 +1187,7 @@ export function startStartupTheater(
       }
     },
     skip: onPointerDown,
+    finishNow,
     isComplete: () => complete,
     destroy,
   };

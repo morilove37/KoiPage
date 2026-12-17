@@ -13,8 +13,6 @@ import { Skeleton } from '@/components/ui/skeleton';
 import {
   DEFAULT_THEME,
   THEMES,
-  THEME_DESCRIPTIONS,
-  THEME_LABELS,
   type Theme,
   applyTheme,
   isGlassTheme,
@@ -23,8 +21,6 @@ import {
 } from '@/lib/theme';
 import {
   BACKDROP_BLUR_RANGE,
-  BACKDROP_FIT_DESCRIPTIONS,
-  BACKDROP_FIT_LABELS,
   BACKDROP_FITS,
   BACKDROP_OPACITY_RANGE,
   DEFAULT_BACKDROP,
@@ -36,6 +32,7 @@ import {
   saveBackdrop,
 } from '@/lib/backdrop';
 import { baseName, errorMessage } from '@/features/io/io';
+import { useTranslate } from '@/lib/i18n';
 
 import { Button, Section, Status } from './SettingsPrimitives';
 import { AccentSettings } from '../AccentSettings';
@@ -80,7 +77,7 @@ function useBackdropState(): {
  * notice, and it turns "the background just stopped working" into an explicit
  * message next to the picker.
  */
-function useBackdropImageError(src: string | undefined): string | null {
+function useBackdropImageError(src: string | undefined, t: ReturnType<typeof useTranslate>): string | null {
   const [failure, setFailure] = useState<string | null>(null);
 
   useEffect(() => {
@@ -95,7 +92,7 @@ function useBackdropImageError(src: string | undefined): string | null {
     };
     probe.onerror = () => {
       if (!alive) return;
-      setFailure('找不到这张背景图片，它可能已被移动、删除，或所在的磁盘未连接。');
+      setFailure(t('settingsUi.theme.backdropMissing'));
     };
     probe.src = src;
     return () => {
@@ -104,25 +101,26 @@ function useBackdropImageError(src: string | undefined): string | null {
       // immediately picks another file.
       probe.src = '';
     };
-  }, [src]);
+  }, [src, t]);
 
   return failure;
 }
 
 /** Wallpaper settings shared across all themes. */
 function BackdropControls() {
+  const t = useTranslate();
   const { backdrop, setBackdrop, loaded } = useBackdropState();
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
 
-  const imageError = useBackdropImageError(backdropSrc(backdrop.path));
+  const imageError = useBackdropImageError(backdropSrc(backdrop.path), t);
 
   async function pickImage() {
     const picked = await open({
       multiple: false,
       directory: false,
-      title: '选择背景图片',
-      filters: [{ name: '图片', extensions: ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'avif'] }],
+      title: t('settingsUi.theme.pickBackdropTitle'),
+      filters: [{ name: t('settingsUi.theme.imageFilterName'), extensions: ['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'avif'] }],
     });
     if (typeof picked !== 'string') return; // cancelled
 
@@ -141,7 +139,7 @@ function BackdropControls() {
     setBackdropState(next);
     try {
       await saveBackdrop(next);
-      setInfo(`已设置背景图片：${baseName(picked)}`);
+      setInfo(t('settingsUi.theme.backdropSet', { name: baseName(picked) }));
     } catch (e) {
       setError(errorMessage(e));
     }
@@ -179,7 +177,7 @@ function BackdropControls() {
     setError(null);
     try {
       await saveBackdrop(next);
-      setInfo('已移除背景图片。');
+      setInfo(t('settingsUi.theme.backdropRemoved'));
     } catch (e) {
       setError(errorMessage(e));
     }
@@ -187,24 +185,24 @@ function BackdropControls() {
 
   return (
     <div className="mt-5 border-t border-border pt-4">
-      <h3 className="text-sm font-medium">自定义背景</h3>
+      <h3 className="text-sm font-medium">{t('settingsUi.theme.customBackdrop')}</h3>
 
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <Button variant="primary" disabled={!loaded} onClick={() => void pickImage()}>
-          {backdrop.path ? '更换图片…' : '选择图片…'}
+          {backdrop.path ? t('settingsUi.theme.changeImage') : t('settingsUi.theme.pickImage')}
         </Button>
-        <Button
+        {backdrop.path && <Button
           variant="danger"
           disabled={!loaded || backdrop.path === ''}
           onClick={() => void clearImage()}
         >
-          移除
-        </Button>
+          {t('settingsUi.theme.removeImage')}
+        </Button>}
       </div>
 
       {loaded && backdrop.path ? (
         <p className="mt-2 break-all text-xs text-muted-foreground" title={backdrop.path}>
-          当前：{baseName(backdrop.path)}
+          {t('settingsUi.theme.currentImage', { name: baseName(backdrop.path) })}
         </p>
       ) : null}
       {imageError ? (
@@ -213,10 +211,11 @@ function BackdropControls() {
         </div>
       ) : null}
 
+      {loaded && backdrop.path ? <>
       <div className="mt-4 grid gap-4 sm:grid-cols-2">
         <label className="flex flex-col gap-1.5 text-xs text-muted-foreground">
           <span className="flex items-center justify-between">
-            <span>图片不透明度</span>
+            <span>{t('settingsUi.theme.imageOpacity')}</span>
             <span className="tabular-nums text-foreground">{backdrop.opacity}%</span>
           </span>
           <input
@@ -233,7 +232,7 @@ function BackdropControls() {
 
         <label className="flex flex-col gap-1.5 text-xs text-muted-foreground">
           <span className="flex items-center justify-between">
-            <span>背景模糊</span>
+            <span>{t('settingsUi.theme.backdropBlur')}</span>
             <span className="tabular-nums text-foreground">{backdrop.blur}px</span>
           </span>
           <input
@@ -250,7 +249,7 @@ function BackdropControls() {
       </div>
 
       <div className="mt-4">
-        <span className="text-xs text-muted-foreground">填充方式</span>
+        <span className="text-xs text-muted-foreground">{t('settingsUi.theme.fitMode')}</span>
         <div className="mt-1.5 flex flex-wrap gap-2">
           {BACKDROP_FITS.map((fit) => (
             <button
@@ -259,7 +258,7 @@ function BackdropControls() {
               disabled={!loaded}
               onClick={() => void commit({ fit })}
               aria-pressed={backdrop.fit === fit}
-              title={BACKDROP_FIT_DESCRIPTIONS[fit]}
+              title={t(`settingsUi.theme.fit.${fit}.description`)}
               className={cn(
                 'rounded-md border px-3 py-1.5 text-xs tap disabled:cursor-not-allowed disabled:opacity-50',
                 backdrop.fit === fit
@@ -267,12 +266,13 @@ function BackdropControls() {
                   : 'border-border bg-background hover:bg-accent hover:text-accent-foreground',
               )}
             >
-              {BACKDROP_FIT_LABELS[fit]}
+              {t(`settingsUi.theme.fit.${fit}.label`)}
             </button>
           ))}
         </div>
       </div>
 
+      </> : null}
       {info ? <div className="mt-3"><Status tone="ok">{info}</Status></div> : null}
       {error ? <div className="mt-3"><Status tone="error">{error}</Status></div> : null}
     </div>
@@ -321,6 +321,7 @@ function ThemePreview({ theme }: { theme: Theme }) {
 }
 
 export function ThemeSection() {
+  const t = useTranslate();
   const [theme, setThemeState] = useState<Theme>(DEFAULT_THEME);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -353,7 +354,8 @@ export function ThemeSection() {
   return (
     <Section
       id="settings-appearance"
-      title="外观"
+      title={t('settingsUi.theme.title')}
+      description={t('settingsUi.theme.description')}
     >
       <div className="flex flex-wrap gap-2">
         {THEMES.map((option) => (
@@ -363,7 +365,7 @@ export function ThemeSection() {
             onClick={() => void choose(option)}
             disabled={!loaded}
             aria-pressed={theme === option}
-            title={THEME_DESCRIPTIONS[option]}
+            title={t(`settingsUi.theme.option.${option}.description`)}
             className={cn(
               'rounded-md border px-4 py-2 text-sm tap',
               theme === option
@@ -371,7 +373,7 @@ export function ThemeSection() {
                 : 'border-border bg-background hover:bg-accent hover:text-accent-foreground',
             )}
           >
-            {THEME_LABELS[option]}
+            {t(`settingsUi.theme.option.${option}.label`)}
           </button>
         ))}
       </div>

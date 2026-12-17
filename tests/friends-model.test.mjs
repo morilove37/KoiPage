@@ -19,7 +19,9 @@ test('offline status uses the server clock with relative minutes, hours and days
 });
 
 test('privacy is opt-in and hidden ids are positive, unique integers',()=>{
-  assert.deepEqual(normalizePrivacy({shareGame:'true',invisible:1,hiddenGameIds:[2,2,-1,3.5,'7']}),{shareGame:false,shareLibrary:false,shareHistory:false,invisible:false,hiddenGameIds:[2]});
+  assert.deepEqual(normalizePrivacy({shareGame:'true',invisible:1,hiddenGameIds:[2,2,-1,3.5,'7']}),{shareGame:false,shareLibrary:false,shareHistory:false,invisible:false,hiddenGameIds:[2],receiveInteractions:true});
+  assert.equal(normalizePrivacy({receiveInteractions:false}).receiveInteractions,false);
+  assert.equal(normalizePrivacy({}).receiveInteractions,true);
 });
 test('conditional snapshots keep data only when a full snapshot already exists',()=>{
   const first=mergeSnapshot(null,full,10000);

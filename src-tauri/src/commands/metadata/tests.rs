@@ -49,6 +49,7 @@ async fn vndb_import_borrows_bangumi_intro_without_nextmoe() {
 async fn autofetch_preserves_curated_fields_and_zero_rating() {
     let db = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
     sqlx::raw_sql(include_str!("../../../migrations/0001_init.sql")).execute(&db).await.unwrap();
+    sqlx::raw_sql(include_str!("../../../migrations/0005_twodfan_topics.sql")).execute(&db).await.unwrap();
     sqlx::query("INSERT INTO games(id,title,install_path,created_at,updated_at,rating,developer) VALUES(1,'手动标题','test','now','now',0,' ')").execute(&db).await.unwrap();
     let detail = MetadataDetail { title: "上游标题".into(), developer: Some("社团".into()), rating: Some(9.0), ..Default::default() };
     apply_missing_detail(&db, 1, &detail, &fields(&["title", "developer", "rating"]), TitlePreference::Source).await.unwrap();
@@ -356,4 +357,71 @@ fn chinese_preference_keeps_the_japanese_name_as_original_title() {
             ("original_title", "クラナド".to_string()),
         ]
     );
+}
+
+#[tokio::test]
+async fn twodfan_id_writes_through_text_columns_and_apply_missing_detail() {
+    let db = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+    sqlx::raw_sql(include_str!("../../../migrations/0001_init.sql")).execute(&db).await.unwrap();
+    sqlx::raw_sql(include_str!("../../../migrations/0005_twodfan_topics.sql")).execute(&db).await.unwrap();
+    sqlx::query("INSERT INTO games(id,title,install_path,created_at,updated_at) VALUES(1,'CLANNAD','test','now','now')").execute(&db).await.unwrap();
+
+    let detail = MetadataDetail {
+        provider: Some(Provider::TwoDfan),
+        title: "CLANNAD".into(),
+        twodfan_id: Some("21".into()),
+        ..Default::default()
+    };
+    let columns = text_columns(&detail, &fields(&["title", "twodfan_id"]), TitlePreference::Chinese).unwrap();
+    assert_eq!(columns, vec![("title", "CLANNAD".to_string()), ("twodfan_id", "21".to_string())]);
+
+    apply_missing_detail(&db, 1, &detail, &fields(&["twodfan_id"]), TitlePreference::Chinese).await.unwrap();
+    let stored: Option<String> = sqlx::query_scalar("SELECT twodfan_id FROM games WHERE id = 1").fetch_one(&db).await.unwrap();
+    assert_eq!(stored.as_deref(), Some("21"));
+}
+
+#[test]
+fn merge_explicit_id_details_respects_preferred_source() {
+    let vndb = MetadataDetail {
+        provider: Some(Provider::Vndb),
+        external_id: Some("v4".into()),
+        title: "Clannad".into(),
+        title_original: Some("クラナド".into()),
+        vndb_id: Some("v4".into()),
+        description: Some("English intro".into()),
+        description_lang: Some("en".into()),
+        description_source: Some(Provider::Vndb),
+        ..Default::default()
+    };
+    let twodfan = MetadataDetail {
+        provider: Some(Provider::TwoDfan),
+        external_id: Some("21".into()),
+        title: "CLANNAD".into(),
+        title_zh: Some("克兰纳德".into()),
+        twodfan_id: Some("21".into()),
+        description: Some("中文简介".into()),
+        description_lang: Some("zh".into()),
+        description_source: Some(Provider::TwoDfan),
+        ..Default::default()
+    };
+
+    let vndb_primary = merge_explicit_id_details(vndb.clone(), twodfan.clone(), Provider::Vndb);
+    assert_eq!(vndb_primary.provider, Some(Provider::Vndb));
+    assert_eq!(vndb_primary.vndb_id.as_deref(), Some("v4"));
+    assert_eq!(vndb_primary.twodfan_id.as_deref(), Some("21"));
+    assert_eq!(vndb_primary.description_source, Some(Provider::TwoDfan));
+
+    let twodfan_primary = merge_explicit_id_details(vndb, twodfan, Provider::TwoDfan);
+    assert_eq!(twodfan_primary.provider, Some(Provider::TwoDfan));
+    assert_eq!(twodfan_primary.vndb_id.as_deref(), Some("v4"));
+    assert_eq!(twodfan_primary.twodfan_id.as_deref(), Some("21"));
+    assert_eq!(twodfan_primary.description_options.len(), 2);
+}
+
+#[tokio::test]
+async fn resolve_detail_by_ids_rejects_empty_and_invalid_inputs_before_network() {
+    assert!(resolve_detail_by_ids(None, None, Provider::Vndb, None, &[], false).await.is_err());
+    assert!(resolve_detail_by_ids(Some("   "), Some(""), Provider::Vndb, None, &[], false).await.is_err());
+    assert!(resolve_detail_by_ids(Some("bad-id"), None, Provider::Vndb, None, &[], false).await.is_err());
+    assert!(resolve_detail_by_ids(None, Some("v21"), Provider::Vndb, None, &[], false).await.is_err());
 }

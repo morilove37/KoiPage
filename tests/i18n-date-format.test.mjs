@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+// F2：英文词条改为运行时按需加载；只依赖 i18n-runtime 的纯函数测试需要引入
+// 聚合 barrel 让两种语言同步注册（应用内由 i18n.ts 的 ensureLocale 负责）。
+import "../src/lib/i18n-dictionary.ts";
 import { useLocaleStore, translate } from "../src/lib/i18n-runtime.ts";
 import { formatDateTime, formatLocalDate, formatLocalTime } from "../src/lib/date-format.ts";
 import { buildPlayTimeSummary, formatPlayDuration } from "../src/features/home/play-time.ts";

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { settingsGet, settingsSet } from '@/lib/db';
 import { applyGlassAppearance, DEFAULT_GLASS_APPEARANCE, GLASS_BLUR_KEY, GLASS_OPACITY_KEY, parseGlassAppearance } from '@/lib/glass-appearance';
 import type { GlassAppearance } from '@/lib/glass-appearance';
+import { useTranslate } from '@/lib/i18n';
 import { snapshotValue } from '@/lib/settings-snapshot';
 import type { SettingsSnapshot } from '@/lib/settings-snapshot';
 
@@ -22,6 +23,7 @@ export async function initGlassAppearance(snapshot?: SettingsSnapshot): Promise<
 }
 
 export function GlassAppearanceSettings() {
+  const t = useTranslate();
   const [appearance, setAppearance] = useState<GlassAppearance>({ ...DEFAULT_GLASS_APPEARANCE });
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -46,24 +48,24 @@ export function GlassAppearanceSettings() {
       if (current.current !== next) return;
       await settingsSet(GLASS_OPACITY_KEY, String(next.opacity));
       await settingsSet(GLASS_BLUR_KEY, String(next.blur));
-    }).catch(cause => setError(`外观设置保存失败：${String(cause)}`));
+    }).catch(cause => setError(t('settingsUi.glass.saveFailed', { message: String(cause) })));
   }
 
   return <div className="mt-5 border-t border-border pt-4" data-glass-appearance>
-    <h3 className="text-sm font-medium">玻璃面板</h3>
+    <h3 className="text-sm font-medium">{t('settingsUi.glass.title')}</h3>
     <div className="mt-4 grid gap-4 sm:grid-cols-2">
       <label className="flex flex-col gap-1.5 text-xs text-muted-foreground">
-        <span className="flex justify-between"><span>玻璃面板不透明度</span><span className="tabular-nums text-foreground">{appearance.opacity}%</span></span>
-        <input aria-label="玻璃面板不透明度" type="range" min="40" max="100" step="1" value={appearance.opacity} disabled={!loaded}
+        <span className="flex justify-between"><span>{t('settingsUi.glass.opacity')}</span><span className="tabular-nums text-foreground">{appearance.opacity}%</span></span>
+        <input aria-label={t('settingsUi.glass.opacity')} type="range" min="40" max="100" step="1" value={appearance.opacity} disabled={!loaded}
           onChange={event => change({ opacity: Number(event.target.value) })} className="w-full cursor-pointer accent-primary" />
       </label>
       <label className="flex flex-col gap-1.5 text-xs text-muted-foreground">
-        <span className="flex justify-between"><span>玻璃磨砂强度</span><span className="tabular-nums text-foreground">{appearance.blur}px</span></span>
-        <input aria-label="玻璃磨砂强度" type="range" min="0" max="60" step="1" value={appearance.blur} disabled={!loaded}
+        <span className="flex justify-between"><span>{t('settingsUi.glass.blur')}</span><span className="tabular-nums text-foreground">{appearance.blur}px</span></span>
+        <input aria-label={t('settingsUi.glass.blur')} type="range" min="0" max="60" step="1" value={appearance.blur} disabled={!loaded}
           onChange={event => change({ blur: Number(event.target.value) })} className="w-full cursor-pointer accent-primary" />
       </label>
     </div>
-    <button type="button" disabled={!loaded} className="mt-3 text-xs text-primary hover:underline" onClick={() => change(DEFAULT_GLASS_APPEARANCE)}>恢复默认玻璃效果</button>
+    <button type="button" disabled={!loaded} className="mt-3 text-xs text-primary hover:underline" onClick={() => change(DEFAULT_GLASS_APPEARANCE)}>{t('settingsUi.glass.reset')}</button>
     {error ? <p role="alert" className="mt-2 text-xs text-destructive">{error}</p> : null}
   </div>;
 }

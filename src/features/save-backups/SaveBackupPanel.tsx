@@ -1,3 +1,4 @@
+import { ToastNotice } from "@/components/Toast";
 import { useTranslate } from "@/lib/i18n";
 import { useEffect, useRef, useState } from 'react';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -8,7 +9,7 @@ import { Dialog } from '@/components/ui/dialog';
 import { gameUpdate, initDatabase, settingsGet } from '@/lib/db';
 import { invoke } from '@/lib/logging';
 import { errorMessage } from '@/features/io/io';
-import { DEFAULT_SAVE_BACKUP_CONFIG, diffSummary, formatSnapshotSize, normalizeSaveBackupConfig, parseAutomaticBackupResult, snapshotDate, snapshotReason, type AutomaticBackupResult, type SaveBackupConfig, type SaveSnapshot, type SnapshotDiff } from './model';
+import { DEFAULT_SAVE_BACKUP_CONFIG, diffSummary, formatSnapshotSize, normalizeSaveBackupConfig, parseAutomaticBackupResult, saveSourceDirectory, snapshotDate, snapshotReason, type AutomaticBackupResult, type SaveBackupConfig, type SaveDetectResult, type SaveSnapshot, type SnapshotDiff } from './model';
 
 interface Props {
   gameId: number;
@@ -18,8 +19,6 @@ interface Props {
 type Selection = { action: 'restore' | 'delete'; snapshot: SaveSnapshot };
 type DiffSelection = { before: SaveSnapshot; after: SaveSnapshot };
 interface BackupEvent { gameId: number; error?: string; message?: string }
-interface SaveCandidate { path: string; reason: string; fileCount: number; latestModifiedAt: string | null; confidence: number }
-interface SaveDetectResult { engine: string | null; candidates: SaveCandidate[] }
 
 /** One group of changed paths; `side` decides which size column to show. */
 function DiffList({ title, entries, side }: { title: string; entries: SnapshotDiff['added']; side: 'before' | 'after' | 'both' }) {
@@ -39,7 +38,9 @@ function DiffList({ title, entries, side }: { title: string; entries: SnapshotDi
 }
 
 export function SaveBackupPanel(props: Props) {
-  return <SaveBackupContent key={`${props.gameId}:${props.savePath ?? ''}`} {...props} />;
+  // 只在切换游戏时重建：存档路径变化走 props 同步，不能整块卸载重挂，
+  // 否则「路径已保存」等提示会随重挂载一起消失，界面也会闪一下。
+  return <SaveBackupContent key={props.gameId} {...props} />;
 }
 
 function SaveBackupContent({ gameId, savePath, onPathSaved }: Props) {
@@ -64,6 +65,13 @@ function SaveBackupContent({ gameId, savePath, onPathSaved }: Props) {
   const locked = useRef(false);
   const listVersion = useRef(0);
   const automaticVersion = useRef(0);
+  const diffVersion = useRef(0);
+
+  // 外部（「路径与启动」分区保存或页面刷新）改动了已保存路径时同步过来。
+  // 本面板自己保存路径时也会经由 onPathSaved 回写 props，这里写入同值无副作用。
+  useEffect(() => {
+    setPersistedPath(savePath ?? '');
+  }, [savePath]);
 
   async function refreshAutomaticResult() {
     const version = ++automaticVersion.current;
@@ -114,8 +122,8 @@ function SaveBackupContent({ gameId, savePath, onPathSaved }: Props) {
     register('save-backup-failed', true);
     // Captured once: the cleanup must invalidate the same version tokens this
     // effect started with, and `exhaustive-deps` reads `.current` as a DOM node.
-    const listVersionRef = listVersion; const automaticVersionRef = automaticVersion;
-    return () => { disposed = true; alive.current = false; listVersionRef.current++; automaticVersionRef.current++; unlisteners.forEach(unlisten => unlisten()); };
+    const listVersionRef = listVersion; const automaticVersionRef = automaticVersion; const diffVersionRef = diffVersion;
+    return () => { disposed = true; alive.current = false; listVersionRef.current++; automaticVersionRef.current++; diffVersionRef.current++; unlisteners.forEach(unlisten => unlisten()); };
     // This component remounts when the persisted game identity/path changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -210,13 +218,20 @@ function SaveBackupContent({ gameId, savePath, onPathSaved }: Props) {
    */
   function compare(a: SaveSnapshot, b: SaveSnapshot) {
     const [before, after] = Date.parse(a.createdAt) <= Date.parse(b.createdAt) ? [a, b] : [b, a];
+    // 每次对比递增版本号：先发出的慢请求回来后不能覆盖后一次对比的结果或错误。
+    const version = ++diffVersion.current;
     setDiffSelection({ before, after });
     setDiff(null);
     setDiffError('');
     void initDatabase()
       .then(() => invoke<SnapshotDiff>('save_backup_diff', { gameId, beforeId: before.id, afterId: after.id }))
-      .then((result) => { if (alive.current) setDiff(result); })
-      .catch((cause) => { if (alive.current) setDiffError(errorMessage(cause)); });
+      .then((result) => { if (alive.current && diffVersion.current === version) setDiff(result); })
+      .catch((cause) => { if (alive.current && diffVersion.current === version) setDiffError(errorMessage(cause)); });
+  }
+
+  function closeDiff() {
+    diffVersion.current++;
+    setDiffSelection(null);
   }
 
   return <section className="detail-backups" aria-label={t("saves.gameSaveBackups")}>
@@ -228,6 +243,7 @@ function SaveBackupContent({ gameId, savePath, onPathSaved }: Props) {
         <Button type="button" size="sm" variant="outline" disabled={disabled || detecting} loading={detecting} onClick={detectSavePaths}>{t("saveBackup.detectSaveLocation")}</Button>
         <Button type="button" size="sm" variant="outline" disabled={disabled} onClick={() => chooseSource(true)}>{t("saveBackup.chooseSaveFolder2")}</Button>
         <Button type="button" size="sm" variant="ghost" disabled={disabled} onClick={() => chooseSource(false)}>{t("saveBackup.chooseOneFile")}</Button>
+        <Button type="button" size="sm" variant="ghost" disabled={disabled || !hasSource} onClick={() => void perform(async () => { await openPath(saveSourceDirectory(persistedPath)); })}>{t("saveBackup.openSaveFolder")}</Button>
       </div>
       {detectResult && detectResult.candidates.length > 0 ? (
         <div className="mt-3 space-y-2 rounded-md border border-border bg-muted/25 p-2.5 text-xs">
@@ -288,30 +304,35 @@ function SaveBackupContent({ gameId, savePath, onPathSaved }: Props) {
       {loading ? <p role="status" className="mt-2 text-xs text-muted-foreground">{t("saveBackup.loadingBackups")}</p>
         : snapshots.length === 0 ? <p className="mt-2 text-xs text-muted-foreground">{loaded ? t("saveBackup.noBackupsYetSetASave") : t("saveBackup.couldNotLoadBackupsRefreshTo")}</p> : null}
       <ul className="mt-2 max-h-80 space-y-2 overflow-y-auto">
-        {snapshots.map(snapshot => <li key={snapshot.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border px-3 py-2">
+        {snapshots.map((snapshot, index) => {
+          // 列表最新在前；每一行与「下一份更早的备份」比较，最旧的一份没有可比对象。
+          const neighbour = snapshots[index + 1];
+          const compareTitle = snapshots.length < 2
+            ? t("saveBackup.atLeastTwoBackupsAreNeeded")
+            : !neighbour ? t("saveBackup.oldestBackupHasNothingToCompare") : t("saveBackup.compareWithTheNextOlderBackup");
+          return <li key={snapshot.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border px-3 py-2">
           <div className="min-w-0 text-xs"><p className="font-medium">{snapshotDate(snapshot.createdAt)}</p><p className="mt-1 text-muted-foreground">{snapshotReason(snapshot.reason)} · {t("saveBackup.fileCount", { count: snapshot.files })} · {formatSnapshotSize(snapshot.bytes)}</p><p className="mt-1 break-all text-muted-foreground" title={snapshot.sourcePath}>{t("saveBackup.source")}{snapshot.sourcePath}</p></div>
           <div className="flex gap-1">
-            <Button type="button" size="sm" variant="ghost" disabled={disabled || snapshots.length < 2}
-              title={snapshots.length < 2 ? t("saveBackup.atLeastTwoBackupsAreNeeded") : t("saveBackup.compareWithTheNextNewerBackup")}
+            <Button type="button" size="sm" variant="ghost" disabled={disabled || !neighbour}
+              title={compareTitle}
               onClick={() => {
-                const index = snapshots.findIndex((item) => item.id === snapshot.id);
-                const neighbour = snapshots[index + 1];
                 if (neighbour) compare(neighbour, snapshot);
               }}>{t("saveBackup.compare")}</Button>
             <Button type="button" size="sm" variant="outline" disabled={disabled || !hasSource} onClick={() => setSelection({ action: 'restore', snapshot })}>{t("saveBackup.restore")}</Button>
             <Button type="button" size="sm" variant="ghost" className="text-destructive" disabled={disabled} onClick={() => setSelection({ action: 'delete', snapshot })}>{t("common.delete")}</Button>
           </div>
-        </li>)}
+        </li>;
+        })}
       </ul>
     </div>
-    {message ? <p role="status" className="mt-3 break-all text-xs leading-relaxed text-primary">{message}</p> : null}
-    {error ? <p role="alert" className="mt-3 break-all text-xs leading-relaxed text-destructive">{error}</p> : null}
+    {!selection && message ? <ToastNotice message={message} /> : null}
+    {!selection && error ? <ToastNotice message={error} /> : null}
     <Dialog
       open={diffSelection !== null}
       title={t("saveBackup.compareSaves")}
       description={diffSelection ? `${snapshotDate(diffSelection.before.createdAt)} → ${snapshotDate(diffSelection.after.createdAt)}` : undefined}
-      onClose={() => { if (!locked.current) setDiffSelection(null); }}
-      footer={<Button type="button" variant="outline" onClick={() => setDiffSelection(null)}>{t("common.close")}</Button>}
+      onClose={() => { if (!locked.current) closeDiff(); }}
+      footer={<Button type="button" variant="outline" onClick={closeDiff}>{t("common.close")}</Button>}
     >
       {diffError ? <p role="alert" className="break-all text-xs text-destructive">{diffError}</p>
         : !diff ? <p role="status" className="text-xs text-muted-foreground">{t("saveBackup.comparingBackups")}</p>

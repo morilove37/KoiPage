@@ -1,11 +1,12 @@
 import { formatDateTime } from "../../lib/date-format.ts";
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useTranslate } from '@/lib/i18n';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Dialog } from '@/components/ui/dialog';
+import { ConfirmDialog, Dialog } from '@/components/ui/dialog';
 import { errorMessage } from '@/features/io/io';
 import {
   patchFilesList,
@@ -14,9 +15,9 @@ import {
 } from './api';
 import {
   formatPatchBytes,
-  PATCH_CATEGORY_LABELS,
-  PATCH_MODE_LABELS,
-  PATCH_SOURCE_LABELS,
+  patchCategoryLabel,
+  patchModeLabel,
+  patchSourceLabel,
   summarizeConflicts,
 } from './model';
 import type {
@@ -31,29 +32,52 @@ export interface InstalledPatchesPanelProps {
   patches: InstalledPatch[];
   loading: boolean;
   error: string | null;
+  /** 安装向导打开期间为 true：暂停全局拖放，避免拖入的文件覆盖当前安装种子。 */
+  dropDisabled?: boolean;
   onStartInstall: (seed: PatchInstallSeed) => void;
   onRefresh: () => void;
 }
+
+type BusyAction = { id: string; action: 'toggle' | 'uninstall' };
 
 export function InstalledPatchesPanel({
   patches,
   loading,
   error,
+  dropDisabled = false,
   onStartInstall,
   onRefresh,
 }: InstalledPatchesPanelProps) {
+  const t = useTranslate();
   const [dragging, setDragging] = useState(false);
   const [expandedPatchId, setExpandedPatchId] = useState<string | null>(null);
   const [patchFiles, setPatchFiles] = useState<Record<string, PatchFileRecord[]>>({});
-  const [busyId, setBusyId] = useState<string | null>(null);
+  // 启用/停用与卸载各自独立转圈；任意一个进行中时其它操作一律禁用，避免并发改写同一批文件。
+  const [busy, setBusy] = useState<BusyAction | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const filesRequest = useRef(0);
 
+  const [uninstallTarget, setUninstallTarget] = useState<InstalledPatch | null>(null);
   const [conflictPrompt, setConflictPrompt] = useState<{
     patch: InstalledPatch;
     conflicts: PatchConflictDetail[];
   } | null>(null);
 
+  // 列表刷新后旧的文件清单可能已经过期（启用/停用会改写磁盘），统一作废缓存并收起抽屉。
   useEffect(() => {
+    filesRequest.current += 1;
+    setPatchFiles({});
+    setExpandedPatchId(null);
+  }, [patches]);
+
+  // 切走页面时丢弃仍在途的清单请求。
+  useEffect(() => () => { filesRequest.current += 1; }, []);
+
+  useEffect(() => {
+    if (dropDisabled) {
+      setDragging(false);
+      return;
+    }
     let alive = true;
     let unlisten: (() => void) | undefined;
     void getCurrentWebview()
@@ -79,50 +103,62 @@ export function InstalledPatchesPanel({
       alive = false;
       unlisten?.();
     };
-  }, [onStartInstall]);
+  }, [dropDisabled, onStartInstall]);
 
   async function pickFiles() {
-    const picked = await openDialog({
-      title: '选择补丁压缩包或文件',
-      multiple: true,
-      directory: false,
-    });
-    if (Array.isArray(picked) && picked.length > 0) {
-      onStartInstall({ paths: picked, source: 'local' });
-    } else if (typeof picked === 'string') {
-      onStartInstall({ paths: [picked], source: 'local' });
+    try {
+      const picked = await openDialog({
+        title: t('patches.pickFilesTitle'),
+        multiple: true,
+        directory: false,
+      });
+      if (Array.isArray(picked) && picked.length > 0) {
+        onStartInstall({ paths: picked, source: 'local' });
+      } else if (typeof picked === 'string') {
+        onStartInstall({ paths: [picked], source: 'local' });
+      }
+    } catch (cause) {
+      setActionError(errorMessage(cause));
     }
   }
 
   async function pickFolder() {
-    const picked = await openDialog({
-      title: '选择已解压的补丁文件夹',
-      multiple: false,
-      directory: true,
-    });
-    if (typeof picked === 'string') {
-      onStartInstall({ paths: [picked], source: 'local' });
+    try {
+      const picked = await openDialog({
+        title: t('patches.pickFolderTitle'),
+        multiple: false,
+        directory: true,
+      });
+      if (typeof picked === 'string') {
+        onStartInstall({ paths: [picked], source: 'local' });
+      }
+    } catch (cause) {
+      setActionError(errorMessage(cause));
     }
   }
 
   async function toggleFilesDrawer(patchId: string) {
     if (expandedPatchId === patchId) {
+      filesRequest.current += 1;
       setExpandedPatchId(null);
       return;
     }
+    const request = ++filesRequest.current;
     setExpandedPatchId(patchId);
     if (!patchFiles[patchId]) {
       try {
         const files = await patchFilesList(patchId);
+        if (filesRequest.current !== request) return;
         setPatchFiles((prev) => ({ ...prev, [patchId]: files }));
       } catch (cause) {
-        setActionError(errorMessage(cause));
+        if (filesRequest.current === request) setActionError(errorMessage(cause));
       }
     }
   }
 
   async function handleToggle(patch: InstalledPatch) {
-    setBusyId(patch.id);
+    if (busy) return;
+    setBusy({ id: patch.id, action: 'toggle' });
     setActionError(null);
     try {
       const res = await patchToggle(patch.id, patch.status !== 'enabled');
@@ -134,38 +170,44 @@ export function InstalledPatchesPanel({
     } catch (cause) {
       setActionError(errorMessage(cause));
     } finally {
-      setBusyId(null);
+      setBusy(null);
     }
   }
 
   async function handleUninstall(patch: InstalledPatch, strategy: UninstallStrategy = 'abortOnConflict') {
-    setBusyId(patch.id);
+    if (busy) return;
+    setBusy({ id: patch.id, action: 'uninstall' });
     setActionError(null);
     try {
       const res = await patchUninstall({ patchId: patch.id, strategy });
       if (!res.removed && res.conflicts.length > 0) {
+        setUninstallTarget(null);
         setConflictPrompt({ patch, conflicts: res.conflicts });
       } else {
+        setUninstallTarget(null);
         setConflictPrompt(null);
         onRefresh();
       }
     } catch (cause) {
+      setUninstallTarget(null);
       setActionError(errorMessage(cause));
     } finally {
-      setBusyId(null);
+      setBusy(null);
     }
   }
+
+  const uninstalling = busy?.action === 'uninstall';
 
   return (
     <Card>
       <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
-        <CardTitle>已安装补丁与本地安装</CardTitle>
+        <CardTitle>{t('patches.installedTitle')}</CardTitle>
         <div className="flex flex-wrap gap-2">
-          <Button size="sm" variant="outline" onClick={() => void pickFiles()}>
-            选择压缩包 / 文件
+          <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void pickFiles()}>
+            {t('patches.chooseArchiveOrFile')}
           </Button>
-          <Button size="sm" variant="outline" onClick={() => void pickFolder()}>
-            选择补丁文件夹
+          <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void pickFolder()}>
+            {t('patches.choosePatchFolder')}
           </Button>
         </div>
       </CardHeader>
@@ -177,15 +219,12 @@ export function InstalledPatchesPanel({
               : 'border-border bg-muted/20 text-muted-foreground'
           }`}
         >
-          支持将 <span className="font-medium text-foreground">.zip / .7z / .rar</span> 补丁包、
-          <span className="font-medium text-foreground">补丁文件夹</span>、
-          <span className="font-medium text-foreground">.xdelta / .ips / .bps</span> 差分补丁或
-          <span className="font-medium text-foreground">独立安装 .exe</span> 直接拖入窗口安装；原压缩包不会被删除。
+          {t('patches.dropHint')}
         </div>
 
         {error ? (
           <p role="alert" className="text-xs text-destructive">
-            加载补丁记录失败：{error}
+            {t('patches.loadRecordsFailed', { error })}
           </p>
         ) : null}
         {actionError ? (
@@ -195,15 +234,14 @@ export function InstalledPatchesPanel({
         ) : null}
 
         {loading ? (
-          <p className="text-xs text-muted-foreground">正在加载已安装补丁…</p>
+          <p className="text-xs text-muted-foreground">{t('patches.loadingInstalled')}</p>
         ) : patches.length === 0 ? (
-          <p className="text-xs text-muted-foreground">
-            当前游戏尚未安装记录在案的补丁。你可以从上方拖入本地补丁包，或在下方查找可用补丁。
-          </p>
+          <p className="text-xs text-muted-foreground">{t('patches.emptyInstalled')}</p>
         ) : (
           <div className="space-y-2.5">
             {patches.map((patch) => {
-              const busy = busyId === patch.id;
+              const toggling = busy?.id === patch.id && busy.action === 'toggle';
+              const uninstallingThis = busy?.id === patch.id && busy.action === 'uninstall';
               const isExpanded = expandedPatchId === patch.id;
               const files = patchFiles[patch.id];
               return (
@@ -216,29 +254,29 @@ export function InstalledPatchesPanel({
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="text-sm font-semibold">{patch.name}</span>
                         <Badge variant="secondary">
-                          {PATCH_CATEGORY_LABELS[patch.category]}
+                          {patchCategoryLabel(patch.category)}
                         </Badge>
                         <Badge variant="outline">
-                          {PATCH_MODE_LABELS[patch.installMode]}
+                          {patchModeLabel(patch.installMode)}
                         </Badge>
                         {patch.status === 'disabled' ? (
-                          <Badge variant="status">已停用</Badge>
+                          <Badge variant="status">{t('patches.statusDisabled')}</Badge>
                         ) : (
-                          <Badge variant="default">已启用</Badge>
+                          <Badge variant="default">{t('patches.statusEnabled')}</Badge>
                         )}
                         {patch.version ? (
                           <span className="text-muted-foreground">{patch.version}</span>
                         ) : null}
                       </div>
                       <div className="flex flex-wrap gap-x-3 gap-y-1 text-muted-foreground">
-                        <span>来源：{PATCH_SOURCE_LABELS[patch.source] ?? patch.source}</span>
+                        <span>{t('patches.sourceLabel', { source: patchSourceLabel(patch.source) })}</span>
                         <span>
-                          变更：新增 {patch.addedCount} · 覆盖 {patch.overwrittenCount}
+                          {t('patches.changeSummary', { added: patch.addedCount, overwritten: patch.overwrittenCount })}
                         </span>
                         {patch.backupBytes > 0 ? (
-                          <span>备份占用：{formatPatchBytes(patch.backupBytes)}</span>
+                          <span>{t('patches.backupUsage', { size: formatPatchBytes(patch.backupBytes) })}</span>
                         ) : null}
-                        <span>安装于 {formatDateTime(new Date(patch.installedAt))}</span>
+                        <span>{t('patches.installedAt', { date: formatDateTime(new Date(patch.installedAt)) })}</span>
                       </div>
                       {patch.notes ? (
                         <p className="text-muted-foreground">{patch.notes}</p>
@@ -250,28 +288,31 @@ export function InstalledPatchesPanel({
                         variant="ghost"
                         onClick={() => void toggleFilesDrawer(patch.id)}
                       >
-                        {isExpanded ? '收起清单' : '变更清单'}
+                        {isExpanded ? t('patches.hideFileList') : t('patches.showFileList')}
                       </Button>
                       {patch.keepToggleCopy ? (
                         <Button
                           size="sm"
                           variant="outline"
-                          disabled={busy}
-                          loading={busy}
+                          disabled={busy !== null}
+                          loading={toggling}
                           onClick={() => void handleToggle(patch)}
                         >
-                          {patch.status === 'enabled' ? '停用' : '重新启用'}
+                          {patch.status === 'enabled' ? t('patches.disable') : t('patches.reenable')}
                         </Button>
                       ) : null}
                       <Button
                         size="sm"
                         variant="outline"
                         className="text-destructive hover:text-destructive"
-                        disabled={busy}
-                        loading={busy}
-                        onClick={() => void handleUninstall(patch)}
+                        disabled={busy !== null}
+                        loading={uninstallingThis}
+                        onClick={() => {
+                          setActionError(null);
+                          setUninstallTarget(patch);
+                        }}
                       >
-                        卸载回滚
+                        {t('patches.uninstallRollback')}
                       </Button>
                     </div>
                   </div>
@@ -279,9 +320,9 @@ export function InstalledPatchesPanel({
                   {isExpanded ? (
                     <div className="mt-3 max-h-44 overflow-y-auto rounded border border-border bg-muted/20 divide-y divide-border">
                       {!files ? (
-                        <div className="p-2 text-muted-foreground">正在读取文件清单…</div>
+                        <div className="p-2 text-muted-foreground">{t('patches.loadingFileList')}</div>
                       ) : files.length === 0 ? (
-                        <div className="p-2 text-muted-foreground">无记录文件</div>
+                        <div className="p-2 text-muted-foreground">{t('patches.noRecordedFiles')}</div>
                       ) : (
                         files.map((f) => (
                           <div
@@ -292,7 +333,7 @@ export function InstalledPatchesPanel({
                               {f.relPath}
                             </span>
                             <span className="shrink-0 text-muted-foreground">
-                              {f.action === 'overwritten' ? '覆盖原文件' : '新增'} ·{' '}
+                              {f.action === 'overwritten' ? t('patches.actionOverwritten') : t('patches.actionAdded')} ·{' '}
                               {formatPatchBytes(f.patchSize)}
                             </span>
                           </div>
@@ -307,30 +348,49 @@ export function InstalledPatchesPanel({
         )}
       </CardContent>
 
+      <ConfirmDialog
+        open={uninstallTarget !== null}
+        title={t('patches.uninstallConfirmTitle')}
+        description={uninstallTarget ? t('patches.uninstallConfirmDescription', {
+          name: uninstallTarget.name,
+          files: uninstallTarget.addedCount + uninstallTarget.overwrittenCount,
+        }) : undefined}
+        confirmText={t('patches.uninstallConfirmAction')}
+        destructive
+        busy={uninstalling}
+        onCancel={() => { if (!busy) setUninstallTarget(null); }}
+        onConfirm={() => {
+          if (uninstallTarget) void handleUninstall(uninstallTarget);
+        }}
+      />
+
       <Dialog
         open={conflictPrompt !== null}
-        onClose={() => setConflictPrompt(null)}
-        title="卸载补丁存在冲突"
-        description="检测到部分文件已被更新的补丁覆盖或在外部被手动修改。"
+        onClose={() => { if (!busy) setConflictPrompt(null); }}
+        title={t('patches.uninstallConflictTitle')}
+        description={t('patches.uninstallConflictDescription')}
         className="max-w-lg"
         footer={
           <>
-            <Button variant="outline" onClick={() => setConflictPrompt(null)}>
-              取消
+            <Button variant="outline" disabled={busy !== null} onClick={() => setConflictPrompt(null)}>
+              {t('common.cancel')}
             </Button>
             {conflictPrompt ? (
               <>
                 <Button
                   variant="outline"
+                  disabled={busy !== null}
                   onClick={() => void handleUninstall(conflictPrompt.patch, 'skipConflicts')}
                 >
-                  跳过冲突文件仅卸载其余部分
+                  {t('patches.skipConflicts')}
                 </Button>
                 <Button
                   variant="destructive"
+                  disabled={busy !== null}
+                  loading={uninstalling}
                   onClick={() => void handleUninstall(conflictPrompt.patch, 'force')}
                 >
-                  强制恢复原版
+                  {t('patches.forceRestore')}
                 </Button>
               </>
             ) : null}

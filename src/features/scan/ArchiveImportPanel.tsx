@@ -23,6 +23,7 @@ import {
   archiveGroup,
 } from "@/lib/db";
 import type { ArchiveExtractResult, ArchiveGroup, ArchiveExtractProgress } from "@/lib/db";
+import { currentTranslate as translate } from "@/lib/i18n-runtime";
 
 interface ArchiveImportPanelProps {
   /** Default extraction folder, normally the first configured scan root. */
@@ -34,7 +35,7 @@ interface ArchiveImportPanelProps {
   onExtracted: (roots: string[]) => void;
 }
 
-type RowStatus = "queued" | "extracting" | "done" | "failed" | "skipped";
+type RowStatus = "queued" | "extracting" | "done" | "failed" | "skipped" | "cancelled";
 
 interface ExtractRow {
   group: ArchiveGroup;
@@ -59,6 +60,7 @@ function rowLabel(row: ExtractRow): string {
     case "done": return "解压完成";
     case "skipped": return "已跳过";
     case "failed": return "解压失败";
+    case "cancelled": return translate("scan.archiveCancelledRow");
   }
 }
 
@@ -76,8 +78,16 @@ export function ArchiveImportPanel({
   const [prompt, setPrompt] = useState<{ index: number; wrong: boolean } | null>(null);
   const [passwordInput, setPasswordInput] = useState("");
   const [recycle, setRecycle] = useState<{ files: number; warning: string | null } | null>(null);
+  // Off by default: a successful extraction recycles the originals. Turning the
+  // switch on sends `keepOriginals` to the backend, which then leaves every
+  // volume in place.
+  const [keepOriginals, setKeepOriginals] = useState(false);
 
   const alive = useRef(true);
+  // Cancelling stops the queue: the archive being extracted right now is
+  // allowed to finish (7-Zip cannot be interrupted mid-run), every archive
+  // still waiting is marked cancelled and never started.
+  const cancelRequested = useRef(false);
   const passwordResolver = useRef<((value: string | null) => void) | null>(null);
   const pendingGroups = useRef<ArchiveGroup[] | null>(null);
   const destinationTouched = useRef(false);
@@ -123,7 +133,7 @@ export function ArchiveImportPanel({
   ): Promise<PasswordOutcome> => {
     let password = "";
     for (let attempt = 0; attempt < 6; attempt += 1) {
-      const result = await archiveExtract(group.primary, root, password || undefined);
+      const result = await archiveExtract(group.primary, root, password || undefined, keepOriginals);
       if (!alive.current) return { status: "skipped" };
       if (result.status !== "passwordRequired" && result.status !== "wrongPassword") {
         return result;
@@ -140,7 +150,7 @@ export function ArchiveImportPanel({
       deletedFiles: [],
       cleanupWarning: null,
     };
-  }, [promptPassword]);
+  }, [keepOriginals, promptPassword]);
 
   const runExtraction = useCallback(async (groups: ArchiveGroup[], destinationOverride?: string) => {
     if (groups.length === 0) return;
@@ -153,6 +163,7 @@ export function ArchiveImportPanel({
     pendingGroups.current = null;
     setError(null);
     setRecycle(null);
+    cancelRequested.current = false;
     setRows(groups.map((group) => ({
       group, status: "queued", percent: 0, message: null, targetDir: null,
     })));
@@ -163,8 +174,18 @@ export function ArchiveImportPanel({
     try {
       for (let index = 0; index < groups.length; index += 1) {
         if (!alive.current) return;
+        if (cancelRequested.current) {
+          updateRow(index, { status: "cancelled" });
+          continue;
+        }
         updateRow(index, { status: "extracting", percent: 0 });
-        const result = await extractOne(groups[index], index, root);
+        let result: PasswordOutcome;
+        try {
+          result = await extractOne(groups[index], index, root);
+        } catch (cause) {
+          updateRow(index, { status: "failed", message: String(cause) });
+          continue;
+        }
         if (!alive.current) return;
         if (result.status === "ok") {
           extracted.push(result.targetDir);
@@ -172,7 +193,7 @@ export function ArchiveImportPanel({
           if (result.cleanupWarning) cleanupWarning = result.cleanupWarning;
           updateRow(index, { status: "done", percent: 100, targetDir: result.targetDir });
         } else if (result.status === "skipped") {
-          updateRow(index, { status: "skipped" });
+          updateRow(index, { status: cancelRequested.current ? "cancelled" : "skipped" });
         } else {
           updateRow(index, {
             status: "failed",
@@ -192,6 +213,15 @@ export function ArchiveImportPanel({
       }
     }
   }, [destination, extractOne, onExtracted, updateRow]);
+
+  const cancelExtraction = useCallback(() => {
+    if (!busy) return;
+    cancelRequested.current = true;
+    // Abort a pending password prompt so the queue can move on immediately.
+    passwordResolver.current?.(null);
+    passwordResolver.current = null;
+    setPrompt(null);
+  }, [busy]);
 
   const handlePaths = useCallback(async (paths: string[]) => {
     if (disabled || busy) return;
@@ -355,6 +385,27 @@ export function ArchiveImportPanel({
         <Button size="sm" variant="outline" disabled={busy} onClick={() => void pickDestination()}>
           更改目录…
         </Button>
+      </div>
+
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <label className="flex items-center gap-1.5 text-muted-foreground">
+          <input
+            type="checkbox"
+            className="accent-primary"
+            checked={keepOriginals}
+            disabled={busy}
+            onChange={(event) => setKeepOriginals(event.target.checked)}
+          />
+          解压完成后保留原压缩包
+          <span className="text-[11px] text-muted-foreground/80">
+            （关闭时解压成功后会移入回收站，可从回收站还原）
+          </span>
+        </label>
+        {busy ? (
+          <Button size="sm" variant="outline" onClick={cancelExtraction}>
+            取消剩余解压
+          </Button>
+        ) : null}
       </div>
 
       {rows.length > 0 ? (

@@ -490,8 +490,65 @@ pub async fn search(query: &str, limit: u32) -> super::CmdResult<Vec<MetadataCan
         .collect())
 }
 
+/// Normalise user-entered VNDB IDs or URLs (`v17`, `17`, `vndb:v17`, `https://vndb.org/v17`) into `v17`.
+pub fn normalize_id(raw: &str) -> super::CmdResult<String> {
+    let err = || super::CmdError("VNDB 条目 ID 无效，请输入如 v17、17 或 https://vndb.org/v17".into());
+    let mut trimmed = raw.trim();
+    if let Some(rest) = trimmed
+        .strip_prefix("vndb:")
+        .or_else(|| trimmed.strip_prefix("VNDB:"))
+        .or_else(|| trimmed.strip_prefix("Vndb:"))
+    {
+        trimmed = rest.trim();
+    } else if trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("vndb:") {
+        trimmed = trimmed[5..].trim();
+    }
+    if trimmed.is_empty() {
+        return Err(err());
+    }
+
+    if trimmed.contains("vndb.org/") {
+        let candidate = if trimmed.contains("://") {
+            trimmed.to_string()
+        } else {
+            format!("https://{trimmed}")
+        };
+        let url = reqwest::Url::parse(&candidate).map_err(|_| err())?;
+        if !matches!(url.scheme(), "http" | "https")
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || !url
+                .host_str()
+                .is_some_and(|h| matches!(h.to_ascii_lowercase().as_str(), "vndb.org" | "www.vndb.org"))
+        {
+            return Err(err());
+        }
+        let first = url.path_segments().and_then(|mut segs| segs.next()).ok_or_else(err)?;
+        let digits = first.strip_prefix(['v', 'V']).ok_or_else(err)?;
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(err());
+        }
+        let n: u64 = digits.parse().map_err(|_| err())?;
+        if n == 0 {
+            return Err(err());
+        }
+        return Ok(format!("v{n}"));
+    }
+
+    let digits = trimmed.strip_prefix(['v', 'V']).unwrap_or(trimmed);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(err());
+    }
+    let n: u64 = digits.parse().map_err(|_| err())?;
+    if n == 0 {
+        return Err(err());
+    }
+    Ok(format!("v{n}"))
+}
+
 /// Fetch one VN by id.
 pub async fn detail(id: &str) -> super::CmdResult<MetadataDetail> {
+    let id = normalize_id(id)?;
     let results = post(KanaQuery {
         filters: serde_json::json!(["id", "=", id]),
         fields: DETAIL_FIELDS,
@@ -562,6 +619,7 @@ fn detail_from_vn(vn: Vn) -> MetadataDetail {
         tags: super::merge::dedupe_tags(tags),
         vndb_id: Some(vn.id.clone()),
         bangumi_id: None,
+        twodfan_id: None,
         nsfw,
         attribution: Some("VNDB".to_string()),
     }
@@ -903,6 +961,22 @@ mod tests {
         assert_eq!(bare.cover_url, None);
         assert_eq!(bare.nsfw, None, "no image -> no evidence either way");
         assert_eq!(bare.url, "https://vndb.org/v99999");
+    }
+
+    #[test]
+    fn normalize_id_accepts_ids_prefixes_and_urls_and_rejects_invalid() {
+        assert_eq!(normalize_id("v17").unwrap(), "v17");
+        assert_eq!(normalize_id("  V0017  ").unwrap(), "v17");
+        assert_eq!(normalize_id("17").unwrap(), "v17");
+        assert_eq!(normalize_id("vndb:v4").unwrap(), "v4");
+        assert_eq!(normalize_id("VNDB: 4").unwrap(), "v4");
+        assert_eq!(normalize_id("https://vndb.org/v16044").unwrap(), "v16044");
+        assert_eq!(normalize_id("http://www.vndb.org/v16044/chars?foo=1#bar").unwrap(), "v16044");
+        assert_eq!(normalize_id("vndb.org/v21").unwrap(), "v21");
+
+        for bad in ["", "   ", "0", "v0", "https://vndb.org/v0", "https://vndb.org/r17", "https://2dfan.com/subjects/21", "https://evil.test/v17", "v17 extra", "abc"] {
+            assert!(normalize_id(bad).is_err(), "expected error for {bad:?}");
+        }
     }
 
     #[test]

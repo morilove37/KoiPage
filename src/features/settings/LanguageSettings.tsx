@@ -31,7 +31,7 @@ export function LanguageSettings() {
           onValueChange={value => void setLocale(value)}
         />
       </div>
-      <p className="text-xs text-muted-foreground">{t("settings.language.description")}</p>
+      <p className="text-xs text-muted-foreground" data-setting-tip="">{t("settings.language.description")}</p>
     </div>
   );
 }

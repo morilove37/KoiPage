@@ -42,6 +42,49 @@ fn main() {
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
+        "steam-restart" => {
+            let code: i32 = args[3].to_str().unwrap().parse().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(6);
+            while !directory.join("replaced").exists() {
+                assert!(
+                    Instant::now() < deadline,
+                    "steam restart signal was not written"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            std::process::exit(code);
+        }
+        "spawn-target" => {
+            let target = std::path::PathBuf::from(&args[3]);
+            let mut command = Command::new(target);
+            command.arg("game").arg(&directory);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                command.creation_flags(0x0800_0000);
+            }
+            command.spawn().unwrap();
+        }
+        "wait-then-spawn-target" => {
+            fs::write(directory.join("launcher-ready"), std::process::id().to_string()).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(6);
+            while !directory.join("handoff").exists() {
+                assert!(
+                    Instant::now() < deadline,
+                    "handoff signal was not written"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let target = std::path::PathBuf::from(&args[3]);
+            let mut command = Command::new(target);
+            command.arg("game").arg(&directory);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                command.creation_flags(0x0800_0000);
+            }
+            command.spawn().unwrap();
+        }
         _ => panic!("unknown fixture mode"),
     }
 }

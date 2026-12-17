@@ -6,6 +6,7 @@ import { Dialog } from "@/components/ui/dialog";
 import { Field, Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { errorMessage } from "@/features/io/io";
+import { useTranslate } from "@/lib/i18n";
 import type { Tag } from "@/types/game";
 import {
   aliasesByTag,
@@ -20,10 +21,20 @@ interface Props {
   /** The tag being edited, or `null` when the dialog is closed. */
   tag: Tag | null;
   tags: readonly Tag[];
+  /** Localized display name for a tag name (offline tag dictionary). */
+  tagLabel?: (name: string) => string;
   onClose: () => void;
   /** Called after a merge, since that removes a tag from the catalogue. */
   onMerged: (removedId: number, targetId: number) => void;
   onAliasesChanged: () => void;
+}
+
+/** Case/width-insensitive substring match against both spellings of a tag. */
+function matchesQuery(label: string, name: string, query: string): boolean {
+  const needle = query.normalize("NFKC").toLowerCase().trim();
+  if (!needle) return true;
+  return label.normalize("NFKC").toLowerCase().includes(needle) ||
+    name.normalize("NFKC").toLowerCase().includes(needle);
 }
 
 /**
@@ -35,10 +46,12 @@ interface Props {
  * An alias keeps future imports collapsing onto the right tag; a merge fixes
  * the rows that already exist.
  */
-export default function TagAliasDialog({ tag, tags, onClose, onMerged, onAliasesChanged }: Props) {
+export default function TagAliasDialog({ tag, tags, tagLabel = (name) => name, onClose, onMerged, onAliasesChanged }: Props) {
+  const t = useTranslate();
   const [rows, setRows] = useState<TagAlias[]>([]);
   const [draft, setDraft] = useState("");
   const [target, setTarget] = useState("");
+  const [targetQuery, setTargetQuery] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [confirmMerge, setConfirmMerge] = useState(false);
@@ -55,6 +68,7 @@ export default function TagAliasDialog({ tag, tags, onClose, onMerged, onAliases
     if (!tag) return;
     setDraft("");
     setTarget("");
+    setTargetQuery("");
     setError("");
     setConfirmMerge(false);
     void load();
@@ -67,10 +81,36 @@ export default function TagAliasDialog({ tag, tags, onClose, onMerged, onAliases
 
   const mergeTargets = useMemo(
     () => tags
-      .filter((candidate) => candidate.id !== tag?.id)
-      .map((candidate) => ({ value: String(candidate.id), label: candidate.name })),
-    [tags, tag],
+      .filter((candidate) => candidate.id !== tag?.id && matchesQuery(tagLabel(candidate.name), candidate.name, targetQuery))
+      .map((candidate) => {
+        const label = tagLabel(candidate.name);
+        return {
+          value: String(candidate.id),
+          label: (
+            <span className="flex min-w-0 items-baseline gap-1.5">
+              <span className="truncate">{label}</span>
+              {label !== candidate.name ? (
+                <span className="truncate text-xs text-muted-foreground">{candidate.name}</span>
+              ) : null}
+            </span>
+          ),
+        };
+      }),
+    [tags, tag, targetQuery, tagLabel],
   );
+
+  useEffect(() => {
+    if (!target) return;
+    if (!mergeTargets.some((option) => option.value === target)) {
+      setTarget("");
+      setConfirmMerge(false);
+    }
+  }, [mergeTargets, target]);
+
+  const targetName = useMemo(() => {
+    const found = tags.find((candidate) => String(candidate.id) === target);
+    return found ? tagLabel(found.name) : "";
+  }, [tags, target, tagLabel]);
 
   async function act(action: () => Promise<void>) {
     setBusy(true);
@@ -84,20 +124,22 @@ export default function TagAliasDialog({ tag, tags, onClose, onMerged, onAliases
     }
   }
 
+  const displayName = tag ? tagLabel(tag.name) : "";
+
   return (
     <Dialog
       open={tag !== null}
       onClose={() => { if (!busy) onClose(); }}
-      title={tag ? `「${tag.name}」的别名与合并` : ""}
-      description="别名让以后导入的同义标签自动归到这里；合并会把已有作品一次性转过来，并把这个标签变成别名。"
-      footer={<Button variant="outline" disabled={busy} onClick={onClose}>关闭</Button>}
+      title={tag ? t("tags.aliasDialogTitle", { name: displayName }) : ""}
+      description={t("tags.aliasDialogDesc")}
+      footer={<Button variant="outline" disabled={busy} onClick={onClose}>{t("common.close")}</Button>}
     >
       {tag ? (
         <div className="space-y-5">
           <section className="space-y-2">
-            <p className="text-xs font-medium">别名</p>
+            <p className="text-xs font-medium">{t("tags.aliasSection")}</p>
             {aliases.length === 0 ? (
-              <p className="text-xs text-muted-foreground">还没有别名。</p>
+              <p className="text-xs text-muted-foreground">{t("tags.aliasEmpty")}</p>
             ) : (
               <ul className="flex flex-wrap gap-1.5">
                 {aliases.map((alias) => (
@@ -106,7 +148,7 @@ export default function TagAliasDialog({ tag, tags, onClose, onMerged, onAliases
                       <span className="truncate">{alias.alias}</span>
                       <button
                         type="button"
-                        aria-label={`移除别名 ${alias.alias}`}
+                        aria-label={t("tags.aliasRemoveAria", { alias: alias.alias })}
                         className="text-muted-foreground hover:text-destructive"
                         disabled={busy}
                         onClick={() => void act(async () => {
@@ -123,11 +165,11 @@ export default function TagAliasDialog({ tag, tags, onClose, onMerged, onAliases
               </ul>
             )}
             <div className="flex flex-wrap items-end gap-2">
-              <Field label="新增别名" className="min-w-40 flex-1">
+              <Field label={t("tags.aliasAddLabel")} className="min-w-40 flex-1">
                 <Input
                   value={draft}
                   maxLength={80}
-                  placeholder="例如：纯愛 / junai"
+                  placeholder={t("tags.aliasAddPlaceholder")}
                   disabled={busy}
                   onChange={(event) => setDraft(event.target.value)}
                   onKeyDown={(event) => {
@@ -151,25 +193,33 @@ export default function TagAliasDialog({ tag, tags, onClose, onMerged, onAliases
                   onAliasesChanged();
                 })}
               >
-                添加
+                {t("tags.aliasAddAction")}
               </Button>
             </div>
           </section>
 
           <section className="space-y-2 border-t border-border pt-4">
-            <p className="text-xs font-medium">合并到另一个标签</p>
-            <p className="text-xs text-muted-foreground">
-              这个标签下的作品会转到目标标签，本标签随后删除，名字保留为目标标签的别名。
-            </p>
+            <p className="text-xs font-medium">{t("tags.mergeSection")}</p>
+            <p className="text-xs text-muted-foreground">{t("tags.mergeSectionHint")}</p>
             <div className="flex flex-wrap items-end gap-2">
-              <Field label="目标标签" className="min-w-40 flex-1">
+              <Field label={t("tags.mergeSearchLabel")} className="min-w-40 flex-1">
+                <Input
+                  type="search"
+                  value={targetQuery}
+                  onChange={(event) => setTargetQuery(event.target.value)}
+                  placeholder={t("tags.mergeSearchPlaceholder")}
+                  aria-label={t("tags.mergeSearchLabel")}
+                  disabled={busy || tags.length <= 1}
+                />
+              </Field>
+              <Field label={t("tags.mergeTargetLabel")} className="min-w-40 flex-1">
                 <Select
                   value={target}
                   onValueChange={(next) => { setTarget(next); setConfirmMerge(false); }}
                   options={mergeTargets}
-                  placeholder="选择要合并到的标签"
+                  placeholder={mergeTargets.length === 0 ? t("tags.mergeNoMatches") : t("tags.mergeTargetPlaceholder")}
                   disabled={busy || mergeTargets.length === 0}
-                  aria-label="目标标签"
+                  aria-label={t("tags.mergeTargetLabel")}
                 />
               </Field>
               {confirmMerge ? (
@@ -183,7 +233,7 @@ export default function TagAliasDialog({ tag, tags, onClose, onMerged, onAliases
                     onClose();
                   })}
                 >
-                  确认合并
+                  {t("tags.mergeConfirmAction")}
                 </Button>
               ) : (
                 <Button
@@ -192,13 +242,13 @@ export default function TagAliasDialog({ tag, tags, onClose, onMerged, onAliases
                   disabled={busy || !target}
                   onClick={() => setConfirmMerge(true)}
                 >
-                  合并…
+                  {t("tags.mergeAction")}
                 </Button>
               )}
             </div>
             {confirmMerge ? (
               <p role="alert" className="text-xs text-destructive">
-                确认后无法撤销：「{tag.name}」会被删除，其作品全部转到所选标签。
+                {t("tags.mergeConfirmWarning", { source: displayName, target: targetName })}
               </p>
             ) : null}
           </section>

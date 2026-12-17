@@ -73,15 +73,14 @@ export function acceptsLibraryShortcut(target: unknown, allowEntryControls = tru
 }
 
 export function libraryKeyIntent(event: KeyLike, options: { selectMode: boolean }): LibraryKeyIntent | null {
-  const modified = Boolean(event.ctrlKey || event.metaKey);
+  if (event.ctrlKey) return null;
   const key = event.key;
-  if (modified) {
-    // Ctrl/Cmd+A selects the whole filtered result set, but only while the
+  if (event.altKey || event.metaKey) {
+    // Alt/Cmd+A selects the whole filtered result set, but only while the
     // multi-select toolbar is already open; otherwise it stays "select text".
-    if ((key === 'a' || key === 'A') && options.selectMode) return { type: 'selectAll' };
+    if ((key === 'a' || key === 'A') && !event.shiftKey && options.selectMode) return { type: 'selectAll' };
     return null;
   }
-  if (event.altKey) return null;
   if (key === '/') return { type: 'search' };
   // Shift+F 打开筛选面板；F 仍然是收藏，所以必须先把带 Shift 的那种认出来。
   if ((key === 'F' || key === 'f') && event.shiftKey) return { type: 'filters' };

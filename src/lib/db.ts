@@ -36,7 +36,14 @@ import type {
  */
 export const DB_URL = 'sqlite:galgame.db';
 
-export interface CoverMigrationReport { copied: number; alreadyManaged: number; missing: number; failed: number }
+export interface CoverMigrationReport {
+  copied: number;
+  alreadyManaged: number;
+  missing: number;
+  failed: number;
+  /** True when the migration found nothing to do and skipped its scan. */
+  skipped?: boolean;
+}
 export function migrateCovers(): Promise<CoverMigrationReport> {
   return initDatabase().then(() => invoke<CoverMigrationReport>('covers_migrate'));
 }
@@ -105,8 +112,50 @@ async function withDb<T>(fn: (db: Database) => Promise<T>): Promise<T> {
  * Notifying only after the command resolved keeps a failed write from
  * discarding good cached rows.
  */
-function mutating<T>(run: () => Promise<T>): Promise<T> {
+/**
+ * A single-row write described in terms the shared library cache can apply
+ * locally (Wave1 G1). Batch writes (import, bulk edit/delete, backup restore,
+ * metadata batches) have no descriptor and keep the plain full refresh.
+ */
+export type LibraryMutation =
+  | { type: 'game-upsert'; game: Game }
+  | { type: 'game-remove'; id: number }
+  | { type: 'game-tags'; gameId: number; tagIds: number[] }
+  | { type: 'tag-upsert'; tag: Tag }
+  | { type: 'tag-remove'; id: number }
+  | { type: 'tag-merge'; removedId: number; targetId: number };
+
+type LibraryMutationHandler = (mutations: readonly LibraryMutation[]) => boolean;
+let libraryMutationHandler: LibraryMutationHandler | null = null;
+
+/**
+ * Let the library cache subscribe to incremental mutations. The handler returns
+ * `true` only when it applied every mutation locally; `false` falls back to the
+ * broadcast-driven full refresh. Returns an unsubscribe function.
+ */
+export function registerLibraryMutationHandler(handler: LibraryMutationHandler): () => void {
+  libraryMutationHandler = handler;
+  return () => {
+    if (libraryMutationHandler === handler) libraryMutationHandler = null;
+  };
+}
+
+function mutating<T>(
+  run: () => Promise<T>,
+  describe?: (result: T) => readonly LibraryMutation[] | null,
+): Promise<T> {
   return run().then(result => {
+    // The broadcast is always sent so other subscribers keep working; when the
+    // cache applied the mutation itself it ignores its own signal (see
+    // data-store.ts) instead of re-reading the whole library.
+    if (describe && libraryMutationHandler) {
+      try {
+        const mutations = describe(result);
+        if (mutations && mutations.length > 0) libraryMutationHandler(mutations);
+      } catch (cause) {
+        console.warn('[library] incremental cache update failed, falling back to refresh:', cause);
+      }
+    }
     notifyLibraryDataChanged();
     return result;
   });
@@ -127,15 +176,29 @@ export function gameGet(id: number): Promise<GameDetail> {
 }
 
 export function gameCreate(input: GameInput): Promise<Game> {
-  return mutating(() => ready.then(() => invoke<Game>('game_create', { input })));
+  return mutating(
+    () => ready.then(() => invoke<Game>('game_create', { input })),
+    // Tags/tag names may create tag rows the cache has never seen; refresh then.
+    game => (input.tags?.length || input.tagNames?.length ? null : [{ type: 'game-upsert', game }]),
+  );
 }
 
 export function gameUpdate(id: number, patch: GamePatch): Promise<Game> {
-  return mutating(() => ready.then(() => invoke<Game>('game_update', { id, patch })));
+  return mutating(
+    () => ready.then(() => invoke<Game>('game_update', { id, patch })),
+    // `game_update` returns the row only; tag/tag-name edits change links and
+    // possibly tag rows, which the full refresh reads back.
+    game => (patch.tags !== undefined || (patch.tagNames && patch.tagNames.length > 0)
+      ? null
+      : [{ type: 'game-upsert', game }]),
+  );
 }
 
 export function gameDelete(id: number): Promise<void> {
-  return mutating(() => ready.then(() => invoke<void>('game_delete', { id })));
+  return mutating(
+    () => ready.then(() => invoke<void>('game_delete', { id })),
+    () => [{ type: 'game-remove', id }],
+  );
 }
 
 /** Outcome of {@link gamesDelete}. */
@@ -182,7 +245,10 @@ export function tagsList(): Promise<Tag[]> {
 }
 
 export function tagCreate(name: string, color?: string | null): Promise<Tag> {
-  return mutating(() => ready.then(() => invoke<Tag>('tag_create', { name, color: color ?? null })));
+  return mutating(
+    () => ready.then(() => invoke<Tag>('tag_create', { name, color: color ?? null })),
+    tag => [{ type: 'tag-upsert', tag }],
+  );
 }
 
 export function tagUpdate(
@@ -190,22 +256,31 @@ export function tagUpdate(
   name?: string | null,
   color?: string | null,
 ): Promise<Tag> {
-  return mutating(() => ready.then(() =>
-    invoke<Tag>('tag_update', {
-      id,
-      name: name ?? null,
-      // `undefined` means "leave colour alone"; `null` clears it.
-      color: color === undefined ? null : color,
-    }),
-  ));
+  return mutating(
+    () => ready.then(() =>
+      invoke<Tag>('tag_update', {
+        id,
+        name: name ?? null,
+        // `undefined` means "leave colour alone"; `null` clears it.
+        color: color === undefined ? null : color,
+      }),
+    ),
+    tag => [{ type: 'tag-upsert', tag }],
+  );
 }
 
 export function tagDelete(id: number): Promise<void> {
-  return mutating(() => ready.then(() => invoke<void>('tag_delete', { id })));
+  return mutating(
+    () => ready.then(() => invoke<void>('tag_delete', { id })),
+    () => [{ type: 'tag-remove', id }],
+  );
 }
 
 export function gameSetTags(gameId: number, tagIds: number[]): Promise<number[]> {
-  return mutating(() => ready.then(() => invoke<number[]>('game_set_tags', { gameId, tagIds })));
+  return mutating(
+    () => ready.then(() => invoke<number[]>('game_set_tags', { gameId, tagIds })),
+    accepted => [{ type: 'game-tags', gameId, tagIds: accepted }],
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -463,12 +538,14 @@ export function archiveExtract(
   archive: string,
   destination: string,
   password?: string,
+  keepOriginals?: boolean,
 ): Promise<ArchiveExtractResult> {
   return ready.then(() =>
     invoke<ArchiveExtractResult>("archive_extract", {
       archive,
       destination,
       password: password && password.length > 0 ? password : null,
+      keepOriginals: keepOriginals === true,
     }),
   );
 }
@@ -513,7 +590,7 @@ export type {
 // `cause instanceof Error ? cause.message : String(cause)` idiom.
 
 /** Providers `metadata_search` / `metadata_detail` understand. */
-export type MetadataProvider = 'nextmoe' | 'vndb' | 'bangumi' | '2dfan' | 'dlsite' | 'getchu';
+export type MetadataProvider = 'nextmoe' | 'vndb' | 'bangumi' | '2dfan' | 'dlsite';
 
 export function backgroundAssetGrant(path: string): Promise<void> {
   return ready.then(() => invoke<void>('background_asset_grant', { path }));
@@ -604,6 +681,7 @@ export interface MetadataDetail {
   tags: string[];
   vndbId: string | null;
   bangumiId: string | null;
+  twodfanId?: string | null;
   /**
    * Attribution the provider requires us to display, e.g. `鲲 Galgame 论坛`
    * (or `鲲 Galgame 论坛、VNDB` once merged). Never omit it from the UI.
@@ -649,6 +727,7 @@ export type MetadataField =
   | 'rating'
   | 'vndb_id'
   | 'bangumi_id'
+  | 'twodfan_id'
   | 'tags';
 
 /** `merge` (default) keeps existing tags and appends; `replace` swaps them. */
@@ -708,6 +787,22 @@ export function metadataDetail(
   includeDescriptionChoices = false,
 ): Promise<MetadataDetail> {
   return ready.then(() => invoke<MetadataDetail>('metadata_detail', { provider, externalId, includeDescriptionChoices }));
+}
+
+/**
+ * Resolve metadata directly from explicit VNDB and/or 2DFan IDs.
+ */
+export function metadataDetailByIds(
+  options: { vndbId?: string | null; twodfanId?: string | null },
+  includeDescriptionChoices = false,
+): Promise<MetadataDetail> {
+  return ready.then(() =>
+    invoke<MetadataDetail>('metadata_detail_by_ids', {
+      vndbId: options.vndbId?.trim() || null,
+      twodfanId: options.twodfanId?.trim() || null,
+      includeDescriptionChoices,
+    }),
+  );
 }
 
 /**

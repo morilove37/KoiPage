@@ -1,3 +1,4 @@
+import { PersistentToast, ToastNotice, useToast } from "@/components/Toast";
 import { useTranslate } from "@/lib/i18n";
 import { Button } from '@/components/ui/button';
 
@@ -12,9 +13,12 @@ import { LibraryResults } from './LibraryResults';
 import { LibraryFolderSection } from './LibraryFolderSection';
 import { LibraryEmptyState } from './LibraryEmptyState';
 import { LibraryDialogs } from './LibraryDialogs';
+import { BatchFolderDialog, DeleteGamesDialog, QuickTagEditDialog } from './LibraryOrganizeDialogs';
 import { BacklogDisclosure } from '@/features/backlog/BacklogDisclosure';
+import { ShareToFriendDialog } from '@/features/friends/ShareToFriendDialog';
 import { useLibraryPageState } from "./useLibraryPageState";
 import { LibraryQuickFilters } from "./LibraryQuickFilters";
+import { useCreditsSyncStatus } from "./useCreditsSyncStatus";
 
 /**
  * `history.state.idx` 作为文件夹进出的深度标记写进 DOM，供过渡动画判断方向。
@@ -31,6 +35,12 @@ function folderHistoryIndex(): number | undefined {
 
 export default function LibraryPage({ folderPage = false }: { folderPage?: boolean }) {
   const t = useTranslate();
+  const toast = useToast();
+  const creditsSync = useCreditsSyncStatus();
+  const creditsSyncBusy = creditsSync.status.running || creditsSync.starting;
+  const creditsSyncLabel = creditsSync.status.total > 0
+    ? t("libraryHeader.syncingPeople", { completed: creditsSync.status.completed, total: creditsSync.status.total })
+    : t("credits.syncStarting");
   const state = useLibraryPageState(folderPage);
   const {
     folderView, scrollKey, folderTab, activeFolder, activeStatus, customFolderView, insideFolder,
@@ -44,6 +54,7 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
     toggleTagFilter, batchBusy, batchStatus, setBatchStatus, batchTag, setBatchTag,
     metadataEditGame, setMetadataEditGame, gridRef, changeFolderView, scanOpen, setScanOpen,
     pendingScanPaths, setPendingScanPaths, setImportNotice, backlogDrop, shareOpen, setShareOpen,
+    shareToFriendGameId, setShareToFriendGameId,
     keyboardHelp, setKeyboardHelp, filterBarRef, setFocusedId, folderCommands, reload, launcher,
     tagById, tagFilterOptions, t: translateTag, importQueue, societyFolders, developerNames, searchHistory,
     searchSuggestions, pickSuggestion, submitSearch, forgetSearchHistory, clearSearchHistory,
@@ -53,7 +64,9 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
     clearSelection, exitSelectMode, selectedGames, selectedVisibleIds, allVisibleSelected,
     bulkDelete, hasFilters, needsFullLibrary, handleSelectAll, manualOrder, applyBatch,
     resetFilters, selectCustomFolder, handleToggleFavorite, tagsForGame, resetManualOrder,
-    contextMenu, focusedGameId, pageTitle, pageSubtitle, dragInteraction,
+    contextMenu, focusedGameId, pageTitle, pageSubtitle, highlightTagIds, batchUndo, undoBatch,
+    organizeDialog, organizeDeleting, closeOrganizeDialog, confirmOrganizeFolder,
+    confirmOrganizeDelete, setOrganizeDialog, tagsByGame,
   } = state;
 
   return (
@@ -78,11 +91,18 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
         folderBusy={folderCommands.folderBusy}
         selectMode={selectMode}
         visibleCount={visibleGames.length}
+        creditsSyncBusy={creditsSyncBusy}
+        creditsSyncLabel={creditsSyncLabel}
         onAddGame={() => setScanOpen(true)}
         onShare={() => setShareOpen(true)}
         onEnterSelectMode={() => setSelectMode(true)}
         onExitSelectMode={exitSelectMode}
         onKeyboardHelp={() => setKeyboardHelp(true)}
+        onSyncCredits={() => {
+          void creditsSync.syncAll(true)
+            .then(() => toast(t("libraryHeader.syncPeopleStarted")))
+            .catch(cause => setError(cause instanceof Error ? cause.message : String(cause)));
+        }}
         onReload={() => void reload()}
       />
 
@@ -135,10 +155,12 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
       {folderDrag.hint ? <p role="status" className="rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-sm">
         {backlogDrop.over ? t("library.releaseToAddToBacklog") : folderDrag.hint}
       </p> : null}
-      {folderCommands.folderUndo ? <div role="status" className="flex items-center gap-3 rounded-md border border-border bg-accent px-3 py-2 text-sm">
-        <span className="flex-1">{folderCommands.folderUndo.message}</span>
+      {folderCommands.folderUndo ? <PersistentToast key={folderCommands.folderUndo.revision} message={folderCommands.folderUndo.message}>
         <Button size="sm" variant="outline" disabled={folderCommands.folderBusy || loading} onClick={() => void folderCommands.undoFolderOperation()}>{t("library.undo")}</Button>
-      </div> : null}
+      </PersistentToast> : null}
+      {batchUndo ? <PersistentToast key={batchUndo.revision} message={t("library.batchUndone", { count: batchUndo.count })}>
+        <Button size="sm" variant="outline" disabled={batchBusy || loading} onClick={() => void undoBatch()}>{t("library.undo")}</Button>
+      </PersistentToast> : null}
 
       {/*
         Selection bar. Only rendered in select mode, directly under the header so
@@ -239,10 +261,8 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
       ) : null}
 
       {error ? (
-        <div className="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-xs text-destructive">{t("library.actionFailed")}{error}
-        </div>
+        <ToastNotice message={t("library.actionFailed") + error} />
       ) : null}
-      {launcher.error ? <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">{launcher.error}</p> : null}
 
       {/* Results --------------------------------------------------------- */}
       {folderOverview ? null : !loading && games.length === 0 ? (
@@ -286,7 +306,8 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
           onOpenContextMenu={contextMenu.openContextMenu}
           onTagClick={toggleTagFilter}
           sortAreaProps={!folderPage ? manualOrder.areaProps : undefined}
-          dragInteraction={dragInteraction}
+          dragAreaProps={folderDrag.areaProps}
+          highlightTagIds={highlightTagIds}
           remaining={!loading && renderCount < visibleGames.length
             ? {
                 rendered: renderCount,
@@ -347,6 +368,7 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
         metadataGame={importQueue.metadataGame}
         metadataKey={importQueue.metadataKey}
         metadataManual={importQueue.metadataManual}
+        metadataInitialIds={importQueue.metadataInitialIds}
         importProgressLabel={importQueue.progressLabel}
         onFinishMetadataStep={importQueue.finishMetadataStep}
         onMetadataCreated={importQueue.handleCreated}
@@ -363,6 +385,38 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
         deleting={deleting}
         onConfirmDelete={() => void bulkDelete()}
         onCancelDelete={() => setConfirmBulkDelete(false)}
+      />
+
+      <BatchFolderDialog
+        open={organizeDialog?.kind === 'folder'}
+        folders={folders}
+        count={organizeDialog?.games.length ?? 0}
+        busy={folderCommands.folderBusy || loading}
+        onClose={closeOrganizeDialog}
+        onConfirm={(folderId) => { void confirmOrganizeFolder(folderId); }}
+      />
+      <QuickTagEditDialog
+        open={organizeDialog?.kind === 'tags'}
+        games={(organizeDialog?.games ?? []).map((game) => ({ id: game.id, title: game.title, tagIds: tagsByGame.get(game.id) ?? [] }))}
+        tags={tags}
+        busy={batchBusy}
+        onClose={closeOrganizeDialog}
+        onApply={(patch, ids) => {
+          setOrganizeDialog(null);
+          void applyBatch(patch, ids, () => t('library.quickTagsDone'));
+        }}
+      />
+      <DeleteGamesDialog
+        games={organizeDialog?.kind === 'delete' ? organizeDialog.games : null}
+        deleting={organizeDeleting}
+        onCancel={closeOrganizeDialog}
+        onConfirm={() => { void confirmOrganizeDelete(); }}
+      />
+      <ShareToFriendDialog
+        open={shareToFriendGameId !== null}
+        initialKind="game_share"
+        initialGameId={shareToFriendGameId}
+        onClose={() => setShareToFriendGameId(null)}
       />
     </div>
   );

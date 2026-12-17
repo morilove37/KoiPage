@@ -1,5 +1,5 @@
 export type ViewMode = 'grid' | 'list';
-export type SortKey = 'title' | 'developer' | 'releaseDate' | 'rating' | 'lastPlayedAt' | 'playTime' | 'createdAt' | 'manual';
+export type SortKey = 'title' | 'developer' | 'releaseDate' | 'rating' | 'lastPlayedAt' | 'playTime' | 'createdAt' | 'manual' | 'diskSize';
 export type SortDirection = 'asc' | 'desc';
 export type InstallationFilter = 'all' | 'installed' | 'archived';
 import type { TagMatchMode } from './tag-filter';
@@ -39,7 +39,7 @@ export function parseLibraryPreferences(raw: string | null): LibraryPreferences 
   const p = object(item); const name = text(p.name).trim().slice(0,40);
   if (name && !presets.some(p => p.name === name)) presets.push({ name, filters: normalizeFilters(p.filters) });
  }
- return { viewMode: v.viewMode === 'list' ? 'list' : 'grid', sortKey: ['title','developer','releaseDate','rating','lastPlayedAt','playTime','createdAt','manual'].includes(String(v.sortKey)) ? v.sortKey as SortKey : 'title', sortDirection: v.sortDirection === 'desc' ? 'desc' : 'asc', filters: normalizeFilters(v.filters), presets };
+ return { viewMode: v.viewMode === 'list' ? 'list' : 'grid', sortKey: ['title','developer','releaseDate','rating','lastPlayedAt','playTime','createdAt','manual','diskSize'].includes(String(v.sortKey)) ? v.sortKey as SortKey : 'title', sortDirection: v.sortDirection === 'desc' ? 'desc' : 'asc', filters: normalizeFilters(v.filters), presets };
 }
 export function savePreset(p: LibraryPreferences, value: string): LibraryPreferences {
  const name = value.trim().slice(0,40); if (!name) return p;
@@ -48,9 +48,63 @@ export function savePreset(p: LibraryPreferences, value: string): LibraryPrefere
 }
 export function visibleSelection(selected: ReadonlySet<number>, visible: ReadonlyArray<{id: number}>): number[] { return visible.filter(game => selected.has(game.id)).map(game => game.id); }
 export const LIBRARY_PREFERENCES_KEY = 'galgame.library.preferences.v1';
+/**
+ * 偏好写入是「最后写入生效」：搜索框每敲一个字都会更新 store，如果每次都
+ * JSON.stringify + localStorage.setItem，整份偏好（含预设里的筛选条件）会跟着
+ * 每个按键序列化一遍。这里把实际落盘推迟到停顿后，只序列化最新值；同步读取
+ * 仍能看到尚未落盘的待写值，页面隐藏/卸载前会立即冲刷，避免丢最后一次修改。
+ */
+export const LIBRARY_PREFERENCES_WRITE_DELAY_MS = 250;
+let pendingPreferences: LibraryPreferences | null = null;
+let pendingWriteTimer: ReturnType<typeof setTimeout> | null = null;
+let flushListenersInstalled = false;
+
+function flushPendingPreferences(): void {
+  if (pendingWriteTimer !== null) {
+    clearTimeout(pendingWriteTimer);
+    pendingWriteTimer = null;
+  }
+  const value = pendingPreferences;
+  pendingPreferences = null;
+  if (!value) return;
+  try {
+    localStorage.setItem(LIBRARY_PREFERENCES_KEY, JSON.stringify(value));
+  } catch { /* Storage may be disabled or full; keep in-memory preferences. */ }
+}
+
+function installFlushListeners(): void {
+  if (flushListenersInstalled) return;
+  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+  flushListenersInstalled = true;
+  // 关闭/刷新/切到后台时把防抖中的最后一次修改落盘。
+  window.addEventListener('pagehide', flushPendingPreferences);
+  window.addEventListener('beforeunload', flushPendingPreferences);
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') flushPendingPreferences();
+    });
+  }
+}
+
+/** 立即把防抖中的偏好写入 localStorage（测试或显式保存时用）。 */
+export function flushLibraryPreferences(): void {
+  flushPendingPreferences();
+}
+
 export function readLibraryPreferences(): LibraryPreferences {
- try { return parseLibraryPreferences(localStorage.getItem(LIBRARY_PREFERENCES_KEY)); } catch { return parseLibraryPreferences(null); }
+  try {
+    // 先确认存储可读：存储被禁时与旧行为一致，回退到默认值而不是返回残余 pending。
+    const raw = localStorage.getItem(LIBRARY_PREFERENCES_KEY);
+    if (pendingPreferences) return pendingPreferences;
+    return parseLibraryPreferences(raw);
+  } catch { return parseLibraryPreferences(null); }
 }
 export function writeLibraryPreferences(value: LibraryPreferences): void {
- try { localStorage.setItem(LIBRARY_PREFERENCES_KEY, JSON.stringify(value)); } catch { /* Storage may be disabled or full; keep in-memory preferences. */ }
+  pendingPreferences = value;
+  installFlushListeners();
+  if (pendingWriteTimer !== null) clearTimeout(pendingWriteTimer);
+  pendingWriteTimer = setTimeout(() => {
+    pendingWriteTimer = null;
+    flushPendingPreferences();
+  }, LIBRARY_PREFERENCES_WRITE_DELAY_MS);
 }

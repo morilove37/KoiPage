@@ -1,21 +1,24 @@
 import { useCallback, useState } from 'react';
 
 import type { PendingImport } from '@/features/scan/BatchImportDialog';
+import type { MetadataIdLookup } from '@/features/metadata/id-lookup';
 import type { Game, GameInput } from '@/types/game';
 
 interface QueuedImport {
   key: string;
   draft: GameInput;
   manual: boolean;
+  initialIds?: MetadataIdLookup;
 }
 
 let nextImportSeq = 0;
 
-function makeQueuedImport(draft: GameInput, manual: boolean): QueuedImport {
+function makeQueuedImport(draft: GameInput, manual: boolean, initialIds?: MetadataIdLookup): QueuedImport {
   return {
     key: `${++nextImportSeq}:${draft.installPath}`,
     draft,
     manual,
+    initialIds,
   };
 }
 
@@ -26,13 +29,15 @@ export interface ImportQueue {
   metadataKey: string;
   /** Whether the current queued item should skip online search and open manual entry. */
   metadataManual: boolean;
+  /** Optional VNDB/2DFan IDs for the current queued item. */
+  metadataInitialIds?: MetadataIdLookup;
   batchDrafts: GameInput[] | null;
   /** `导入 N / total` progress label for the current queue. */
   progressLabel: string;
   handleConfirmed: (
     drafts: GameInput[],
     mode: 'manual' | 'automatic',
-    options?: { initialManual?: boolean },
+    options?: { initialManual?: boolean; initialIds?: MetadataIdLookup },
   ) => void;
   handleBatchFinished: () => void;
   handleBatchManual: (remaining: PendingImport[]) => void;
@@ -63,19 +68,20 @@ export function useImportQueue({ reload, setImportNotice }: ImportQueueOptions):
   const metadataGame = head?.draft ?? null;
   const metadataKey = head?.key ?? '';
   const metadataManual = head?.manual ?? false;
+  const metadataInitialIds = head?.initialIds;
 
   const handleConfirmed = useCallback(
     (
       drafts: GameInput[],
       mode: 'manual' | 'automatic',
-      options?: { initialManual?: boolean },
+      options?: { initialManual?: boolean; initialIds?: MetadataIdLookup },
     ) => {
       if (mode === 'automatic') {
         setBatchDrafts(drafts);
         setMetadataQueue([]);
       } else {
         const manual = Boolean(options?.initialManual);
-        setMetadataQueue(drafts.map((draft) => makeQueuedImport(draft, manual)));
+        setMetadataQueue(drafts.map((draft) => makeQueuedImport(draft, manual, options?.initialIds)));
       }
       setImportTotal(drafts.length);
       setImportNotice(null);
@@ -118,6 +124,7 @@ export function useImportQueue({ reload, setImportNotice }: ImportQueueOptions):
     metadataGame,
     metadataKey,
     metadataManual,
+    metadataInitialIds,
     batchDrafts,
     progressLabel: `导入 ${importTotal - metadataQueue.length + 1} / ${importTotal}`,
     handleConfirmed,

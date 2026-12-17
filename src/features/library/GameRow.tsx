@@ -1,6 +1,7 @@
 import { useTranslate } from "@/lib/i18n";
+import { useStatusLabel } from "@/features/i18n/status-label";
 import { formatLocalDate } from "../../lib/date-format.ts";
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import type { HTMLAttributes, KeyboardEvent, MouseEvent, MouseEvent as ReactMouseEvent } from 'react';
 
@@ -11,7 +12,7 @@ import { CoverCensorButton } from "@/features/covers/CoverControls";
 import { cn } from "@/lib/utils";
 import { formatRating } from "@/lib/rating";
 import { openGameDetail, openGameDetailFromLink } from "@/lib/game-detail-transition";
-import { GAME_STATUS_LABELS, formatPlayTime, isFavorite } from "@/types/game";
+import { formatPlayTime, isFavorite } from "@/types/game";
 import type { Game, GameStatus, Tag } from "@/types/game";
 import { isContextMenuKey } from './context-menu';
 import type { ListColumn, ListColumnKey, ListDensity } from './library-columns';
@@ -42,11 +43,15 @@ export interface GameRowProps {
   /** When true, a selection checkbox replaces the row's navigation. */
   selectable?: boolean;
   selected?: boolean;
-  onToggleSelected?: (gameId: number) => void;
+  /** `shiftKey` 为 true 时从上次锚点连选到当前行（D4）。 */
+  onToggleSelected?: (gameId: number, shiftKey?: boolean) => void;
   /** Roving keyboard focus: exactly one row in the list is tabbable. */
   focused?: boolean;
   onFocusEntry?: (gameId: number) => void;
+  /** @deprecated D2 起拖动监听由结果区容器统一委托；保留以兼容外部调用。 */
   dragInteraction?: HTMLAttributes<HTMLElement>;
+  /** 文件夹/待玩拖放是否可用（只控制 cursor 提示，不产生回调）。 */
+  dragEnabled?: boolean;
   onOpenContextMenu?: (game: Game, event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>) => void;
   /** Filter the library by this tag; same contract as `GameCard.onTagClick`. */
   onTagClick?: (tagId: number) => void;
@@ -83,7 +88,7 @@ function columnClass(columns: readonly ListColumn[], key: ListColumnKey): string
  * 评分、时长、最近游玩摊成独立列；中等与窄栏把它们收进标题下方，行末操作则
  * 交给已有的右键菜单（`onOpenContextMenu`），不另造一套动作定义。
  */
-export function GameRow({
+export const GameRow = memo(function GameRow({
   game,
   tags,
   onToggleFavorite,
@@ -94,12 +99,14 @@ export function GameRow({
   focused = false,
   onFocusEntry,
   dragInteraction,
+  dragEnabled = false,
   onOpenContextMenu,
   onTagClick,
   highlightTagIds,
   searchNeedle = "",
 }: GameRowProps) {
   const t = useTranslate();
+  const statusLabel = useStatusLabel();
   const favorite = isFavorite(game);
   const [starPop, setStarPop] = useState(false);
   const starPopTimer = useRef<number | null>(null);
@@ -108,8 +115,9 @@ export function GameRow({
   }, []);
   const { archived } = useGameInstallation(game.id);
   const navigate = useNavigate();
-  const select = () => onToggleSelected?.(game.id);
-  const columns = listColumns(density, { selectMode: selectable });
+  const select = (shiftKey = false) => onToggleSelected?.(game.id, shiftKey);
+  const columns = listColumns(density, { selectMode: selectable, t });
+  const canDrag = dragEnabled || Boolean(dragInteraction);
   const stacked = density !== 'wide';
   /**
    * 这一档密度里有没有某一列。
@@ -241,13 +249,13 @@ export function GameRow({
         "flex items-start gap-3 border-b border-border px-3 py-2 text-sm outline-none transition-colors last:border-b-0 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/70",
         stacked ? "items-center" : "items-center",
         selected ? "bg-primary/10" : "hover:bg-accent/50",
-        dragInteraction && !selectable && "cursor-grab active:cursor-grabbing",
+      canDrag && !selectable && "cursor-grab active:cursor-grabbing",
       )}
     >
       {selectable ? (
         <button
           type="button"
-          onClick={select}
+          onClick={(event) => select(event.shiftKey)}
           role="checkbox"
           aria-checked={selected}
           aria-label={t("gameCard.select", { count: game.title })}
@@ -289,7 +297,7 @@ export function GameRow({
         <span className={columnClass(columns, 'status')}>
           <Badge variant="status" className="gap-1.5">
             <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", STATUS_DOTS[game.status])} />
-            {GAME_STATUS_LABELS[game.status]}
+            {statusLabel(game.status)}
           </Badge>
         </span>
       ) : null}
@@ -364,6 +372,6 @@ export function GameRow({
       ) : null}
     </div>
   );
-}
+});
 
 export default GameRow;

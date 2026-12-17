@@ -5,9 +5,14 @@ import {listen} from '@tauri-apps/api/event';
 import {friendsSnapshot,friendsStatus} from './api';
 import {preloadFriendsSnapshot} from './model';
 import {useFriendsStore} from './store';
+import {useFriendsAttentionPolling} from './useFriendsAttention';
 import type {FriendsStatus} from './types';
 /** Native background runtime owns publication, even while the WebView is hidden. */
-export function FriendsRuntime(){useEffect(()=>{
+export function FriendsRuntime(){
+  // Sidebar unread summary for mail and friend interactions; lives with the
+  // resident friends runtime so the shell's entry chunk stays lightweight.
+  useFriendsAttentionPolling();
+  useEffect(()=>{
   const stopActivity=observeFriendsActivity(idle=>{void invoke('friends_activity',{idle}).catch(()=>{});});
   let alive=true;let remove:(()=>void)|undefined;let warmTimer:number|undefined;
   void listen<FriendsStatus>('friends-status-changed',({payload})=>{if(alive){const state=useFriendsStore.getState();state.apply(payload,state.epoch,true);}}).then(unlisten=>{if(alive)remove=unlisten;else unlisten();}).catch(()=>{});

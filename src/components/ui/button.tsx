@@ -1,5 +1,5 @@
-import { forwardRef } from "react";
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import { Children, cloneElement, forwardRef, isValidElement } from "react";
+import type { ButtonHTMLAttributes, MouseEvent, PointerEvent, ReactElement, ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
 
@@ -12,7 +12,7 @@ export type ButtonVariant =
   | "destructive";
 
 /** Size of a {@link Button}. */
-export type ButtonSize = "sm" | "md" | "lg" | "icon";
+export type ButtonSize = "sm" | "md" | "lg" | "icon" | "icon-sm";
 
 const VARIANTS: Record<ButtonVariant, string> = {
   default: "border border-transparent bg-primary text-primary-foreground hover:bg-primary/90",
@@ -47,6 +47,7 @@ const SIZES: Record<ButtonSize, string> = {
   md: "h-9 px-4 text-sm",
   lg: "h-10 px-6 text-sm",
   icon: "h-9 w-9",
+  "icon-sm": "h-8 w-8",
 };
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
@@ -55,6 +56,12 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   /** Shows a spinner and blocks interaction. */
   loading?: boolean;
   children?: ReactNode;
+  /**
+   * 渲染为唯一的子元素（如 React Router `<Link>` / `<a>`），把按钮样式、
+   * 波纹与 loading 徽标合并到子元素上，而不是再多包一层 `<button>`。
+   * 此时子元素自身的 className / onClick 等会被保留并合并。
+   */
+  asChild?: boolean;
 }
 
 /**
@@ -112,14 +119,65 @@ function showPress(button: HTMLButtonElement, point?: { clientX: number; clientY
  */
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
   function Button(
-    { className, variant = "default", size = "md", loading, disabled, children, ...props },
+    { className, variant = "default", size = "md", loading, disabled, children, asChild = false, ...props },
     ref,
   ) {
+    const classes = buttonClassName({ variant, size, className: cn("relative press-wave", className) });
+    if (asChild) {
+      const child = Children.only(children);
+      if (!isValidElement(child)) {
+        // 非法子元素：降级为普通按钮，避免运行时崩溃。
+        return (
+          <button ref={ref} disabled={disabled || loading} className={classes} {...props}>
+            {children}
+          </button>
+        );
+      }
+      const childProps = child.props as {
+        className?: string;
+        disabled?: boolean;
+        onClick?: (event: MouseEvent<HTMLElement>) => void;
+        onPointerDown?: (event: PointerEvent<HTMLElement>) => void;
+      };
+      const merged = cloneElement(child as ReactElement<Record<string, unknown>>, {
+        ref,
+        className: cn(classes, childProps.className),
+        "aria-disabled": disabled || loading || childProps.disabled ? true : undefined,
+        disabled: childProps.disabled ?? (disabled || loading),
+        onPointerDown: (event: PointerEvent<HTMLElement>) => {
+          childProps.onPointerDown?.(event);
+          if (event.isPrimary && event.button === 0 && !event.defaultPrevented) {
+            showPress(event.currentTarget as HTMLButtonElement, event);
+          }
+          props.onPointerDown?.(event as unknown as PointerEvent<HTMLButtonElement>);
+        },
+        onClick: (event: MouseEvent<HTMLElement>) => {
+          if (disabled || loading) {
+            event.preventDefault();
+            return;
+          }
+          if (!event.detail) showPress(event.currentTarget as HTMLButtonElement);
+          childProps.onClick?.(event);
+          props.onClick?.(event as unknown as MouseEvent<HTMLButtonElement>);
+        },
+      });
+      return (
+        <>
+          {loading ? (
+            <span
+              aria-hidden
+              className="pointer-events-none inline-block size-3.5 animate-spin rounded-full border-2 border-current border-t-transparent"
+            />
+          ) : null}
+          {merged}
+        </>
+      );
+    }
     return (
       <button
         ref={ref}
         disabled={disabled || loading}
-        className={buttonClassName({ variant, size, className: cn("relative press-wave", className) })}
+        className={classes}
         {...props}
         onPointerDown={event => {
           props.onPointerDown?.(event);

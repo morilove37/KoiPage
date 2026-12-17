@@ -1,6 +1,20 @@
 import type { MediaKind } from "./model";
 
 /**
+ * Identity fallback when the caller does not pass a translator.
+ *
+ * This module stays a pure state helper that plain `node --test` loads directly:
+ * it does not import the i18n runtime (zustand, react, locale chunks) and it
+ * keeps no built-in copy of any language, because a hard-coded table would not
+ * follow a language switch. Every label is an i18n key; the panel passes its
+ * `useTranslate()` at call time, and a caller that forgets one sees the key
+ * itself instead of silently Chinese text in an English UI.
+ */
+function identityTranslate(key: string): string {
+  return key;
+}
+
+/**
  * What the play area at the top of the media panel should show.
  *
  * The panel used to render one shape for every situation, so a slow read, an
@@ -63,12 +77,13 @@ export function playAreaActionLabel(
   mode: PlayAreaMode,
   kind: MediaKind,
   options: { soundtrackActive: boolean; playing: boolean },
+  translate: (key: string, params?: Record<string, string | number>) => string = identityTranslate,
 ): string | null {
   if (mode !== "local" && mode !== "external") return null;
   /* A queue from this game is already loaded: pause/resume is the honest action
      even if the listed entries no longer look playable (the files were moved
      after the queue started), because the audio is demonstrably running. */
-  if (kind === "ost" && options.soundtrackActive) return options.playing ? "暂停" : "继续播放";
-  if (kind === "ost") return mode === "external" ? null : "播放原声带";
-  return mode === "external" ? "打开 PV 链接 ↗" : "播放 PV";
+  if (kind === "ost" && options.soundtrackActive) return options.playing ? translate("player.pause") : translate("gameMedia.resumePlayback");
+  if (kind === "ost") return mode === "external" ? null : translate("gameMedia.playSoundtrack");
+  return mode === "external" ? translate("gameMedia.openPvLink") : translate("gameMedia.playPv");
 }

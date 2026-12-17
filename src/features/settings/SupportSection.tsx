@@ -17,9 +17,11 @@ import { openUrl } from '@tauri-apps/plugin-opener';
 import { buttonClassName } from '@/components/ui/button';
 import { GeometryIcon } from '@/components/ui/geometry-icon';
 import { BRAND } from '@/lib/brand';
+import { useTranslate } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 
 export function SupportSection() {
+  const t = useTranslate();
   const [error, setError] = useState<string | null>(null);
 
   return (
@@ -48,13 +50,13 @@ export function SupportSection() {
 
         <div className="min-w-0 flex-1">
           <h2 id="settings-support-heading" className="text-base font-semibold">
-            支持恋页
+            {t('settingsUi.support.title')}
             <span className="ml-2 rounded-full border border-primary/35 px-2 py-0.5 align-middle text-[11px] font-normal text-primary">
-              爱发电
+              {t('settingsUi.support.badge')}
             </span>
           </h2>
           <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
-            如果恋页帮你整理好了收藏，欢迎在爱发电请作者喝杯咖啡。
+            {t('settingsUi.support.description')}
           </p>
         </div>
 
@@ -71,11 +73,11 @@ export function SupportSection() {
             event.preventDefault();
             setError(null);
             void openUrl(BRAND.supportUrl).catch(() =>
-              setError(`无法打开浏览器，请访问 ${BRAND.supportUrl}`),
+              setError(t('settingsUi.support.openFailed', { url: BRAND.supportUrl })),
             );
           }}
         >
-          前往爱发电支持
+          {t('settingsUi.support.cta')}
           <span aria-hidden="true">↗</span>
         </a>
       </div>

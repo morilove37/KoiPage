@@ -17,19 +17,16 @@ import { Select } from '@/components/ui/select';
 import { friendsStatus, friendsSubmitFeedback } from '@/features/friends/api';
 import type { FeedbackCategory } from '@/features/friends/api';
 import { errorMessage } from '@/features/io/io';
-import { useLocaleStore } from '@/lib/i18n';
+import { useLocaleStore, useTranslate } from '@/lib/i18n';
 
 import { Button, Section, Status } from './SettingsPrimitives';
 
 const MAX_DETAIL = 4000;
 
-const CATEGORIES: ReadonlyArray<{ value: FeedbackCategory; label: string }> = [
-  { value: 'bug', label: '问题反馈' },
-  { value: 'idea', label: '功能建议' },
-  { value: 'other', label: '其他' },
-];
+const CATEGORY_VALUES: readonly FeedbackCategory[] = ['bug', 'idea', 'other'];
 
 export function FeedbackSection() {
+  const t = useTranslate();
   const locale = useLocaleStore(state => state.locale);
   const [account, setAccount] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -38,7 +35,7 @@ export function FeedbackSection() {
   const [includeLogs, setIncludeLogs] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
+  const [success, setSuccess] = useState<null | { duplicate: boolean }>(null);
 
   useEffect(() => {
     let alive = true;
@@ -61,9 +58,7 @@ export function FeedbackSection() {
     try {
       const result = await friendsSubmitFeedback({ category, detail: detail.trim(), includeLogs, locale });
       setDetail('');
-      setSuccess(result.duplicate
-        ? '这条反馈刚刚已经提交过，维护者那边会按同一条处理。'
-        : '反馈已提交，维护者会尽快查看。感谢你的帮助！');
+      setSuccess({ duplicate: result.duplicate });
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
@@ -74,39 +69,39 @@ export function FeedbackSection() {
   return (
     <Section
       id="settings-feedback"
-      title="反馈"
-      description="把遇到的问题或想要的功能直接发给维护者，可以连同本机日志一起提交，方便定位问题。"
+      title={t('settingsUi.feedback.title')}
+      description={t('settingsUi.feedback.description')}
     >
-      {!loaded ? <Status tone="info">正在读取账号状态…</Status> : null}
+      {!loaded ? <Status tone="info">{t('settingsUi.feedback.readingAccount')}</Status> : null}
 
       {loaded && !account ? (
         <Status tone="info">
-          反馈需要好友账号：请先在「好友」页登录，服务端才能把反馈和你对上。本机游戏库、存档不受影响。
+          {t('settingsUi.feedback.needAccount')}
         </Status>
       ) : null}
 
       {account ? (
         <div className="space-y-3">
           <p className="text-sm">
-            提交者：<span className="font-medium">{account}</span>
+            {t('settingsUi.feedback.submitter')}<span className="font-medium">{account}</span>
           </p>
 
           <div className="grid gap-3 sm:grid-cols-[10rem_minmax(0,1fr)] sm:items-start">
             <label className="text-sm" htmlFor="feedback-category">
-              <span className="text-xs text-muted-foreground">类别</span>
+              <span className="text-xs text-muted-foreground">{t('settingsUi.feedback.category')}</span>
               <Select<FeedbackCategory>
                 id="feedback-category"
                 value={category}
                 onValueChange={setCategory}
-                options={CATEGORIES}
+                options={CATEGORY_VALUES.map(value => ({ value, label: t(`settingsUi.feedback.category.${value}`) }))}
                 disabled={busy}
-                aria-label="反馈类别"
+                aria-label={t('settingsUi.feedback.categoryAria')}
               />
             </label>
 
             <label className="text-sm" htmlFor="feedback-detail">
               <span className="flex items-center justify-between text-xs text-muted-foreground">
-                <span>问题描述</span>
+                <span>{t('settingsUi.feedback.detailLabel')}</span>
                 <span className={length > MAX_DETAIL ? 'text-destructive' : undefined}>
                   {length} / {MAX_DETAIL}
                 </span>
@@ -117,7 +112,7 @@ export function FeedbackSection() {
                 disabled={busy}
                 rows={6}
                 spellCheck={false}
-                placeholder="例如：在游戏库里把排序切成手动排序后，拖动卡片没有反应。"
+                placeholder={t('settingsUi.feedback.detailPlaceholder')}
                 onChange={event => setDetail(event.target.value)}
                 className="mt-1 w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-sm leading-relaxed outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
               />
@@ -133,19 +128,19 @@ export function FeedbackSection() {
               className="mt-0.5 size-4 shrink-0 accent-primary"
             />
             <span className="text-xs leading-relaxed text-muted-foreground">
-              附带最近的运行日志（默认勾选）。日志在写入磁盘前已自动隐藏密码、令牌与网址里的账号，只保留出错信息与操作记录。
+              {t('settingsUi.feedback.includeLogs')}
             </span>
           </label>
 
           <div className="flex items-center gap-2">
             <Button variant="primary" disabled={!ready} onClick={() => void submit()}>
-              {busy ? '正在提交…' : '提交反馈'}
+              {busy ? t('settingsUi.feedback.submitting') : t('settingsUi.feedback.submit')}
             </Button>
-            <span className="text-xs text-muted-foreground">同一账号 10 分钟内最多 5 条。</span>
+            <span className="text-xs text-muted-foreground">{t('settingsUi.feedback.rateLimit')}</span>
           </div>
 
-          {error ? <Status tone="error">提交失败：{error}</Status> : null}
-          {success ? <Status tone="ok">{success}</Status> : null}
+          {error ? <Status tone="error">{t('settingsUi.feedback.submitFailed', { error })}</Status> : null}
+          {success ? <Status tone="ok">{t(success.duplicate ? 'settingsUi.feedback.duplicate' : 'settingsUi.feedback.success')}</Status> : null}
         </div>
       ) : null}
     </Section>

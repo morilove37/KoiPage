@@ -44,7 +44,7 @@ export function ArchivedImportStep({
           </span>
         </div>
 
-        <Field label="游戏名称" hint="每行输入一部游戏名，支持一次添加多部">
+        <Field label="游戏名称或 ID" hint="每行输入一部游戏名，或粘贴 VNDB / 2DFan 链接与前缀 ID（如 v4、2dfan:21）">
           <Textarea
             value={archivedText}
             onChange={(event) => {
@@ -52,7 +52,7 @@ export function ArchivedImportStep({
               setArchivedText(event.target.value);
             }}
             className="min-h-40"
-            placeholder={"CLANNAD\n命运石之门\n千恋＊万花"}
+            placeholder={"CLANNAD\nhttps://vndb.org/v4\n2dfan:21"}
             autoFocus
           />
         </Field>

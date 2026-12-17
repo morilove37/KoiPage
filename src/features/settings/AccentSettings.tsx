@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
+import { useTranslate } from '@/lib/i18n';
 import { loadAccent, setAccent } from '@/lib/accent';
 import {
   ACCENT_PRESETS,
@@ -13,8 +14,9 @@ import {
 
 /** Settings → 外观. The surrounding ThemeSection owns the section/card. */
 export function AccentSettings() {
+  const t = useTranslate();
   const [choice, setChoice] = useState<AccentChoice>({ ...DEFAULT_ACCENT });
-  const [hexDraft, setHexDraft] = useState(DEFAULT_ACCENT.customHex);
+  const [hexDraft, setHexDraft] = useState<string>(DEFAULT_ACCENT.customHex);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const toast = useToast();
@@ -43,11 +45,11 @@ export function AccentSettings() {
     void 0;
     try {
       await setAccent(next);
-      if (version === request.current) toast('主题色已保存');
+      if (version === request.current) toast(t('settingsUi.accent.savedToast'));
     } catch (cause) {
       if (version === request.current) {
         const message = cause instanceof Error ? cause.message : String(cause);
-        setError(`主题色已应用，但保存失败：${message}。请重新选择以重试。`);
+        setError(t('settingsUi.accent.saveFailed', { message }));
       }
     }
   }
@@ -55,7 +57,7 @@ export function AccentSettings() {
   function applyHex() {
     const hex = normalizeAccentHex(hexDraft);
     if (!hex) {
-      setError('请输入有效的十六进制颜色，例如 #7C3AED 或 #ABC。');
+      setError(t('settingsUi.accent.invalidHex'));
       return;
     }
     void commit({ preset: 'custom', customHex: hex });
@@ -65,10 +67,10 @@ export function AccentSettings() {
     <div className="mt-5 space-y-3 border-t border-border pt-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 className="text-sm font-medium" id="accent-settings-label">主题色</h3>
+          <h3 className="text-sm font-medium" id="accent-settings-label">{t('settingsUi.accent.title')}</h3>
         </div>
         <Button type="button" variant="outline" size="sm" disabled={!loaded} onClick={() => void commit({ ...DEFAULT_ACCENT })}>
-          恢复默认
+          {t('settingsUi.accent.reset')}
         </Button>
       </div>
 
@@ -86,7 +88,7 @@ export function AccentSettings() {
             )}
           >
             <span aria-hidden="true" className="size-4 rounded-full border border-black/10" style={{ backgroundColor: preset.hex }} />
-            {preset.label}
+            {t(`settingsUi.accent.preset.${preset.id}`)}
             {choice.preset === preset.id ? <span aria-hidden="true" className="text-primary">✓</span> : null}
           </button>
         ))}
@@ -101,26 +103,27 @@ export function AccentSettings() {
           )}
         >
           <span aria-hidden="true" className="size-4 rounded-full border border-border" style={{ backgroundColor: choice.customHex }} />
-          自定义{choice.preset === 'custom' ? <span aria-hidden="true" className="text-primary">✓</span> : null}
+          {t('settingsUi.accent.custom')}{choice.preset === 'custom' ? <span aria-hidden="true" className="text-primary">✓</span> : null}
         </button>
       </div>
 
+      {choice.preset === 'custom' && <div className="space-y-2" data-tip-editor="">
       <div className="flex flex-wrap items-end gap-2">
         <label className="flex flex-col gap-1.5 text-xs text-muted-foreground">
-          选择颜色
+          {t('settingsUi.accent.pickColor')}
           <input
-            aria-label="自定义主题色"
+            aria-label={t('settingsUi.accent.customAria')}
             type="color"
             value={choice.customHex}
             disabled={!loaded}
-            onChange={event => void commit({ preset: 'custom', customHex: event.target.value.toUpperCase() })}
+            onChange={event => void commit({ ...choiceRef.current, preset: 'custom', customHex: event.target.value.toUpperCase() })}
             className="h-9 w-12 cursor-pointer rounded-md border border-border bg-background p-1 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
           />
         </label>
         <label className="flex w-36 flex-col gap-1.5 text-xs text-muted-foreground">
-          十六进制颜色
+          {t('settingsUi.accent.hexLabel')}
           <Input
-            aria-label="主题色十六进制值"
+            aria-label={t('settingsUi.accent.hexAria')}
             aria-describedby="accent-color-hint"
             value={hexDraft}
             disabled={!loaded}
@@ -132,9 +135,10 @@ export function AccentSettings() {
             className="font-mono uppercase"
           />
         </label>
-        <Button type="button" variant="outline" size="md" disabled={!loaded} onClick={applyHex}>应用颜色</Button>
+        <Button type="button" variant="outline" size="md" disabled={!loaded} onClick={applyHex}>{t('settingsUi.accent.apply')}</Button>
       </div>
-      <p id="accent-color-hint" className="text-xs text-muted-foreground">支持 3 位或 6 位十六进制颜色。</p>
+      <p id="accent-color-hint" className="text-xs text-muted-foreground" data-setting-tip="">{t('settingsUi.accent.hint')}</p>
+      </div>}
       {error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null}
     </div>
   );

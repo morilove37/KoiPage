@@ -124,11 +124,12 @@ test("moveSelection：大幅跳跃也落在范围内", () => {
   assert.equal(moveSelection(0, -10, 3), 2);
 });
 
-test("页面项固定八条，路径与路由一致", () => {
-  assert.equal(PALETTE_PAGES.length, 8);
+test("页面项固定九条，路径与路由一致（含文件夹页）", () => {
+  assert.equal(PALETTE_PAGES.length, 9);
   assert.deepEqual(PALETTE_PAGES.map((page) => page.path), [
     "/home",
     "/library",
+    "/folders",
     "/insights",
     "/player",
     "/tools",

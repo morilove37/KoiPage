@@ -1,3 +1,4 @@
+import { ToastNotice } from "@/components/Toast";
 import { useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import type { Ref } from "react";
 
@@ -193,9 +194,7 @@ export function BacklogPanel({ className, appendRef = null }: { className?: stri
       </header>
 
       {error ? (
-        <p role="alert" className="mb-3 rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-          {error}
-        </p>
+        <ToastNotice message={error} />
       ) : null}
 
       {loading ? (

@@ -1,6 +1,6 @@
 import { useTranslate } from "@/lib/i18n";
 import type { HTMLAttributes, KeyboardEvent, MouseEvent, RefObject } from 'react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 
@@ -8,8 +8,15 @@ import { GameCard } from './GameCard';
 import { GameRow } from './GameRow';
 import { listColumns, listDensity } from './library-columns';
 import type { ListDensity } from './library-columns';
+import type { FolderGameAreaProps } from './useFolderDrag';
 import type { ViewMode } from './preferences';
-import { computeWindow, estimateGridRowHeight, type WindowRange } from './virtual-window';
+import {
+  LIST_ROW_HEIGHT,
+  computeWindow,
+  estimateGridRowHeight,
+  listRowHeight,
+  type WindowRange,
+} from './virtual-window';
 import type { Game, Tag } from '@/types/game';
 
 import './library-drag.css';
@@ -24,13 +31,23 @@ export interface LibraryResultsProps {
   selectedIds: ReadonlySet<number>;
   focusedGameId: number | undefined;
   onToggleFavorite: (game: Game) => void;
-  onToggleSelected: (gameId: number) => void;
+  /** D4：第二参数为 true 时按 Shift 连选区间。 */
+  onToggleSelected: (gameId: number, shiftKey?: boolean) => void;
   onFocusEntry: (gameId: number) => void;
   onOpenContextMenu: (game: Game, event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>) => void;
   onTagClick: (tagId: number) => void;
+  /** D3：当前激活的筛选标签与搜索命中的标签，用于高亮并前置展示。 */
+  highlightTagIds?: readonly number[];
   sortAreaProps?: HTMLAttributes<HTMLDivElement>;
-  /** Game drag attributes for the folder page. */
-  dragInteraction: (gameId: number) => HTMLAttributes<HTMLElement> | undefined;
+  /**
+   * D2：文件夹拖拽改为容器级事件委托（`useFolderDrag().areaProps`）。
+   * 传入后卡片不再接收任何逐项回调 props，`memo` 才能生效。
+   */
+  dragAreaProps?: FolderGameAreaProps;
+  /** 仅控制拖拽光标提示；实际拖动由 `dragAreaProps` 在容器上处理。 */
+  dragEnabled?: boolean;
+  /** @deprecated D2 起请使用 `dragAreaProps`；保留以兼容旧调用。 */
+  dragInteraction?: (gameId: number) => HTMLAttributes<HTMLElement> | undefined;
   /** Remaining rows behind the reveal window; `null` hides the footer. */
   remaining: { rendered: number; total: number } | null;
   /**
@@ -66,7 +83,7 @@ const GRID_GAP_PX = 16;
 const GRID_TEXT_BLOCK_HEIGHT = 100;
 
 /**
- * 从网格往上找真正在滚动的祖先。
+ * 从元素往上找真正在滚动的祖先。
  *
  * 库页自身不是滚动容器：`App` 的 `<main>` 才是（`overflow-y-auto`）。
  * 写死某个选择器会在布局调整时失效，所以按「谁真的能滚」来判定。
@@ -104,18 +121,30 @@ function countGridColumns(element: HTMLElement): number {
   return Math.max(1, tracks.length);
 }
 
+interface VirtualWindowOptions {
+  mode: ViewMode;
+  /** 列表模式下的单行高度（由密度档位映射，见 `listRowHeight`）。 */
+  listItemHeight?: number;
+}
+
 /**
- * 网格虚拟化：只挂载可见区间的卡片，用上下 padding 撑住滚动条。
+ * D2：网格与列表共用的虚拟窗口。
+ *
+ * - 网格模式（`mode === 'grid'`）：按实测列数分行，行高由容器宽度估算；
+ * - 列表模式（`mode === 'list'`）：`columns: 1`，行高由密度档位映射到
+ *   `LIST_ROW_HEIGHT` 基准（紧凑/标准/宽松），行间没有 gap。
  *
  * 为什么不直接改数据量：数据分批已经由 `use-infinite-reveal` +
  * `render-window.ts` 负责（一次挂载 120 条），它解决的是「首屏不要等全库」；
  * 这里解决的是「滚动时 DOM 不要堆到几千个」。两者叠加，互不替代。
  */
-function useVirtualGrid(
-  gridRef: RefObject<HTMLDivElement>,
+function useVirtualWindow(
+  elementRef: RefObject<HTMLDivElement>,
   total: number,
   enabled: boolean,
+  options: VirtualWindowOptions,
 ): WindowRange {
+  const { mode, listItemHeight = LIST_ROW_HEIGHT } = options;
   const [range, setRange] = useState<WindowRange>(() => ({
     start: 0,
     end: total,
@@ -131,41 +160,44 @@ function useVirtualGrid(
   });
 
   const syncLayout = useCallback(() => {
-    const grid = gridRef.current;
-    if (!grid) return;
+    const element = elementRef.current;
+    if (!element) return;
     layoutRef.current = {
-      container: findScrollParent(grid),
-      columns: countGridColumns(grid),
-      width: grid.clientWidth,
+      container: findScrollParent(element),
+      columns: mode === 'grid' ? countGridColumns(element) : 1,
+      width: element.clientWidth,
     };
-  }, [gridRef]);
+  }, [elementRef, mode]);
 
   const measure = useCallback(() => {
-    const grid = gridRef.current;
-    if (!grid) return;
+    const element = elementRef.current;
+    if (!element) return;
     const { container, columns, width } = layoutRef.current;
     const scrollTop = container ? container.scrollTop : window.scrollY;
     const viewportHeight = container ? container.clientHeight : window.innerHeight;
-    // 网格在文档中的偏移：先换算成同一个坐标系，再减出「相对网格顶部的滚动量」。
-    const gridOffset =
-      grid.getBoundingClientRect().top -
+    // 容器在文档中的偏移：先换算成同一个坐标系，再减出「相对容器顶部的滚动量」。
+    const elementOffset =
+      element.getBoundingClientRect().top -
       (container ? container.getBoundingClientRect().top : 0) +
       scrollTop;
-    const itemHeight = estimateGridRowHeight({
-      containerWidth: width || grid.clientWidth,
-      columns,
-      gap: GRID_GAP_PX,
-      textBlockHeight: GRID_TEXT_BLOCK_HEIGHT,
-    });
+    const isGrid = mode === 'grid';
+    const itemHeight = isGrid
+      ? estimateGridRowHeight({
+          containerWidth: width || element.clientWidth,
+          columns,
+          gap: GRID_GAP_PX,
+          textBlockHeight: GRID_TEXT_BLOCK_HEIGHT,
+        })
+      : Math.max(1, listItemHeight);
     const next = computeWindow({
-      scrollTop: scrollTop - gridOffset,
+      scrollTop: scrollTop - elementOffset,
       viewportHeight,
       itemHeight,
-      columns,
+      columns: isGrid ? columns : 1,
       total,
       overscan: VIRTUAL_OVERSCAN_ROWS,
-      // 行高里含 gap，最后一行下面没有 gap；不告诉它的话底部会多出一截空白。
-      rowGap: GRID_GAP_PX,
+      // 网格行高里含 gap，最后一行下面没有 gap；不告诉它的话底部会多出一截空白。
+      rowGap: isGrid ? GRID_GAP_PX : 0,
     });
     setRange((prev) =>
       prev.start === next.start &&
@@ -175,7 +207,7 @@ function useVirtualGrid(
         ? prev
         : next,
     );
-  }, [gridRef, total]);
+  }, [elementRef, mode, listItemHeight, total]);
 
   measureRef.current = measure;
 
@@ -185,8 +217,8 @@ function useVirtualGrid(
       setRange({ start: 0, end: total, topPadding: 0, bottomPadding: 0 });
       return;
     }
-    const grid = gridRef.current;
-    if (!grid) return;
+    const element = elementRef.current;
+    if (!element) return;
 
     syncLayout();
     const container = layoutRef.current.container;
@@ -212,14 +244,14 @@ function useVirtualGrid(
 
     // 列数随容器宽度变化，宽度一变行高和每行条目数都变，必须重算。
     // 只观察宽度：padding 只改高度，观察高度会在 setRange 后自激。
-    let lastWidth = grid.clientWidth;
+    let lastWidth = element.clientWidth;
     const observer = new ResizeObserver(() => {
-      if (grid.clientWidth === lastWidth) return;
-      lastWidth = grid.clientWidth;
+      if (element.clientWidth === lastWidth) return;
+      lastWidth = element.clientWidth;
       syncLayout();
       measureRef.current();
     });
-    observer.observe(grid);
+    observer.observe(element);
 
     return () => {
       if (frame) window.cancelAnimationFrame(frame);
@@ -227,7 +259,7 @@ function useVirtualGrid(
       window.removeEventListener('resize', onResize);
       observer.disconnect();
     };
-  }, [enabled, gridRef, syncLayout, total]);
+  }, [enabled, elementRef, syncLayout, total, mode, listItemHeight]);
 
   return range;
 }
@@ -257,6 +289,26 @@ function useListDensity(ref: RefObject<HTMLDivElement>, enabled: boolean): ListD
   return density;
 }
 
+function mergeAreaProps(
+  first?: HTMLAttributes<HTMLDivElement>,
+  second?: HTMLAttributes<HTMLDivElement>,
+): HTMLAttributes<HTMLDivElement> | undefined {
+  if (!first) return second;
+  if (!second) return first;
+  const merged: Record<string, unknown> = { ...first, ...second };
+  for (const key of Object.keys(first)) {
+    const a = (first as Record<string, unknown>)[key];
+    const b = (second as Record<string, unknown>)[key];
+    if (key.startsWith('on') && typeof a === 'function' && typeof b === 'function') {
+      merged[key] = (...args: unknown[]) => {
+        (a as (...a: unknown[]) => void)(...args);
+        (b as (...a: unknown[]) => void)(...args);
+      };
+    }
+  }
+  return merged as HTMLAttributes<HTMLDivElement>;
+}
+
 export function LibraryResults({
   viewMode,
   gridRef,
@@ -270,7 +322,10 @@ export function LibraryResults({
   onFocusEntry,
   onOpenContextMenu,
   onTagClick,
+  highlightTagIds,
   sortAreaProps,
+  dragAreaProps,
+  dragEnabled = false,
   dragInteraction,
   remaining,
   pages = null,
@@ -280,13 +335,25 @@ export function LibraryResults({
   searchNeedle = '',
 }: LibraryResultsProps) {
   const t = useTranslate();
-  const virtualEnabled = viewMode === 'grid' && games.length >= VIRTUALIZE_MIN_ITEMS;
-  const range = useVirtualGrid(gridRef, games.length, virtualEnabled);
+  const listRef = useRef<HTMLDivElement>(null);
+  const listAreaRef = useRef<HTMLDivElement>(null);
+  const density = useListDensity(listRef, viewMode === 'list');
+  const rowHeight = listRowHeight(density);
+  const virtualEnabled = games.length >= VIRTUALIZE_MIN_ITEMS;
+  const gridRange = useVirtualWindow(gridRef, games.length, virtualEnabled && viewMode === 'grid', {
+    mode: 'grid',
+  });
+  const listRange = useVirtualWindow(listAreaRef, games.length, virtualEnabled && viewMode === 'list', {
+    mode: 'list',
+    listItemHeight: rowHeight,
+  });
+  const range = viewMode === 'grid' ? gridRange : listRange;
   // 未启用虚拟化时 range 就是全量区间，两种模式共用同一段渲染代码。
   const visibleGames = games.slice(range.start, range.end);
-  const listRef = useRef<HTMLDivElement>(null);
-  const density = useListDensity(listRef, viewMode === 'list');
-  const columns = listColumns(density, { selectMode });
+  const columns = useMemo(
+    () => listColumns(density, { selectMode, t }),
+    [density, selectMode, t],
+  );
 
   /**
    * 恰好一个卡片可 Tab 进入（roving tabindex）。
@@ -313,28 +380,31 @@ export function LibraryResults({
   useEffect(() => {
     if (!virtualEnabled || focusedGameId === undefined) return;
     if (handledFocus.current === focusedGameId) return;
-    const grid = gridRef.current;
-    if (!grid) return;
-    if (grid.querySelector(`[data-game-entry="${focusedGameId}"]`)) {
+    const area = viewMode === 'grid' ? gridRef.current : listAreaRef.current;
+    if (!area) return;
+    if (area.querySelector(`[data-game-entry="${focusedGameId}"]`)) {
       handledFocus.current = focusedGameId;
       return;
     }
     const index = games.findIndex((game) => game.id === focusedGameId);
     if (index < 0) return;
-    const container = findScrollParent(grid);
+    const container = findScrollParent(area);
     if (!container) return;
-    const columns = countGridColumns(grid);
-    const itemHeight = estimateGridRowHeight({
-      containerWidth: grid.clientWidth,
-      columns,
-      gap: GRID_GAP_PX,
-      textBlockHeight: GRID_TEXT_BLOCK_HEIGHT,
-    });
-    const gridOffset =
-      grid.getBoundingClientRect().top -
+    const isGrid = viewMode === 'grid';
+    const cols = isGrid ? countGridColumns(area) : 1;
+    const itemHeight = isGrid
+      ? estimateGridRowHeight({
+          containerWidth: area.clientWidth,
+          columns: cols,
+          gap: GRID_GAP_PX,
+          textBlockHeight: GRID_TEXT_BLOCK_HEIGHT,
+        })
+      : rowHeight;
+    const areaOffset =
+      area.getBoundingClientRect().top -
       container.getBoundingClientRect().top +
       container.scrollTop;
-    const rowTop = gridOffset + Math.floor(index / columns) * itemHeight;
+    const rowTop = areaOffset + Math.floor(index / cols) * itemHeight;
     const rowBottom = rowTop + itemHeight;
     const viewTop = container.scrollTop;
     const viewBottom = viewTop + container.clientHeight;
@@ -343,14 +413,22 @@ export function LibraryResults({
     if (rowTop >= viewTop && rowBottom <= viewBottom) return;
     handledFocus.current = focusedGameId;
     container.scrollTop = Math.max(0, rowTop - container.clientHeight / 3);
-  }, [focusedGameId, games, gridRef, virtualEnabled]);
+  }, [focusedGameId, games, gridRef, virtualEnabled, viewMode, rowHeight]);
+
+  /** 拖拽回调只来自容器（`dragAreaProps`）或旧版 `dragInteraction`，二者互斥。 */
+  const legacyDrag = dragAreaProps ? undefined : dragInteraction;
+  const dragHintEnabled = dragEnabled || Boolean(dragAreaProps);
+  const areaProps = useMemo(
+    () => mergeAreaProps(dragAreaProps as HTMLAttributes<HTMLDivElement> | undefined, sortAreaProps),
+    [dragAreaProps, sortAreaProps],
+  );
 
   return (
     <>
       {viewMode === 'grid' ? (
         <div
           ref={gridRef}
-          {...sortAreaProps}
+          {...areaProps}
           data-library-grid=""
           data-virtualized={virtualEnabled ? 'true' : undefined}
           data-library-sort-area={sortAreaProps ? 'grid' : undefined}
@@ -374,7 +452,9 @@ export function LibraryResults({
                 onFocusEntry={onFocusEntry}
                 onOpenContextMenu={onOpenContextMenu}
                 onTagClick={onTagClick}
-                dragInteraction={dragInteraction(game.id)}
+                highlightTagIds={highlightTagIds}
+                dragEnabled={dragHintEnabled}
+                dragInteraction={legacyDrag ? legacyDrag(game.id) : undefined}
                 searchNeedle={searchNeedle}
               />
             </div>
@@ -392,11 +472,18 @@ export function LibraryResults({
               <span key={column.key} className={column.className}>{column.label}</span>
             ))}
           </div>
-          {/* 列表模式不虚拟化：行高固定、单行 DOM 很轻，几百行的挂载成本远低于
-              再套一层纵向虚拟化给「加载更多」按钮位置带来的复杂度。 */}
-          <div {...sortAreaProps} data-library-sort-area={sortAreaProps ? 'list' : undefined} className="library-sort-rows">
-            {games.map((game, index) => (
-              <div className="library-sort-slot" data-library-sort-slot={index} key={game.id}>
+          {/* D2：列表模式同样走虚拟窗口——只挂载可视区间内的行，上下 padding
+              撑住滚动条；行高按密度档位映射（窄/中/宽三档见 listRowHeight）。 */}
+          <div
+            ref={listAreaRef}
+            {...areaProps}
+            data-virtualized={virtualEnabled ? 'true' : undefined}
+            data-library-sort-area={sortAreaProps ? 'list' : undefined}
+            className="library-sort-rows"
+            style={{ paddingTop: range.topPadding, paddingBottom: range.bottomPadding }}
+          >
+            {visibleGames.map((game, index) => (
+              <div className="library-sort-slot" data-library-sort-slot={range.start + index} key={game.id}>
                 <GameRow
                   game={game}
                   tags={tagsForGame(game.id)}
@@ -405,11 +492,13 @@ export function LibraryResults({
                   selectable={selectMode}
                   selected={selectedIds.has(game.id)}
                   onToggleSelected={onToggleSelected}
-                  focused={game.id === focusedGameId}
+                  focused={game.id === focusTarget}
                   onFocusEntry={onFocusEntry}
                   onOpenContextMenu={onOpenContextMenu}
                   onTagClick={onTagClick}
-                  dragInteraction={dragInteraction(game.id)}
+                  highlightTagIds={highlightTagIds}
+                  dragEnabled={dragHintEnabled}
+                  dragInteraction={legacyDrag ? legacyDrag(game.id) : undefined}
                   searchNeedle={searchNeedle}
                 />
               </div>

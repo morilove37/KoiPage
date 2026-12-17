@@ -62,12 +62,7 @@ async fn search_all_with_progress<F: Fn(MetadataSourceProgress) + Sync>(
             Some(report(Provider::Dlsite, metadata::dlsite::search(query, limit), &on_progress, timeout).await)
         } else { None }
     };
-    let getchu_fut = async {
-        if wanted.contains(&Sources::Getchu) {
-            Some(report(Provider::Getchu, metadata::getchu::search(query, limit), &on_progress, timeout).await)
-        } else { None }
-    };
-    let (n, v, b, d, l, g) = tokio::join!(nextmoe_fut, vndb_fut, bangumi_fut, twodfan_fut, dlsite_fut, getchu_fut);
+    let (n, v, b, d, l) = tokio::join!(nextmoe_fut, vndb_fut, bangumi_fut, twodfan_fut, dlsite_fut);
 
     let mut candidates: Vec<MetadataCandidate> = Vec::new();
     let mut errors: Vec<ProviderError> = Vec::new();
@@ -78,7 +73,6 @@ async fn search_all_with_progress<F: Fn(MetadataSourceProgress) + Sync>(
         (Provider::Bangumi, b),
         (Provider::TwoDfan, d),
         (Provider::Dlsite, l),
-        (Provider::Getchu, g),
     ] {
         match outcome {
             None => {}

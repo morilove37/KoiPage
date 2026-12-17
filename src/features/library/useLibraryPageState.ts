@@ -1,13 +1,15 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 
 import { useInstallationStore } from '@/features/installation/store';
 import { useToast } from '@/components/Toast';
-import { gamesStats, gameUpdate } from '@/lib/db';
+import { gamesDelete } from '@/lib/db';
+import { useTranslate } from '@/lib/i18n';
+import { useStatusLabel } from '@/features/i18n/status-label';
 import { useGameLauncher } from '@/features/launch/useGameLauncher';
 import { usePersonFilter } from './usePersonFilter';
 import { useAppStore } from '@/store/app';
-import { GAME_STATUSES, GAME_STATUS_LABELS, formatPlayTime, isFavorite } from '@/types/game';
+import { GAME_STATUSES, formatPlayTime } from '@/types/game';
 import type { Game, Tag } from '@/types/game';
 import { transitionLibraryFolder } from '@/lib/game-detail-transition';
 
@@ -20,19 +22,21 @@ import { useInfiniteReveal } from './use-infinite-reveal';
 import { folderStatistics } from './folder-operations';
 import { useFolderDrag } from './useFolderDrag';
 import { useManualOrder } from './useManualOrder';
-import { folderPath, groupBySociety, societyIdentity, getFolderMode } from './folders';
+import { assignFolder, folderPath, groupBySociety, societyIdentity, getFolderMode } from './folders';
 import {
   loadAllLibraryGames,
   loadMoreLibraryGames,
   refreshLibraryData,
-  setLibraryGames,
-  setLibraryStats,
+  toggleLibraryFavorite,
   useLibraryDataStore,
 } from './data-store';
+import { pinyinReadyVersion, subscribePinyinReady } from '@/lib/pinyin-search';
 import { filterLibraryGames, libraryRenderScope, needsFullLibraryGames } from './library-filter';
 import { sortLibraryGames } from './library-sort';
-import { toggleTagId } from './tag-filter';
+import { highlightedTagIds, toggleTagId } from './tag-filter';
 import type { TagMatchMode } from './tag-filter';
+import { batchUndoPatches, canUndoBatch, createBatchUndoSnapshot } from './batch-undo';
+import type { BatchUndoSnapshot } from './batch-undo';
 import type { LibraryFilterBarHandle } from './LibraryFilterBar';
 import { useFolderCommands } from './useFolderCommands';
 import { useImportQueue } from './useImportQueue';
@@ -64,8 +68,24 @@ export function useLibraryPageState(folderPage: boolean) {
   const customFolderView = folderPage && folderTab === 'custom' && Boolean(activeFolder);
   const insideFolder = customFolderView || (folderTab === 'status' ? activeStatus !== null : activeSociety !== null);
   const { viewMode, sortKey, sortDirection, filters, presets } = useAppStore((s) => s.library);
+  const diskSizes = useAppStore((s) => s.diskSizes);
+  const setDiskSizes = useAppStore((s) => s.setDiskSizes);
   const setViewMode = useAppStore((s) => s.setViewMode);
   const setSort = useAppStore((s) => s.setSort);
+
+  useEffect(() => {
+    if (sortKey !== 'diskSize' || Object.keys(diskSizes).length > 0) return;
+    let alive = true;
+    void import('@/lib/logging').then(({ invoke }) =>
+      invoke<Array<[number, number]>>('game_disk_usage_cached'),
+    ).then((rows) => {
+      if (!alive || !rows.length) return;
+      const next: Record<number, number> = {};
+      for (const [id, bytes] of rows) next[id] = bytes;
+      setDiskSizes(next);
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, [sortKey, diskSizes, setDiskSizes]);
 
   // The rows are shared with 首页 and 游戏文件夹 through this store, so coming
   // back to 游戏库 paints the cached grid immediately instead of reloading it
@@ -218,6 +238,7 @@ export function useLibraryPageState(folderPage: boolean) {
   const setImportNotice = useCallback((message: string | null) => { if (message) toast(message); }, [toast]);
   const { target: backlogTarget, ...backlogDrop } = useBacklogDrop(setImportNotice);
   const [shareOpen, setShareOpen] = useState(false);
+  const [shareToFriendGameId, setShareToFriendGameId] = useState<number | null>(null);
   /** The `?` shortcut and the header button both open this cheat sheet. */
   const [keyboardHelp, setKeyboardHelp] = useState(false);
   /**
@@ -240,10 +261,19 @@ export function useLibraryPageState(folderPage: boolean) {
   });
   const launcher = useGameLauncher(() => { void reload(); });
 
-  const { tagsByGame, tagById, tagFilterOptions, searchHits, t } = useLibraryTags({
+  // D3：输入法/键盘每敲一个字都立刻回显到输入框，但过滤、后端搜索与排序
+  // 走延迟值——大库下不会每按一键就同步重排全部行；React 会在输入间隙补上
+  // 最新一次。建议词与历史仍用即时的 `search`，否则下拉会慢半拍。
+  const deferredSearch = useDeferredValue(search);
+  const pinyinReady = useSyncExternalStore(subscribePinyinReady, pinyinReadyVersion, () => 0);
+  const t = useTranslate();
+  const statusLabelOf = useStatusLabel();
+
+  const { tagsByGame, tagById, tagFilterOptions, searchHits, t: translateTag } = useLibraryTags({
+    games,
     tags,
     links,
-    search,
+    search: deferredSearch,
     loading,
     folderOverview,
     setActiveTagIds,
@@ -264,9 +294,10 @@ export function useLibraryPageState(folderPage: boolean) {
     search, societyFolders, tagById, animateResults, setLibraryFilters,
   });
   const statusFolders = useMemo(() => [
-    ...GAME_STATUSES.map(value => ({ value, name: GAME_STATUS_LABELS[value], count: games.filter(game => game.status === value).length })),
-    { value: 'waiting', name: '待开始', count: games.filter(game => game.status === 'unplayed' || game.status === 'wishlist').length },
-  ], [games]);
+    ...GAME_STATUSES.map(value => ({ value, name: statusLabelOf(value), count: games.filter(game => game.status === value).length })),
+    { value: 'waiting', name: t('library.waitingStatus'), count: games.filter(game => game.status === 'unplayed' || game.status === 'wishlist').length },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  ], [games, t]);
   const childFolders = useMemo(() => folders.filter(folder => folder.parentId === activeFolder), [folders, activeFolder]);
   const existingGameIds = useMemo(() => new Set(games.map(game => game.id)), [games]);
   const currentFolderGameCount = folders.find(folder => folder.id === activeFolder)?.gameIds.filter(id => existingGameIds.has(id)).length ?? 0;
@@ -280,32 +311,37 @@ export function useLibraryPageState(folderPage: boolean) {
     onGameDragStart: stopResultMotion,
     commit: folderCommands.commitFolderOperation,
     onError: setError,
+    // D2：卡片只带 data-game-entry，拖动哪些游戏由容器按多选状态解析。
+    resolveGameIds: (gameId: number) => draggedGameIds(gameId),
   });
 
-  const visibleGames = useMemo(() => sortLibraryGames(
-    filterLibraryGames({
-      games,
-      folderPage,
-      folderTab,
-      activeFolder,
-      activeSociety,
-      activeStatus,
-      folders,
-      installation,
-      archived,
-      search,
-      searchHits,
-      tagsByGame,
-      tagById,
-      statuses,
-      favoriteOnly,
-      personGameIds,
-      developerIdentities,
-      activeTagIds,
-      tagMode,
-    }),
-    { sortKey, sortDirection, societiesByIdentity },
-  ), [
+  const visibleGames = useMemo(() => {
+    void pinyinReady;
+    return sortLibraryGames(
+      filterLibraryGames({
+        games,
+        folderPage,
+        folderTab,
+        activeFolder,
+        activeSociety,
+        activeStatus,
+        folders,
+        installation,
+        archived,
+        search: deferredSearch,
+        searchHits,
+        tagsByGame,
+        tagById,
+        statuses,
+        favoriteOnly,
+        personGameIds,
+        developerIdentities,
+        activeTagIds,
+        tagMode,
+      }),
+      { sortKey, sortDirection, societiesByIdentity, diskSizes },
+    );
+  }, [
     games,
     folderPage,
     folderTab,
@@ -315,7 +351,7 @@ export function useLibraryPageState(folderPage: boolean) {
     folders,
     installation,
     archived,
-    search,
+    deferredSearch,
     searchHits,
     tagsByGame,
     tagById,
@@ -328,13 +364,15 @@ export function useLibraryPageState(folderPage: boolean) {
     sortKey,
     sortDirection,
     societiesByIdentity,
+    diskSizes,
+    pinyinReady,
   ]);
 
   const renderScope = libraryRenderScope({
     person: filters.person,
     folderPage,
     folderParams: folderParams.toString(),
-    search,
+    search: deferredSearch,
     statuses,
     favoriteOnly,
     developerNames,
@@ -373,7 +411,12 @@ export function useLibraryPageState(folderPage: boolean) {
   const revealSentinel = useRef<HTMLDivElement | null>(null);
   useInfiniteReveal(revealSentinel, canRevealMore, revealMore);
 
-  const selection = useLibrarySelection({ visibleGames, reload, setError });
+  const selection = useLibrarySelection({
+    visibleGames,
+    reload,
+    setError,
+    missingNotice: (count, missing) => t('library.deletedSomeMissing', { count, missing }),
+  });
   const {
     selectMode, setSelectMode, selectedIds, confirmBulkDelete, setConfirmBulkDelete, deleting,
     toggleSelected, selectAllVisible, invertSelection, clearSelection, exitSelectMode,
@@ -441,21 +484,92 @@ export function useLibraryPageState(folderPage: boolean) {
     backlogDrop: backlogTarget,
   });
 
-  const applyBatch = async (patch: LibraryBatchPatch, requestedIds?: readonly number[]) => {
+  // D4：批量修改的撤销快照。只保留最近一次；下一次批量修改或点撤销后清空。
+  const [batchUndo, setBatchUndo] = useState<BatchUndoSnapshot | null>(null);
+  const batchUndoRevision = useRef(0);
+  const applyBatch = async (
+    patch: LibraryBatchPatch,
+    requestedIds?: readonly number[],
+    notice?: (count: number) => string,
+  ) => {
     const ids = requestedIds ? visibleSelection(new Set(requestedIds), visibleGames) : selectedVisibleIds;
     if (!ids.length || batchBusy || batchPending.current) return;
     batchPending.current = true;
     setBatchBusy(true);
     setError(null);
+    const snapshot = canUndoBatch(patch)
+      ? createBatchUndoSnapshot(++batchUndoRevision.current, patch, ids, visibleGames, tagsByGame)
+      : null;
     try {
       const count = await gamesBatchUpdate(ids, patch);
       selection.setSelectedIds(new Set());
+      setBatchUndo(snapshot && count > 0 ? { ...snapshot, count } : null);
       await reload();
-      setImportNotice(`已更新 ${count} 部游戏。`);
+      setImportNotice(notice ? notice(count) : t('library.batchUpdated', { count }));
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { batchPending.current = false; setBatchBusy(false); }
   };
   const batchPending = useRef(false);
+
+  /** 撤销最近一次批量修改：按快照逐游戏写回原值。失败时保留快照以便重试。 */
+  const undoBatch = async () => {
+    if (!batchUndo || batchBusy || batchPending.current) return;
+    batchPending.current = true;
+    setBatchBusy(true);
+    setError(null);
+    try {
+      let restored = 0;
+      for (const group of batchUndoPatches(batchUndo)) {
+        restored += await gamesBatchUpdate(group.ids, group.patch);
+      }
+      setBatchUndo(null);
+      await reload();
+      setImportNotice(t('library.batchUndone', { count: restored }));
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { batchPending.current = false; setBatchBusy(false); }
+  };
+
+  // D4：右键菜单 / 批量栏的整理弹窗（加入文件夹、快速编辑标签、删除确认）。
+  const [organizeDialog, setOrganizeDialog] = useState<{ kind: 'folder' | 'tags' | 'delete'; games: Game[] } | null>(null);
+  const [organizeDeleting, setOrganizeDeleting] = useState(false);
+  const openOrganizeFolder = useCallback((targets: Game[]) => { if (targets.length) setOrganizeDialog({ kind: 'folder', games: targets }); }, []);
+  const openOrganizeTags = useCallback((targets: Game[]) => { if (targets.length) setOrganizeDialog({ kind: 'tags', games: targets }); }, []);
+  const openOrganizeDelete = useCallback((targets: Game[]) => { if (targets.length) setOrganizeDialog({ kind: 'delete', games: targets }); }, []);
+  const closeOrganizeDialog = useCallback(() => { setOrganizeDialog((current) => (organizeDeleting ? current : null)); }, [organizeDeleting]);
+  const confirmOrganizeFolder = useCallback(async (folderId: string) => {
+    if (!organizeDialog || organizeDialog.kind !== 'folder') return;
+    const target = folders.find((folder) => folder.id === folderId);
+    if (!target) return;
+    const ids = organizeDialog.games.map((game) => game.id);
+    if (await folderCommands.saveFolders(assignFolder(folders, folderId, ids, true))) {
+      setOrganizeDialog(null);
+      setImportNotice(ids.length === 1
+        ? t('library.folderAddDone', { title: organizeDialog.games[0].title, folder: target.name })
+        : t('library.folderAddManyDone', { count: ids.length, folder: target.name }));
+    }
+  }, [organizeDialog, folders, folderCommands, setImportNotice, t]);
+  const confirmOrganizeDelete = useCallback(async () => {
+    if (!organizeDialog || organizeDialog.kind !== 'delete' || organizeDeleting) return;
+    const ids = organizeDialog.games.map((game) => game.id);
+    setOrganizeDeleting(true);
+    setError(null);
+    try {
+      const result = await gamesDelete(ids);
+      setOrganizeDialog(null);
+      selection.setSelectedIds(new Set());
+      await reload();
+      setImportNotice(result.missing.length > 0
+        ? t('library.deletedSomeMissing', { count: result.deleted, missing: result.missing.length })
+        : t('library.deletedGames', { count: result.deleted }));
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setOrganizeDeleting(false); }
+  }, [organizeDialog, organizeDeleting, reload, setImportNotice, setError, t, selection]);
+
+  // D3：卡片上高亮的标签 = 当前筛选中的标签 + 名字命中搜索词（含拼音）的标签。
+  const highlightTagIds = useMemo(() => {
+    void pinyinReady;
+    return highlightedTagIds([...tagById.values()], activeTagIds, deferredSearch);
+  }, [tagById, activeTagIds, deferredSearch, pinyinReady]);
 
   const resetFilters = () => animateResults(() => setLibraryFilters(normalizeFilters({})));
 
@@ -465,14 +579,9 @@ export function useLibraryPageState(folderPage: boolean) {
   };
 
   const toggleFavorite = useCallback(async (game: Game) => {
-    const next = isFavorite(game) ? 0 : 1;
-    // Optimistic: the grid should react instantly on a favourite click.
-    setLibraryGames((current) => current.map((item) => (item.id === game.id ? { ...item, favorite: next } : item)));
     try {
-      await gameUpdate(game.id, { favorite: next });
-      setLibraryStats(await gamesStats());
+      await toggleLibraryFavorite(game);
     } catch (cause) {
-      setLibraryGames((current) => current.map((item) => (item.id === game.id ? { ...item, favorite: game.favorite } : item)));
       setError(cause instanceof Error ? cause.message : String(cause));
     }
   }, [setError]);
@@ -502,16 +611,22 @@ export function useLibraryPageState(folderPage: boolean) {
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
   };
 
+  const hasFolders = foldersLoaded && folders.some((folder) => {
+    const mode = getFolderMode(folders, folder.id);
+    return mode !== 'folders' && mode !== 'mixed';
+  });
   const libraryModals = {
     launch: Boolean(launcher.dialogGame),
     metadata: Boolean(metadataEditGame),
     scan: scanOpen,
     share: shareOpen,
+    shareToFriend: shareToFriendGameId !== null,
     folderPicker: Boolean(pickerFolderId),
     folderMove: Boolean(movingFolderId),
     metadataImport: Boolean(importQueue.metadataGame),
     batchImport: Boolean(importQueue.batchDrafts),
     deleteConfirmation: confirmBulkDelete,
+    organize: Boolean(organizeDialog),
   };
   // The help sheet counts as an open modal so shortcuts cannot fire behind it.
   const pendingLibraryModal = Object.values(libraryModals).some(Boolean) || keyboardHelp;
@@ -532,7 +647,15 @@ export function useLibraryPageState(folderPage: boolean) {
     toggleFavorite,
     applyBatch,
     launch: launcher.launch,
+    openOptions: launcher.openOptions,
     openMetadataEditor: setMetadataEditGame,
+    onEditTags: openOrganizeTags,
+    onAddToFolder: openOrganizeFolder,
+    onRemoveFromFolder: openOrganizeFolder,
+    onRequestDelete: openOrganizeDelete,
+    onShareToFriend: (game) => setShareToFriendGameId(game.id),
+    hasFolders,
+    inFolder: insideFolder,
     setImportNotice,
     setError,
     launchDialogGame: launcher.dialogGame,
@@ -575,23 +698,21 @@ export function useLibraryPageState(folderPage: boolean) {
    */
   const focusedGameId = focusIndex >= 0 ? focusedId ?? undefined : renderedGames[0]?.id;
 
-  const pageTitle = !folderPage ? '游戏库'
-    : customFolderView ? folders.find(folder => folder.id === activeFolder)?.name ?? (loading ? '载入中…' : '文件夹不存在')
-    : folderTab === 'status' ? statusFolders.find(folder => folder.value === activeStatus)?.name ?? '游玩状态'
-    : activeSocietyIdentity !== null ? societiesByIdentity.get(activeSocietyIdentity)?.name ?? (activeSociety || '未知社团') : '按社团分类';
+  const pageTitle = !folderPage ? t('nav.library')
+    : customFolderView ? folders.find(folder => folder.id === activeFolder)?.name ?? (loading ? t('gameDetail.loading') : t('library.folderNotFound'))
+    : folderTab === 'status' ? statusFolders.find(folder => folder.value === activeStatus)?.name ?? t('folder.playStatus')
+    : activeSocietyIdentity !== null ? societiesByIdentity.get(activeSocietyIdentity)?.name ?? (activeSociety || t('folderGamePicker.unknownStudio')) : t('folder.byStudio');
+  const playTime = stats && stats.playTimeSeconds > 0 ? ` · ${t('library.totalPlayTime', { time: formatPlayTime(stats.playTimeSeconds) })}` : '';
+  const folderTotal = folderStats.get(activeFolder)?.gameCount ?? 0;
   const pageSubtitle = customFolderView
-    ? (loading ? '载入中…' : customMode === null ? '请选择创建子文件夹或直接添加游戏' : customMode === 'folders' ? `${childFolders.length} 个子文件夹 · 共 ${folderStats.get(activeFolder)?.gameCount ?? 0} 部游戏（含下级，已去重）` : customMode === 'games' ? `本文件夹 ${currentFolderGameCount} 部游戏` : `${childFolders.length} 个子文件夹 · 共 ${folderStats.get(activeFolder)?.gameCount ?? 0} 部游戏`)
+    ? (loading ? t('gameDetail.loading') : customMode === null ? t('library.noSubfoldersSummary') : customMode === 'folders' ? t('library.folderFoldersSummary', { count: childFolders.length, total: folderTotal }) : customMode === 'games' ? t('library.folderGamesSummary', { count: currentFolderGameCount }) : t('library.folderMixedSummary', { count: childFolders.length, total: folderTotal }))
     : folderPage && folderOverview
-      ? (loading ? '载入中…' : folderTab === 'status' ? `按游玩状态自动分类 · ${games.length} 部游戏` : `按社团自动分类 · ${societyFolders.length} 个社团 · ${games.length} 部游戏`)
+      ? (loading ? t('gameDetail.loading') : folderTab === 'status' ? t('library.overviewStatusSummary', { count: games.length }) : t('library.overviewSocietySummary', { count: societyFolders.length, total: games.length }))
       : loading
-        ? '载入中…'
+        ? t('gameDetail.loading')
         : !hasFilters && hasMorePages
-          ? `共 ${stats?.total ?? pagedTotal ?? games.length} 部 · 已读取 ${games.length} 部` + (stats && stats.playTimeSeconds > 0 ? ` · 累计 ${formatPlayTime(stats.playTimeSeconds)}` : '')
-          : `共 ${stats?.total ?? games.length} 部 · 显示 ${visibleGames.length} 部` + (stats && stats.playTimeSeconds > 0 ? ` · 累计 ${formatPlayTime(stats.playTimeSeconds)}` : '');
-
-  const dragInteraction = (gameId: number) => folderPage
-    ? folderDrag.gameProps(draggedGameIds(gameId))
-    : undefined;
+          ? t('library.totalGamesCountLoaded', { count: stats?.total ?? pagedTotal ?? games.length, loaded: games.length }) + playTime
+          : t('library.totalGamesCountShown', { count: stats?.total ?? games.length, shown: visibleGames.length }) + playTime;
 
   return {
     folderPage, folderView, scrollKey, folderTab, activeFolder, activeStatus, customFolderView,
@@ -605,8 +726,8 @@ export function useLibraryPageState(folderPage: boolean) {
     personFilter, setDevelopers, setActiveTagIds, setTagMode, toggleTagFilter, batchBusy, batchStatus,
     setBatchStatus, batchTag, setBatchTag, metadataEditGame, setMetadataEditGame, gridRef,
     changeFolderView, scanOpen, setScanOpen, pendingScanPaths, setPendingScanPaths,
-    setImportNotice, backlogDrop, shareOpen, setShareOpen, keyboardHelp, setKeyboardHelp,
-    filterBarRef, setFocusedId, folderCommands, reload, launcher, tagById, tagFilterOptions, t,
+    setImportNotice, backlogDrop, shareOpen, setShareOpen, shareToFriendGameId, setShareToFriendGameId, keyboardHelp, setKeyboardHelp,
+    filterBarRef, setFocusedId, folderCommands, reload, launcher, tagById, tagFilterOptions, t: translateTag,
     importQueue, societyFolders, developerNames, ...searchTools, statusFolders, childFolders,
     existingGameIds, folderStats, folderDrag, visibleGames, renderCount, renderedGames, revealMore,
     revealSentinel, selectMode, setSelectMode, selectedIds, confirmBulkDelete,
@@ -614,7 +735,9 @@ export function useLibraryPageState(folderPage: boolean) {
     exitSelectMode, selectedGames, selectedVisibleIds, allVisibleSelected, bulkDelete, hasFilters,
     needsFullLibrary, handleSelectAll, manualOrder, applyBatch, resetFilters, selectCustomFolder,
     handleToggleFavorite, tagsForGame, resetManualOrder, contextMenu, focusedGameId, pageTitle,
-    pageSubtitle, dragInteraction,
+    pageSubtitle, highlightTagIds, batchUndo, undoBatch, draggedGameIds,
+    organizeDialog, organizeDeleting, closeOrganizeDialog, confirmOrganizeFolder,
+    confirmOrganizeDelete, setOrganizeDialog, tagsByGame,
   } as const;
 }
 

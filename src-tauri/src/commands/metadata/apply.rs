@@ -62,6 +62,9 @@ pub(crate) fn text_columns(
     if wants("bangumi_id") {
         push("bangumi_id", detail.bangumi_id.clone());
     }
+    if wants("twodfan_id") {
+        push("twodfan_id", detail.twodfan_id.clone());
+    }
 
     Ok(columns)
 }
@@ -69,8 +72,8 @@ pub(crate) fn text_columns(
 /// Fields the auto-fetch path writes when it is confident about a match.
 ///
 /// The cover is handled separately (it is downloaded, not copied from the
-/// detail), and `vndb_id`/`bangumi_id` are included so the link survives for
-/// later refreshes.
+/// detail), and external IDs are included so the links survive for later
+/// refreshes and guide/patch lookups.
 pub const AUTOFETCH_FIELDS: &[&str] = &[
     "title",
     "original_title",
@@ -81,6 +84,7 @@ pub const AUTOFETCH_FIELDS: &[&str] = &[
     "tags",
     "vndb_id",
     "bangumi_id",
+    "twodfan_id",
 ];
 
 /// Write `detail` onto `game_id`, touching only `fields`.
@@ -226,7 +230,7 @@ pub(super) async fn apply_missing_detail(
     fields: &[String], preference: TitlePreference,
 ) -> CmdResult<AppliedMetadata> {
     use sqlx::Row;
-    let row = sqlx::query("SELECT title,original_title,developer,release_date,CAST(rating AS REAL) AS rating,description,vndb_id,bangumi_id FROM games WHERE id=?")
+    let row = sqlx::query("SELECT title,original_title,developer,release_date,CAST(rating AS REAL) AS rating,description,vndb_id,bangumi_id,twodfan_id FROM games WHERE id=?")
         .bind(game_id).fetch_one(pool).await?;
     let mut missing = Vec::new();
     for field in fields {

@@ -166,15 +166,12 @@ pub async fn search_custom_source(
     }
 
     let text = if loc.starts_with("http://") || loc.starts_with("https://") {
-        let client = crate::net::proxy::apply(
-            reqwest::Client::builder()
-                .user_agent("KoiPage/0.8")
-                .timeout(std::time::Duration::from_secs(15)),
-        )
-        .build()
-        .map_err(|e| CmdError(format!("创建自定义源客户端失败：{e}")))?;
+        let client = crate::net::proxy::shared(crate::net::proxy::Profile::Plain)
+            .map_err(|e| CmdError(format!("创建自定义源客户端失败：{}", e.0)))?;
         let resp = client
             .get(loc)
+            .header(reqwest::header::USER_AGENT, "KoiPage/0.8")
+            .timeout(std::time::Duration::from_secs(15))
             .send()
             .await
             .map_err(|e| CmdError(format!("请求自定义补丁源失败：{e}{}", crate::net::proxy::failure_hint())))?

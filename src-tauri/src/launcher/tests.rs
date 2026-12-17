@@ -24,9 +24,9 @@ fn watcher_keeps_live_child_controllable_and_ignores_other_sessions() {
     command
         .args(["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 10"])
         .creation_flags(0x0800_0000);
-    let child = TrackedChild::spawn(&mut command, None).unwrap();
+    let child = TrackedChild::spawn(&mut command, LaunchTargetHint::none()).unwrap();
     let running = RunningGames::default();
-    running.0.lock().unwrap().insert(1, RunningGame { child, session_id: 42, started_at: now_iso8601(), clock: std::time::Instant::now() });
+    running.0.lock().unwrap().insert(1, RunningGame::new(child, 42, now_iso8601()));
     let live = matches!(running.poll_exit(1, 42), Ok(ProcessState::Alive(_)));
     let old_watcher_ignored = matches!(running.poll_exit(1, 41), Ok(ProcessState::Gone));
     // Kill and reap the child even when an assertion below would fail.

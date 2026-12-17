@@ -1,7 +1,7 @@
 import { useTranslate } from "@/lib/i18n";
 import { cn } from '@/lib/utils';
 import { useAppStore } from '@/store/app';
-import { GAME_STATUS_LABELS } from '@/types/game';
+import { useStatusLabel } from '@/features/i18n/status-label';
 import type { GameStatus } from '@/types/game';
 
 import type { useLibraryPageState } from "./useLibraryPageState";
@@ -17,6 +17,8 @@ const STATUS_DOTS: Record<GameStatus, string> = {
 
 export function LibraryQuickFilters({ state }: { state: ReturnType<typeof useLibraryPageState> }) {
   const t = useTranslate();
+  // D3：状态名在渲染期按当前语言取，切换语言后快捷筛选条立即刷新。
+  const statusLabelOf = useStatusLabel();
   const {
     folderPage, folderTab, activeStatus, stats, setLibraryFilters, favoriteOnly, statuses,
     animateResults, setFavoriteOnly, setStatuses,
@@ -77,7 +79,7 @@ export function LibraryQuickFilters({ state }: { state: ReturnType<typeof useLib
               )}
             >
               <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', STATUS_DOTS[key])} />
-              <span>{GAME_STATUS_LABELS[key]}</span>
+              <span>{statusLabelOf(key)}</span>
               <span className="tabular-nums opacity-75">{count}</span>
             </button>
           );

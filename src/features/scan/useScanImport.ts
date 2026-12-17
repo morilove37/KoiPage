@@ -2,7 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 
 import { inspectExeFile, scanRootsList } from "@/lib/db";
-import { type GameInput, type GameStatus } from "@/types/game";
+import { type Game, type GameInput, type GameStatus, type ScanRoot } from "@/types/game";
+import {
+  findExistingIdMatches,
+  parseTwodfanId,
+  parseVndbId,
+  type MetadataIdLookup,
+} from "@/features/metadata/id-lookup";
 
 import {
   buildArchivedDrafts,
@@ -20,6 +26,7 @@ import {
   type ScanCandidate,
 } from "./types";
 import { useScanFolderTip } from "./ScanFolderTip";
+import { confirmSafeRows, enabledScanTargets, mergeScanCandidates, safeRowCount } from "./scan-review";
 /** Per-row editable state, keyed by `folderPath`. */
 interface RowState {
   selected: boolean;
@@ -37,7 +44,7 @@ export interface ScanDialogProps {
   onConfirmed: (
     games: GameInput[],
     mode: "manual" | "automatic",
-    options?: { initialManual?: boolean },
+    options?: { initialManual?: boolean; initialIds?: MetadataIdLookup },
   ) => void;
   /** Pre-filled root directory. */
   defaultPath?: string;
@@ -45,6 +52,8 @@ export interface ScanDialogProps {
   initialPaths?: string[];
   /** Existing library titles/original titles used to warn on potential duplicates. */
   existingTitles?: readonly string[];
+  /** Existing library games used to warn on duplicate VNDB / 2DFan IDs. */
+  existingGames?: ReadonlyArray<Pick<Game, "title" | "vndbId" | "twodfanId">>;
 }
 
 /** A row plus its derived imports, resolved before the import loop. */
@@ -64,27 +73,7 @@ function folderKey(path: string): string {
 
 /** One review row per game folder, even if several exe files were selected. */
 function groupByGameFolder(found: ScanCandidate[]): ScanCandidate[] {
-  const grouped = new Map<string, ScanCandidate>();
-  for (const candidate of found) {
-    const key = folderKey(candidate.folderPath);
-    const current = grouped.get(key);
-    if (!current) {
-      grouped.set(key, candidate);
-      continue;
-    }
-    const exePaths = [...current.exePaths];
-    for (const exe of candidate.exePaths) {
-      if (!exePaths.some((path) => path.toLocaleLowerCase() === exe.toLocaleLowerCase())) {
-        exePaths.push(exe);
-      }
-    }
-    grouped.set(key, {
-      ...current,
-      exePaths,
-      alreadyImported: current.alreadyImported || candidate.alreadyImported,
-    });
-  }
-  return [...grouped.values()];
+  return mergeScanCandidates(found);
 }
 
 /** Initial editable state for one candidate: unselected when already imported. */
@@ -104,10 +93,18 @@ export function useScanImport({
   defaultPath,
   initialPaths,
   existingTitles,
+  existingGames,
 }: ScanDialogProps) {
-  const [tab, setTab] = useState<"local" | "archived">("local");
+  const [tab, setTab] = useState<"local" | "archived" | "by-id">("local");
   const [archivedText, setArchivedText] = useState("");
   const [archivedStatus, setArchivedStatus] = useState<GameStatus>("completed");
+  const [idVndbText, setIdVndbText] = useState("");
+  const [idTwodfanText, setIdTwodfanText] = useState("");
+  const [idTargetKind, setIdTargetKind] = useState<"archived" | "local">("archived");
+  const [idStatus, setIdStatus] = useState<GameStatus>("completed");
+  const [idCandidate, setIdCandidate] = useState<ScanCandidate | null>(null);
+  const [idExePath, setIdExePath] = useState<string | null>(null);
+  const [idInspecting, setIdInspecting] = useState(false);
   const [batch, setBatch] = useState(false);
   const [rootPath, setRootPath] = useState(defaultPath ?? "");
   const [maxDepth, setMaxDepth] = useState(3);
@@ -118,10 +115,14 @@ export function useScanImport({
   const [ignoredPaths, setIgnoredPaths] = useState<string[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // Bumped whenever the user cancels a scan. An in-flight `scan_directory`
+  // call cannot be interrupted from the webview, but its result is discarded
+  // once the generation no longer matches.
+  const scanGeneration = useRef(0);
   // Destructured so the callbacks below can depend on the stable `guard`
   // instead of the hook's result object, whose identity changes every render.
   const { open: scanTipOpen, guard: guardScanFolderTip, dialog: scanFolderTipDialog } = useScanFolderTip();
-  const busy = scanning || ignoreBusy;
+  const busy = scanning || ignoreBusy || idInspecting;
   // Guards the async import loop against a dialog that closed mid-flight.
   const aliveRef = useRef(true);
   useEffect(() => {
@@ -135,6 +136,13 @@ export function useScanImport({
     if (!isOpen) {
       setArchivedText("");
       setArchivedStatus("completed");
+      setIdVndbText("");
+      setIdTwodfanText("");
+      setIdTargetKind("archived");
+      setIdStatus("completed");
+      setIdCandidate(null);
+      setIdExePath(null);
+      setIdInspecting(false);
       setError(null);
       setBatch(false);
       setRows(previous => Object.values(previous).some(row => row.checked)
@@ -145,17 +153,25 @@ export function useScanImport({
     if (initialPaths?.length) setTab("local");
   }, [isOpen, initialPaths]);
 
-  // Offer the configured scan roots as one-click starting points.
-  const [roots, setRoots] = useState<string[]>([]);
+  // Offer the configured scan roots as one-click starting points, honouring
+  // each root's `enabled` flag and `maxDepth` instead of a fixed depth.
+  const [rootEntries, setRootEntries] = useState<ScanRoot[]>([]);
+  const roots = useMemo(() => enabledScanTargets(rootEntries), [rootEntries]);
   useEffect(() => {
     if (!isOpen) return;
     let cancelled = false;
     scanRootsList()
       .then((list) => {
-        if (!cancelled) setRoots(list.map((root) => root.path));
+        if (cancelled) return;
+        setRootEntries(list);
+        const first = enabledScanTargets(list)[0];
+        if (first) {
+          setMaxDepth(first.maxDepth);
+          setRootPath((current) => current || first.path);
+        }
       })
       .catch(() => {
-        if (!cancelled) setRoots([]);
+        if (!cancelled) setRootEntries([]);
       });
     return () => {
       cancelled = true;
@@ -192,6 +208,7 @@ export function useScanImport({
   useEffect(() => {
     if (!isOpen || !initialPaths?.length) return;
     let cancelled = false;
+    const generation = scanGeneration.current;
     void (async () => {
       setScanning(true);
       setError(null);
@@ -202,7 +219,7 @@ export function useScanImport({
       let firstRoot: string | undefined;
       try {
         for (const path of new Set(initialPaths)) {
-          if (cancelled) return;
+          if (cancelled || generation !== scanGeneration.current) return;
           try {
             if (/\.(exe|bat|cmd)$/i.test(path)) {
               try {
@@ -221,7 +238,7 @@ export function useScanImport({
             failures.push(`${baseName(path)}：${String(cause)}`);
           }
         }
-        if (cancelled || !aliveRef.current) return;
+        if (cancelled || !aliveRef.current || generation !== scanGeneration.current) return;
         setRootPath(firstRoot ?? explicit[0]?.folderPath ?? "");
         // Keep the dropped executable selected when its folder was also dropped.
         applyScan([...explicit, ...scanned]);
@@ -229,7 +246,7 @@ export function useScanImport({
           setError(`有 ${failures.length} 项无法读取：${failures.join("；")}`);
         }
       } finally {
-        if (!cancelled && aliveRef.current) setScanning(false);
+        if (!cancelled && aliveRef.current && generation === scanGeneration.current) setScanning(false);
       }
     })();
     return () => {
@@ -271,25 +288,68 @@ export function useScanImport({
         setError("请先选择要扫描的根目录。");
         return;
       }
+      const generation = ++scanGeneration.current;
       setScanning(true);
       setError(null);
       setNotice(null);
       try {
         const found = await scanDirectory(trimmed, depth);
-        if (!aliveRef.current) return;
+        if (!aliveRef.current || generation !== scanGeneration.current) return;
         setRootPath(trimmed);
         applyScan(found);
       } catch (cause) {
-        if (!aliveRef.current) return;
+        if (!aliveRef.current || generation !== scanGeneration.current) return;
         setCandidates([]);
         setRows({});
         setError(`扫描失败：${String(cause)}`);
       } finally {
-        if (aliveRef.current) setScanning(false);
+        if (aliveRef.current && generation === scanGeneration.current) setScanning(false);
       }
     },
     [applyScan],
   );
+
+  /** Scan every enabled root with its own depth and merge the candidates. */
+  const runScanAll = useCallback(async () => {
+    const targets = roots;
+    if (targets.length === 0) {
+      setError("还没有启用任何扫描根目录，请先在「设置 → 扫描根目录」中添加并启用。");
+      return;
+    }
+    const generation = ++scanGeneration.current;
+    setScanning(true);
+    setError(null);
+    setNotice(null);
+    const failures: string[] = [];
+    const lists: ScanCandidate[][] = [];
+    try {
+      for (const target of targets) {
+        if (!aliveRef.current || generation !== scanGeneration.current) return;
+        try {
+          lists.push(await scanDirectory(target.path, target.maxDepth));
+        } catch (cause) {
+          failures.push(`${baseName(target.path)}：${String(cause)}`);
+        }
+      }
+      if (!aliveRef.current || generation !== scanGeneration.current) return;
+      setRootPath(targets[0].path);
+      setMaxDepth(targets[0].maxDepth);
+      applyScan(mergeScanCandidates(...lists));
+      if (failures.length > 0) {
+        setError(`有 ${failures.length} 个根目录无法读取：${failures.join("；")}`);
+      }
+    } finally {
+      if (aliveRef.current && generation === scanGeneration.current) setScanning(false);
+    }
+  }, [applyScan, roots]);
+
+  /** Stop waiting for the current scan; late results are discarded. */
+  const cancelScan = useCallback(() => {
+    if (!scanning) return;
+    scanGeneration.current += 1;
+    setScanning(false);
+    setNotice("已取消本次扫描。后台读取结束后结果会被丢弃，可重新选择目录。");
+  }, [scanning]);
 
   const pickDirectoryDialog = useCallback(async () => {
     setError(null);
@@ -423,13 +483,24 @@ export function useScanImport({
   const automatic = batch && selectedKeys.length > 1;
   const pending = selectedKeys.filter(key => !rows[key].checked).length;
   const invalid = selectedKeys.some(key => !rows[key].title.trim() || !rows[key].exePath);
-  const names = new Set<string>();
-  const duplicates = new Set<string>();
-  for (const key of selectedKeys) {
-    const name = rows[key].title.trim().toLowerCase();
-    if (name && names.has(name)) duplicates.add(name);
-    names.add(name);
-  }
+  const duplicateKey = selectedKeys.map(key => rows[key].title.trim().toLowerCase()).join("\u0000");
+  const duplicates = useMemo(() => {
+    const names = new Set<string>();
+    const result = new Set<string>();
+    for (const key of selectedKeys) {
+      const name = rows[key].title.trim().toLowerCase();
+      if (name && names.has(name)) result.add(name);
+      names.add(name);
+    }
+    return result;
+    // `duplicateKey` captures every title that feeds the set.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [duplicateKey]);
+  const safePending = automatic ? safeRowCount(rows, candidates, duplicates) : 0;
+  /** Batch review shortcut: tick every selected row that is complete and unambiguous. */
+  const confirmAllSafe = useCallback(() => {
+    setRows(previous => confirmSafeRows(previous, candidates, duplicates));
+  }, [candidates, duplicates, setRows]);
   const restart = () => {
     setCandidates([]);
     setRows({});
@@ -497,11 +568,109 @@ export function useScanImport({
     [archivedStatus, onClose, onConfirmed, parsedArchived.titles],
   );
 
+  const parsedIdLookup = useMemo<MetadataIdLookup | null>(() => {
+    const vndb = parseVndbId(idVndbText);
+    const twodfan = parseTwodfanId(idTwodfanText);
+    if (vndb.error || twodfan.error) return null;
+    if (!vndb.id && !twodfan.id) return null;
+    return {
+      ...(vndb.id ? { vndbId: vndb.id } : {}),
+      ...(twodfan.id ? { twodfanId: twodfan.id } : {}),
+    };
+  }, [idVndbText, idTwodfanText]);
+
+  const existingIdMatches = useMemo(
+    () => (parsedIdLookup ? findExistingIdMatches(parsedIdLookup, existingGames ?? []) : []),
+    [parsedIdLookup, existingGames],
+  );
+
+  const pickIdExecutable = useCallback(async () => {
+    setError(null);
+    setIdInspecting(true);
+    try {
+      const selected = await open({
+        title: "选择游戏启动程序",
+        filters: [{ name: "可执行文件或启动脚本", extensions: ["exe", "bat", "cmd"] }],
+      });
+      if (typeof selected !== "string" || selected.length === 0) return;
+      const found = await inspectExeFile(selected);
+      if (!aliveRef.current) return;
+      setIdCandidate(found);
+      setIdExePath(found.suggestedExe ?? selected);
+      setIdTargetKind("local");
+    } catch (cause) {
+      if (aliveRef.current) setError(`读取启动文件失败：${String(cause)}`);
+    } finally {
+      if (aliveRef.current) setIdInspecting(false);
+    }
+  }, []);
+
+  const clearIdExecutable = useCallback(() => {
+    setIdCandidate(null);
+    setIdExePath(null);
+    setError(null);
+  }, []);
+
+  const submitById = useCallback(() => {
+    const vndb = parseVndbId(idVndbText);
+    const twodfan = parseTwodfanId(idTwodfanText);
+    if (vndb.error || twodfan.error) {
+      setError(vndb.error ?? twodfan.error);
+      return;
+    }
+    if (!vndb.id && !twodfan.id) {
+      setError("请至少填写有效的 VNDB ID 或 2DFan ID。");
+      return;
+    }
+    const initialIds: MetadataIdLookup = {
+      ...(vndb.id ? { vndbId: vndb.id } : {}),
+      ...(twodfan.id ? { twodfanId: twodfan.id } : {}),
+    };
+
+    let draft: GameInput;
+    if (idTargetKind === "local") {
+      if (!idCandidate || !idExePath) {
+        setError("请选择本地游戏的启动程序，或改用「已归档（无游戏文件）」。");
+        return;
+      }
+      if (idCandidate.alreadyImported) {
+        setError("该目录已导入游戏库，请更换目录，或在对应游戏详情页点击「联网获取资料」按 ID 匹配。");
+        return;
+      }
+      draft = candidateToInput(idCandidate, { exePath: idExePath });
+    } else {
+      draft = buildEmptyArchivedDraft(idStatus);
+    }
+
+    onConfirmed([draft], "manual", { initialIds });
+    setIdVndbText("");
+    setIdTwodfanText("");
+    setIdTargetKind("archived");
+    setIdStatus("completed");
+    setIdCandidate(null);
+    setIdExePath(null);
+    setError(null);
+    onClose();
+  }, [
+    idVndbText,
+    idTwodfanText,
+    idTargetKind,
+    idCandidate,
+    idExePath,
+    idStatus,
+    onConfirmed,
+    onClose,
+  ]);
+
   return {
     isOpen, selectableKeys, rows, busy, onClose, tab, reviewing, automatic, restart, setError,
     setTab, error, archivedStatus, setArchivedStatus, archivedText, setArchivedText,
-    parsedArchived, existingMatches, submitArchived, scanning, pickExecutables, pickDirectory,
+    parsedArchived, existingMatches, submitArchived, idVndbText, setIdVndbText,
+    idTwodfanText, setIdTwodfanText, idTargetKind, setIdTargetKind, idStatus, setIdStatus,
+    idCandidate, idExePath, setIdExePath, idInspecting, pickIdExecutable, clearIdExecutable,
+    parsedIdLookup, existingIdMatches, submitById, scanning, pickExecutables, pickDirectory,
     defaultPath, rootPath, setRootPath, maxDepth, setMaxDepth, runScan, roots, notice,
+    runScanAll, cancelScan, confirmAllSafe, safePending,
     selectedKeys, candidates, ignoredPaths, toggleIgnoredList, setAll, updateIgnored, toggleOne,
     setRowTitle, setRowExe, duplicates, setRows, pending, invalid, setBatch, batch, runImport,
     scanFolderTipDialog,

@@ -70,16 +70,22 @@ export function filterLibraryGames(input: LibraryFilterInput): Game[] {
     if (needle) {
       const tagNames = (input.tagsByGame.get(game.id) ?? [])
         .map((tagId) => input.tagById.get(tagId)?.name ?? '')
-        .join('\n');
-      const fields = [game.title, game.originalTitle, game.developer, tagNames]
+        .filter(Boolean);
+      const fields = [game.title, game.originalTitle, game.developer]
         .filter((value): value is string => Boolean(value));
-      const haystack = fields.join('\n').toLowerCase();
+      const haystack = [...fields, ...tagNames].join('\n').toLowerCase();
       // 子串命中优先：中文/日文输入时它一定够准，且不花任何换算成本。
       if (!haystack.includes(needle) && !remoteHits?.has(game.id)) {
         // 拉丁输入才值得再算一遍拼音——「ry」「liao」要能搜到「恋」；
         // 假名输入要先把片/平假名归一，否则「ぴゅあ」搜不到「ピュア」。
         // 用 fields 而不是 haystack：后者已被小写化且拼进换行，会污染逐字索引。
-        const indexHit = needsSearchIndex(needle) && fields.some((value) => matchesPinyinSearch(value, needle));
+        // 标签逐个参与拼音匹配，而不是把整串标签名拼成一块再算：`matchesPinyinSearch`
+        // 的逐字索引按字段缓存，拼接后的整串会出现「A\nB」这样的伪字段，每个组合
+        // 都让缓存里多一条永远不会再命中的新键。
+        const indexHit = needsSearchIndex(needle) && (
+          fields.some((value) => matchesPinyinSearch(value, needle)) ||
+          tagNames.some((tag) => matchesPinyinSearch(tag, needle))
+        );
         if (!indexHit) return false;
       }
     }

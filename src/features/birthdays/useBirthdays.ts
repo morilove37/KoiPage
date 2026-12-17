@@ -3,6 +3,7 @@ import { listen } from '@tauri-apps/api/event';
 import { errorMessage } from '@/features/io/io';
 import { startVisibilityInterval } from '@/lib/visibility-interval';
 import { birthdaysList, birthdaysSyncCancel, birthdaysSyncStart } from './io';
+import { canFocusSync } from './model';
 import type { BirthdaySnapshot } from './types';
 
 export function useBirthdays(libraryKey: string) {
@@ -11,6 +12,8 @@ export function useBirthdays(libraryKey: string) {
   const mounted = useRef(true);
   const sequence = useRef(0);
   const requesting = useRef(false);
+  /** Timestamp of the last background (focus-driven) sync; 0 = none yet. */
+  const lastFocusSync = useRef(0);
   const [starting, setStarting] = useState(false);
   const refresh = useCallback(async () => {
     const seq = ++sequence.current;
@@ -37,9 +40,20 @@ export function useBirthdays(libraryKey: string) {
   useEffect(() => {
     let disposed = false;
     const update = () => { void refresh(); };
-    const wake = () => { if (document.visibilityState === 'visible') { void refresh(); void sync(false); } };
+    // Focus and visibilitychange fire together when returning to the window.
+    // Always refresh the cached snapshot, but only start a background sync once
+    // per cooldown window so a failing sync is not retried on every focus.
+    const wake = () => {
+      if (document.visibilityState !== 'visible') return;
+      void refresh();
+      const now = Date.now();
+      if (requesting.current || !canFocusSync(lastFocusSync.current, now)) return;
+      lastFocusSync.current = now;
+      void sync(false);
+    };
     const subscription = listen('birthdays-updated', update);
     void subscription.then(remove => { if (disposed) remove(); }).catch(() => {});
+    lastFocusSync.current = Date.now();
     void refresh(); void sync(false);
     window.addEventListener('focus', wake); document.addEventListener('visibilitychange', wake);
     return () => {

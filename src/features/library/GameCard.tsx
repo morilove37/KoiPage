@@ -1,4 +1,5 @@
 import { useTranslate } from "@/lib/i18n";
+import { useStatusLabel } from "@/features/i18n/status-label";
 import { memo, useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import type { HTMLAttributes, KeyboardEvent, MouseEvent } from "react";
@@ -12,7 +13,7 @@ import { effectiveCoverCrop } from "@/features/covers/model";
 import { cn } from "@/lib/utils";
 import { formatRating } from "@/lib/rating";
 import { openGameDetailFromLink } from "@/lib/game-detail-transition";
-import { GAME_STATUS_LABELS, isFavorite } from "@/types/game";
+import { isFavorite } from "@/types/game";
 import type { Game, GameStatus, Tag } from "@/types/game";
 import { isContextMenuKey } from "./context-menu";
 import { isHighlightedChip, orderTagChips } from "./tag-chips";
@@ -44,11 +45,15 @@ export interface GameCardProps {
   /** When true, a selection checkbox is shown and the link is disabled. */
   selectable?: boolean;
   selected?: boolean;
-  onToggleSelected?: (gameId: number) => void;
+  /** `shiftKey` 为 true 时从上次锚点连选到当前卡片（D4）。 */
+  onToggleSelected?: (gameId: number, shiftKey?: boolean) => void;
   /** Roving keyboard focus: exactly one card in the grid is tabbable. */
   focused?: boolean;
   onFocusEntry?: (gameId: number) => void;
+  /** @deprecated D2 起拖动监听由结果区容器统一委托；保留以兼容外部调用。 */
   dragInteraction?: HTMLAttributes<HTMLElement>;
+  /** 文件夹/待玩拖放是否可用（只控制 cursor 提示，不产生回调）。 */
+  dragEnabled?: boolean;
   onOpenContextMenu?: (game: Game, event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>) => void;
   /**
    * Filter the library by this tag. Chips are already rendered, so making them
@@ -76,12 +81,14 @@ export const GameCard = memo(function GameCard({
   focused = false,
   onFocusEntry,
   dragInteraction,
+  dragEnabled = false,
   onOpenContextMenu,
   onTagClick,
   highlightTagIds,
   searchNeedle = "",
 }: GameCardProps) {
   const t = useTranslate();
+  const statusLabel = useStatusLabel();
   const favorite = isFavorite(game);
   // Plays the star pop only right after the user toggles it, not on every mount.
   const [starPop, setStarPop] = useState(false);
@@ -100,14 +107,14 @@ export const GameCard = memo(function GameCard({
    * before the checkbox could be reached, so the whole tile becomes a button
    * that toggles selection instead.
    */
-  const select = () => onToggleSelected?.(game.id);
+  const select = (shiftKey = false) => onToggleSelected?.(game.id, shiftKey);
   const handleLinkClick = (event: MouseEvent<HTMLAnchorElement>) => {
     if (!selectable) {
       openGameDetailFromLink(event, game.id, navigate);
       return;
     }
     event.preventDefault();
-    select();
+    select(event.shiftKey);
   };
 
   return (
@@ -127,7 +134,7 @@ export const GameCard = memo(function GameCard({
           ? "border-primary ring-2 ring-primary/60"
           : "border-border hover:border-primary/55",
         // 文件夹视图允许把卡片拖入文件夹。
-        dragInteraction && !selectable && "cursor-grab active:cursor-grabbing",
+        (dragEnabled || Boolean(dragInteraction)) && !selectable && "cursor-grab active:cursor-grabbing",
       )}
     >
       {/* Clean unobstructed 3:4 artwork frame */}
@@ -160,7 +167,7 @@ export const GameCard = memo(function GameCard({
         {selectable ? (
           <button
             type="button"
-            onClick={select}
+            onClick={(event) => select(event.shiftKey)}
             role="checkbox"
             aria-checked={selected}
             aria-label={t("gameCard.select", { count: game.title })}
@@ -178,7 +185,7 @@ export const GameCard = memo(function GameCard({
         >
           <Badge variant="cover" className="gap-1 rounded-md px-1.5 py-[3px] text-[10px] leading-none">
             <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", STATUS_DOTS[game.status])} />
-            {GAME_STATUS_LABELS[game.status]}
+            {statusLabel(game.status)}
           </Badge>
           {archived ? (
             <Badge variant="cover" className="max-w-full rounded-md px-1.5 py-[3px] text-[10px] leading-none">

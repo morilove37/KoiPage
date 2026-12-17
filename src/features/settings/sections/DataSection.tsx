@@ -9,8 +9,8 @@ import { useState } from 'react';
 import { open, save } from '@tauri-apps/plugin-dialog';
 
 import { Select } from '@/components/ui/select';
-import { WebDavSyncPanel } from '../WebDavSyncPanel';
 import { BackupPanel } from '@/features/backup/BackupPanel';
+import { useTranslate } from '@/lib/i18n';
 import {
   type ExportFormat,
   backupDatabase,
@@ -22,10 +22,12 @@ import {
 } from '@/features/io/io';
 
 import { Button, Section, Status } from './SettingsPrimitives';
+import { AutoBackupPanel } from '../AutoBackupPanel';
 import { ResourceStorageSettings } from '../ResourceStorageSettings';
 import { CollectionImportPanel } from '../CollectionImportPanel';
 
 export function DataSection() {
+  const t = useTranslate();
   const [busy, setBusy] = useState<'backup' | 'export' | 'import' | null>(null);
   const [message, setMessage] = useState<{ tone: 'ok' | 'error'; text: string } | null>(
     null,
@@ -37,7 +39,7 @@ export function DataSection() {
     const dir = await open({
       directory: true,
       multiple: false,
-      title: '选择备份目录',
+      title: t('settingsUi.data.chooseBackupDirTitle'),
     });
     if (typeof dir !== 'string') return; // cancelled
 
@@ -46,9 +48,9 @@ export function DataSection() {
     try {
       const dest = await backupDatabase(dir);
       setLastBackup(dest);
-      setMessage({ tone: 'ok', text: `备份完成：${dest}` });
+      setMessage({ tone: 'ok', text: t('settingsUi.data.backupDone', { dest }) });
     } catch (e) {
-      setMessage({ tone: 'error', text: `备份失败：${errorMessage(e)}` });
+      setMessage({ tone: 'error', text: t('settingsUi.data.backupFailed', { error: errorMessage(e) }) });
     } finally {
       setBusy(null);
     }
@@ -56,7 +58,7 @@ export function DataSection() {
 
   async function doExport() {
     const path = await save({
-      title: '导出游戏库',
+      title: t('settingsUi.data.exportDialogTitle'),
       defaultPath: defaultExportFileName(format),
       filters:
         format === 'json'
@@ -71,10 +73,10 @@ export function DataSection() {
       const count = await exportGames(format, path);
       setMessage({
         tone: 'ok',
-        text: `已导出 ${count} 条记录到 ${baseName(path)}`,
+        text: t('settingsUi.data.exportDone', { count, file: baseName(path) }),
       });
     } catch (e) {
-      setMessage({ tone: 'error', text: `导出失败：${errorMessage(e)}` });
+      setMessage({ tone: 'error', text: t('settingsUi.data.exportFailed', { error: errorMessage(e) }) });
     } finally {
       setBusy(null);
     }
@@ -84,8 +86,8 @@ export function DataSection() {
     const path = await open({
       multiple: false,
       directory: false,
-      title: '选择要导入的备份文件',
-      filters: [{ name: '游戏库导出文件', extensions: ['json', 'csv'] }],
+      title: t('settingsUi.data.importDialogTitle'),
+      filters: [{ name: t('settingsUi.data.importFilterName'), extensions: ['json', 'csv'] }],
     });
     if (typeof path !== 'string') return; // cancelled
 
@@ -95,10 +97,10 @@ export function DataSection() {
       const result = await importGames(path);
       setMessage({
         tone: 'ok',
-        text: `导入完成：新增 ${result.imported} 条，跳过 ${result.skipped} 条（已存在或缺少标题/路径）。`,
+        text: t('settingsUi.data.importDone', { imported: result.imported, skipped: result.skipped }),
       });
     } catch (e) {
-      setMessage({ tone: 'error', text: `导入失败：${errorMessage(e)}` });
+      setMessage({ tone: 'error', text: t('settingsUi.data.importFailed', { error: errorMessage(e) }) });
     } finally {
       setBusy(null);
     }
@@ -107,58 +109,57 @@ export function DataSection() {
   return (
     <Section
       id="settings-data"
-      title="数据管理"
+      title={t('settingsUi.data.title')}
+      description={t('settingsUi.data.description')}
     >
-      <div className="space-y-4">
+      <div className="space-y-5">
         <ResourceStorageSettings />
+        <AutoBackupPanel />
         <BackupPanel />
-        <WebDavSyncPanel />
-        <CollectionImportPanel />
-        <div>
-          <h3 className="mb-2 text-sm font-medium">备份数据库</h3>
-          <Button
-            variant="primary"
-            disabled={busy !== null}
-            onClick={() => void doBackup()}
-          >
-            {busy === 'backup' ? '备份中…' : '选择目录并备份'}
-          </Button>
-          {lastBackup ? (
-            <p className="mt-2 break-all text-xs text-muted-foreground">
-              最近备份：{lastBackup}
-            </p>
-          ) : null}
-        </div>
-
-        <div className="border-t border-border pt-4">
-          <h3 className="mb-2 text-sm font-medium">导出 / 导入</h3>
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="flex items-center gap-1.5 text-sm text-muted-foreground">
-              格式
-              <Select<ExportFormat>
-                aria-label="导出格式"
-                value={format}
-                onValueChange={setFormat}
+        <div className="space-y-4 border-t border-border pt-5">
+          <div>
+            <h3 className="mb-2 text-sm font-medium">{t('settingsUi.data.singleBackupTitle')}</h3>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="primary"
                 disabled={busy !== null}
-                options={[
-                  { value: 'json', label: 'JSON' },
-                  { value: 'csv', label: 'CSV' },
-                ]}
-                className="w-24"
-              />
-            </span>
+                onClick={() => void doBackup()}
+              >
+                {busy === 'backup' ? t('settingsUi.data.backingUp') : t('settingsUi.data.backupButton')}
+              </Button>
+              <span className="flex items-center gap-1.5 text-sm text-muted-foreground">
+                {t('settingsUi.data.format')}
+                <Select<ExportFormat>
+                  aria-label={t('settingsUi.data.exportFormatAria')}
+                  value={format}
+                  onValueChange={setFormat}
+                  disabled={busy !== null}
+                  options={[
+                    { value: 'json', label: 'JSON' },
+                    { value: 'csv', label: 'CSV' },
+                  ]}
+                  className="w-24"
+                />
+              </span>
 
-            <Button disabled={busy !== null} onClick={() => void doExport()}>
-              {busy === 'export' ? '导出中…' : '导出游戏库'}
-            </Button>
+              <Button disabled={busy !== null} onClick={() => void doExport()}>
+                {busy === 'export' ? t('settingsUi.data.exporting') : t('settingsUi.data.exportButton')}
+              </Button>
 
-            <Button disabled={busy !== null} onClick={() => void doImport()}>
-              {busy === 'import' ? '导入中…' : '导入游戏库'}
-            </Button>
+              <Button disabled={busy !== null} onClick={() => void doImport()}>
+                {busy === 'import' ? t('settingsUi.data.importing') : t('settingsUi.data.importButton')}
+              </Button>
+            </div>
+            {lastBackup ? (
+              <p className="mt-2 break-all text-xs text-muted-foreground">
+                {t('settingsUi.data.lastBackup', { path: lastBackup })}
+              </p>
+            ) : null}
           </div>
-        </div>
 
-        {message ? <Status tone={message.tone}>{message.text}</Status> : null}
+          {message ? <Status tone={message.tone}>{message.text}</Status> : null}
+        </div>
+        <CollectionImportPanel />
       </div>
     </Section>
   );

@@ -5,6 +5,7 @@
  * 把它写成纯函数才能脱离 DOM 直接测，也方便将来换数据源。
  */
 import { matchesPinyinSearch, needsSearchIndex } from '@/lib/pinyin-search';
+import { suggestionHint } from './suggestion-hint';
 
 export type SearchSuggestionKind = 'developer' | 'tag';
 
@@ -12,8 +13,13 @@ export interface SearchSuggestion {
   /** 点选后写进搜索框的文本。 */
   value: string;
   kind: SearchSuggestionKind;
-  /** 下拉右侧的灰色说明，让用户知道这条是从开发商还是标签里来的。 */
-  hint: string;
+  /**
+   * 下拉右侧的灰色说明，让用户知道这条是从开发商还是标签里来的。
+   *
+   * 可选：旧调用方仍会拿到生成时的当前语言文本；下拉组件优先按 kind
+   * 在渲染期现取（见 suggestionHint），切换语言后立即更新。
+   */
+  hint?: string;
 }
 
 export interface SuggestionSources {
@@ -40,7 +46,7 @@ function collect(candidates: readonly string[], query: string, kind: SearchSugge
     const hit = startsWith || key.includes(lowered) || (indexed && matchesPinyinSearch(value, lowered));
     if (!hit) continue;
     seen.add(key);
-    const row: SearchSuggestion = { value, kind, hint: kind === 'developer' ? '开发商' : '标签' };
+    const row: SearchSuggestion = { value, kind, hint: suggestionHint(kind) };
     // 前缀命中排在最前：打 `asa` 时想找的是 `ASa Project`，不是某个恰好含
     // `asa` 的英文长标签。完全相等再往前一档。
     if (key === lowered) exact.push(row);

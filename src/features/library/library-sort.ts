@@ -1,28 +1,46 @@
-import { currentTranslate } from "../../lib/i18n-runtime.ts";
 import type { SortDirection, SortKey } from './preferences';
-import { GAME_STATUSES, GAME_STATUS_LABELS } from '@/types/game';
-import type { Game } from '@/types/game';
+import { GAME_STATUSES } from '@/types/game';
+import type { Game, GameStatus } from '@/types/game';
 
 import { societyIdentity } from './folders';
 
-export const SORT_OPTIONS: ReadonlyArray<{ value: SortKey; label: string }> = [
-  { value: 'manual', label: currentTranslate("librarySort.manualOrder") },
-  { value: 'title', label: currentTranslate("info.title") },
-  { value: 'developer', label: currentTranslate("info.developer") },
-  { value: 'createdAt', label: currentTranslate("librarySort.recentlyAdded") },
-  { value: 'releaseDate', label: currentTranslate("info.releaseDate") },
-  { value: 'rating', label: currentTranslate("relations.rating") },
-  { value: 'lastPlayedAt', label: currentTranslate("detailSummary.lastPlayed") },
-  { value: 'playTime', label: currentTranslate("detailSummary.playtime") },
-];
+/**
+ * D3：排序与状态选项改为按当前语言实时生成。
+ *
+ * 原来是在模块求值时用 `currentTranslate()` 算好的常量：语言切换后不会更新，
+ * 英文界面会一直显示中文。改成函数后由组件在渲染期传入 `useTranslate()` 的
+ * `t` 与 `useStatusLabel()` 的状态名，切换语言立刻生效。
+ */
+export interface LabeledOption<T extends string = string> {
+  value: T;
+  label: string;
+}
 
-export const STATUS_OPTIONS = [
-  { value: '', label: currentTranslate("collectionImport.allStatuses") },
-  ...GAME_STATUSES.map((status) => ({
-    value: status as string,
-    label: GAME_STATUS_LABELS[status],
-  })),
-];
+type Translate = (key: string, params?: Record<string, string | number>) => string;
+
+export function sortOptions(t: Translate): ReadonlyArray<LabeledOption<SortKey>> {
+  return [
+    { value: 'manual', label: t("librarySort.manualOrder") },
+    { value: 'title', label: t("info.title") },
+    { value: 'developer', label: t("info.developer") },
+    { value: 'createdAt', label: t("librarySort.recentlyAdded") },
+    { value: 'releaseDate', label: t("info.releaseDate") },
+    { value: 'rating', label: t("relations.rating") },
+    { value: 'lastPlayedAt', label: t("detailSummary.lastPlayed") },
+    { value: 'playTime', label: t("detailSummary.playtime") },
+    { value: 'diskSize', label: t("librarySort.diskSize") },
+  ];
+}
+
+export function statusOptions(
+  t: Translate,
+  statusLabel: (status: GameStatus) => string,
+): ReadonlyArray<LabeledOption> {
+  return [
+    { value: '', label: t("collectionImport.allStatuses") },
+    ...GAME_STATUSES.map((status) => ({ value: status as string, label: statusLabel(status) })),
+  ];
+}
 
 /**
  * Compare two nullable strings/numbers for sorting.
@@ -50,6 +68,8 @@ export interface LibrarySortContext {
   sortDirection: SortDirection;
   /** Society groups, so "开发商" sorts by the displayed (merged) name. */
   societiesByIdentity: ReadonlyMap<string, { name: string; value: string }>;
+  /** Optional cached per-game disk sizes in bytes. */
+  diskSizes?: Readonly<Record<number, number>>;
 }
 
 /**
@@ -58,7 +78,7 @@ export interface LibrarySortContext {
  * filter change, so the backend's ordering cannot be relied on.
  */
 export function sortLibraryGames(games: Game[], context: LibrarySortContext): Game[] {
-  const { sortKey, sortDirection, societiesByIdentity } = context;
+  const { sortKey, sortDirection, societiesByIdentity, diskSizes = {} } = context;
   return games.sort((a, b) => {
     switch (sortKey) {
       // Manual order: games the user dragged sort by their position, and
@@ -99,6 +119,11 @@ export function sortLibraryGames(games: Game[], context: LibrarySortContext): Ga
         return compareNullable(a.lastPlayedAt, b.lastPlayedAt, sortDirection);
       case 'playTime':
         return compareNullable(a.playTimeSeconds, b.playTimeSeconds, sortDirection);
+      case 'diskSize':
+        return (
+          compareNullable(diskSizes[a.id] ?? null, diskSizes[b.id] ?? null, sortDirection) ||
+          compareNullable(a.title, b.title, 'asc')
+        );
       default:
         return 0;
     }

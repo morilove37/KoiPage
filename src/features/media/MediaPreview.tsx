@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { mediaError, mediaUrl, openMediaSource } from "./api";
 import { canRetryLocalDecode, type GameMedia } from "./model";
+import { hlsRecoveryAction } from "./hls-recovery";
 import { useSoundtrack } from "./soundtrack-store";
 
 export function MediaPreview({ item, onClose }: { item: GameMedia; onClose: () => void }) {
@@ -10,6 +11,8 @@ export function MediaPreview({ item, onClose }: { item: GameMedia; onClose: () =
   const [compatible, setCompatible] = useState(false);
   const [preparing, setPreparing] = useState(false);
   const [error, setError] = useState("");
+  /** Bumped by the retry button to re-run the source setup effect. */
+  const [attempt, setAttempt] = useState(0);
   const video = useRef<HTMLVideoElement>(null);
 
   useEffect(() => {
@@ -27,8 +30,24 @@ export function MediaPreview({ item, onClose }: { item: GameMedia; onClose: () =
         if (!Hls.isSupported()) throw new Error(currentTranslate("mediaPreview.thisPlayerCannotOpenTheSteam"));
         const player = new Hls({ enableWorker: true });
         dispose = () => player.destroy();
+        // Bounded self-recovery: a single transient network or media glitch
+        // should not end playback, but a persistent failure must surface the
+        // error (and the retry button) instead of looping forever.
+        let recoveries = { network: 0, media: 0 };
         player.on(Hls.Events.ERROR, (_event, data) => {
-          if (active && data.fatal) setError(currentTranslate("mediaPreview.steamVideoTemporarilyUnavailable"));
+          if (!active || !data.fatal) return;
+          const action = hlsRecoveryAction(data.type, recoveries);
+          if (action === "startLoad") {
+            recoveries = { ...recoveries, network: recoveries.network + 1 };
+            player.startLoad();
+            return;
+          }
+          if (action === "recoverMedia") {
+            recoveries = { ...recoveries, media: recoveries.media + 1 };
+            player.recoverMediaError();
+            return;
+          }
+          setError(currentTranslate("mediaPreview.steamVideoTemporarilyUnavailable"));
         });
         player.loadSource(url);
         player.attachMedia(element);
@@ -44,7 +63,7 @@ export function MediaPreview({ item, onClose }: { item: GameMedia; onClose: () =
       element.removeAttribute("src");
       element.load();
     };
-  }, [item, compatible]);
+  }, [item, compatible, attempt]);
 
   const openSource = () => void openMediaSource(item).catch((cause) => setError(mediaError(cause)));
 
@@ -75,8 +94,12 @@ export function MediaPreview({ item, onClose }: { item: GameMedia; onClose: () =
         }}
       />
       {preparing ? <p role="status" className="text-sm text-muted-foreground">{t("mediaPreview.convertingToACompatibleFormat")}</p> : null}
-      {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
+      {error ? (
+        <p role="alert" className="flex flex-wrap items-center gap-2 text-sm text-destructive">
+          {error}
+          <Button size="sm" variant="ghost" onClick={() => { setError(""); setAttempt((value) => value + 1); }}>{t("common.retry")}</Button>
+        </p>
+      ) : null}
     </div>
   );
 }
-

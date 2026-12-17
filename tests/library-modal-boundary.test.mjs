@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { canOpenLibraryContextMenu, focusLibraryModal } from '../src/features/library/modal-boundary.ts';
 
 const closed = { launch: false, metadata: false, scan: false, share: false, folderPicker: false,
-  folderMove: false, metadataImport: false, batchImport: false, deleteConfirmation: false };
+  folderMove: false, metadataImport: false, batchImport: false, deleteConfirmation: false, organize: false };
 const modalSelector = '[role="dialog"][aria-modal="true"]';
 
 // Only the native DOM boundary is represented here. The production policy and

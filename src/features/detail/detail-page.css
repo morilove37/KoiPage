@@ -90,9 +90,10 @@
    Otherwise Chromium clamps scrollTop and brings the cover back into view. */
 .detail-layout { min-width: 0; min-height: calc(100% - 62px); }
 .detail-info-layout { display: grid; gap: 14px; align-items: start; grid-template-columns: minmax(0,1fr) clamp(260px,31cqw,390px); }
-.detail-extras { grid-column: 2; grid-row: 1 / 3; min-width: 0; }
-.detail-notes { grid-column: 1; }
-.detail-info-layout[data-editing="true"] { display: block; }
+.detail-info-bottom { grid-column: 1 / -1; order: 4; }
+.detail-info-main, .detail-info-bottom { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.detail-extras { grid-column: 2; min-width: 0; }
+.detail-info-layout[data-editing="true"] { display: flex; flex-direction: column; align-items: stretch; }
 .detail-metadata { display: grid; grid-template-columns: auto 1fr; gap: 12px; font-size: 13px; margin-bottom: 18px; }
 .detail-metadata dt { color: hsl(var(--muted-foreground)); }
 .detail-metadata dd { overflow-wrap: anywhere; }
@@ -161,9 +162,17 @@
 .detail-hero[data-reading="true"] h1 { font-size: 20px; }
 .detail-layout[data-reading="true"] [data-detail-panel] { width: min(100%, 990px); margin: auto; }
 .detail-layout[data-reading="true"] .detail-info-layout { display: flex; flex-direction: column; align-items: stretch; }
+.detail-layout[data-reading="true"] .detail-info-main { display: contents; }
+.detail-layout[data-reading="true"] .detail-info { order: 1; }
+.detail-layout[data-reading="true"] .detail-extras { order: 2; }
+.detail-layout[data-reading="true"] .detail-notes { order: 3; }
 .detail-layout[data-reading="true"] #game-description { font-size: 17px; line-height: 2.05; max-width: none; }
 @container (width < 840px) {
   .detail-info-layout { display: flex; flex-direction: column; align-items: stretch; }
+  .detail-info-main { display: contents; }
+  .detail-info { order: 1; }
+  .detail-extras { order: 2; }
+  .detail-notes { order: 3; }
   .detail-horizon { opacity: .32; }
   .detail-actions { grid-column: 1 / -1; }
   .detail-summary { grid-row: 1 / 3; }

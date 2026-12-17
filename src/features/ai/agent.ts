@@ -89,7 +89,7 @@ export const TOOLS = [
     id: idSchema, descriptionOffset: { type: 'integer', minimum: 0, description: '首次从0开始，后续使用nextDescriptionOffset顺序读取' },
   }, ['id']),
   tool('get_stats', '读取游戏库数量、状态分布、收藏数和总游玩时长。', {}),
-  tool('update_game', '按用户明确要求直接保存游戏资料，包括翻译后替换简介，无需额外确认。只传需要修改的字段。替换非空简介前须get_game完整读取原文，不得将片段当作全文；只修改用户指定内容。标签仅追加。', {
+  tool('update_game', '按用户明确要求修改游戏资料，包括翻译后替换简介。每次写入前软件都会显示修改前后对照并要求用户确认，用户拒绝后不要重试。只传需要修改的字段。替换非空简介前须get_game完整读取原文，不得将片段当作全文；只修改用户指定内容。标签仅追加。', {
     id: idSchema, status: { type: 'string', enum: statuses }, favorite: { type: 'boolean' },
     title: { type: 'string', minLength: 1, maxLength: 500 },
     originalTitle: { type: ['string', 'null'], maxLength: 500 },
@@ -198,6 +198,11 @@ export interface ToolDependencies {
     diff: (gameId: number, beforeId: string, afterId: string) => Promise<SaveBackupDiff>;
   };
   changed: () => void;
+}
+/** 游戏行上的标签是 id 列表；确认表要给人看，先换成名称（未知 id 保留为 #id）。 */
+function tagNamesOf(game: Record<string, unknown>, names: ReadonlyMap<number, string>): string[] {
+  if (!Array.isArray(game.tags)) return [];
+  return game.tags.map(id => names.get(Number(id)) ?? `#${String(id)}`);
 }
 function project(game: GameData) {
   const result: Record<string, unknown> = {};
@@ -388,8 +393,10 @@ export function createToolExecutor(deps: ToolDependencies, signal?: AbortSignal)
       }
       const addNames = 'addTags' in args ? nameList(args.addTags, 'addTags') : [];
       const removeNames = 'removeTags' in args ? nameList(args.removeTags, 'removeTags') : [];
+      let tagNamesById = new Map<number, string>();
       if (addNames.length || removeNames.length) {
         const tags = await deps.tags();
+        tagNamesById = new Map(tags.map(tag => [tag.id, tag.name]));
         const byName = new Map(tags.map(tag => [tag.name.trim().toLowerCase(), tag.id]));
         const resolve = (names: string[], label: string) => names.map(tagName => {
           const id = byName.get(tagName.toLowerCase());
@@ -417,7 +424,13 @@ export function createToolExecutor(deps: ToolDependencies, signal?: AbortSignal)
         const after: Partial<Game> = {};
         if ('status' in patch) after.status = patch.status as Game['status'];
         if ('favorite' in patch) after.favorite = patch.favorite as Game['favorite'];
-        return diffGame(before as unknown as Game, after);
+        const beforeWithTags = { ...before, tagNames: tagNamesOf(before, tagNamesById) } as unknown as Game;
+        if (addNames.length || removeNames.length) {
+          const current = tagNamesOf(before, tagNamesById);
+          const next = [...current.filter(name => !removeNames.includes(name)), ...addNames.filter(name => !current.includes(name))];
+          (after as Record<string, unknown>).tagNames = next;
+        }
+        return diffGame(beforeWithTags, after);
       }));
       if (!(await deps.confirm({
         title: `批量修改 ${ids.length} 部游戏？`, detail: changes.join('；'),
@@ -654,7 +667,30 @@ export function createToolExecutor(deps: ToolDependencies, signal?: AbortSignal)
       }
       if (!Object.keys(patch).length) throw new ToolInputError('没有需要修改的内容');
       // 写操作一律先给用户看差异：AI 说「改好了」和数据库里真的改了是两件事。
-      const diffs = diffGame(game as unknown as Game, patch as Partial<Game>);
+      // 标签补丁是名称列表，旧值要把 id 换成名称后再比较，否则「仅追加标签」会被判成空差异。
+      let beforeTags: string[] = [];
+      let diffPatch: Record<string, unknown> = patch;
+      if ('tagNames' in patch) {
+        const tags = await deps.tags();
+        beforeTags = tagNamesOf(game, new Map(tags.map(tag => [tag.id, tag.name])));
+        if (Array.isArray(patch.tagNames)) {
+          // 后端 attach_tag_names 是追加语义而非替换，diff 必须展示追加后的并集，
+          // 否则会把游戏已有标签误标成被删除。
+          const seen = new Set(beforeTags.map(tag => tag.toLowerCase()));
+          const merged = [...beforeTags];
+          for (const tag of patch.tagNames as string[]) {
+            if (!seen.has(tag.toLowerCase())) {
+              seen.add(tag.toLowerCase());
+              merged.push(tag);
+            }
+          }
+          diffPatch = { ...patch, tagNames: merged };
+        }
+      }
+      const diffs = diffGame(
+        { ...game, tagNames: beforeTags } as unknown as Game,
+        diffPatch as Partial<Game>,
+      );
       const summary = diffSummary(diffs);
       if (!(await deps.confirm({ title: `修改「${String(game.title ?? '')}」？`, detail: summary, diffs }))) {
         return { cancelled: true, id };

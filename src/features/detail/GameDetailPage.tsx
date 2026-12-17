@@ -1,5 +1,7 @@
+import { ToastNotice } from "@/components/Toast";
 import { useTranslate } from "@/lib/i18n";
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { invoke } from "@/lib/logging";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { MouseEvent } from "react";
 import { Link } from "react-router-dom";
 
@@ -7,8 +9,14 @@ import { BackButton } from "@/components/ui/back-button";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/dialog";
 import LaunchDialog from "@/features/launch/LaunchDialog";
+import { mediaList } from "@/features/media/api";
 import MetadataDialog from "@/features/metadata/MetadataDialog";
+import { patchList } from "@/features/patches/api";
 import { isEnteringGameDetail, returnFromGameDetailLink } from "@/lib/game-detail-transition";
+import { useCoverStore } from "@/features/covers/store";
+import { useFriendsStore } from "@/features/friends/store";
+import { shareBlockReason } from "@/features/friends/interaction-model";
+import { ShareToFriendDialog, shareBlockReasonText } from "@/features/friends/ShareToFriendDialog";
 
 import { DetailHeader } from "./tabs/DetailHeader";
 import { FilesTab } from "./tabs/FilesTab";
@@ -23,6 +31,7 @@ import { TagsTab } from "./tabs/TagsTab";
 import { detailTabs } from "./tabs/shared";
 import type { DetailTab } from "./tabs/shared";
 import { useGameDetailState } from "./tabs/useGameDetailState";
+import { routeProgressSummary, summaryFor } from "./route-api";
 
 /**
  * 游戏详情页。
@@ -47,12 +56,101 @@ export default function GameDetailPage() {
     metadataOpen, setMetadataOpen, setMetadataDirty, chooseLaunchFile, openInstallFolder, openExternal,
     bindTwodfanSubject, navigate, resetDraft, historyResult, historyError, refreshHistory,
     refreshQuietly, addToBacklog, inBacklog,
+    quickSaveNote, dirtySections, hasUnsavedDraft,
   } = useGameDetailState();
 
   const [reading, setReading] = useState(false);
   const panelRef = useRef<HTMLDivElement>(null);
   const previousPanel = useRef<{ gameId: number; tab: DetailTab } | null>(null);
   const visibleGameId = !loading && game?.id === gameId && form ? gameId : undefined;
+
+  // 「带选项启动」弹窗：独立于 launcher 的进程管理弹窗，用于启动前临时调整预设/环境。
+  const [launchOptionsOpen, setLaunchOptionsOpen] = useState(false);
+  const [shareToFriendOpen, setShareToFriendOpen] = useState(false);
+  useEffect(() => { setLaunchOptionsOpen(false); setShareToFriendOpen(false); }, [gameId]);
+
+  const friendsStatus = useFriendsStore(state => state.status);
+  const coverPrefs = useCoverStore(state => (game ? state.preferences[game.id] : undefined));
+  const friendsSignedIn = Boolean(friendsStatus?.account && friendsStatus.config.enabled);
+  const shareReason = game && friendsSignedIn
+    ? shareBlockReason({
+        vndbId: game.vndbId,
+        bangumiId: game.bangumiId,
+        twodfanId: game.twodfanId,
+        customCoverPath: coverPrefs?.customPath ?? null,
+        hidden: friendsStatus?.config.hiddenGameIds.includes(game.id),
+      })
+    : null;
+
+  // ---- 未保存草稿离开守卫 ------------------------------------------------
+  // 返回、点击相关游戏、点击应用内任意链接或刷新/关闭窗口前，若有未保存的
+  // 资料/路径/标签草稿，先弹确认框；确认放弃后才真正执行离开动作。
+  const [pendingLeave, setPendingLeave] = useState<(() => void) | null>(null);
+  const requestLeave = useCallback((action: () => void) => {
+    if (hasUnsavedDraft) setPendingLeave(() => action);
+    else action();
+  }, [hasUnsavedDraft]);
+
+  useEffect(() => {
+    if (!hasUnsavedDraft) return;
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [hasUnsavedDraft]);
+
+  useEffect(() => {
+    if (!hasUnsavedDraft) return;
+    // 侧边栏导航、顶部链接等不经过本页回调的站内跳转，同样先确认再放行。
+    const onClick = (event: globalThis.MouseEvent) => {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      const anchor = (event.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
+      if (!anchor) return;
+      if (anchor.target && anchor.target !== "_self") return;
+      if (anchor.hasAttribute("download")) return;
+      const url = new URL(anchor.href, location.href);
+      if (url.origin !== location.origin) return;
+      const next = url.pathname + url.search + url.hash;
+      const here = location.pathname + location.search + location.hash;
+      if (next === here) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const targetPath = next;
+      setPendingLeave(() => () => navigate(targetPath));
+    };
+    document.addEventListener("click", onClick, true);
+    return () => document.removeEventListener("click", onClick, true);
+  }, [hasUnsavedDraft, navigate]);
+
+  // ---- Tab 数量角标：路线 / 存档备份 / 补丁 / 媒体 ------------------------
+  const [counts, setCounts] = useState<{ id: number; values: Partial<Record<string, number>> } | null>(null);
+  const tabCounts = counts?.id === gameId ? counts.values : {};
+  const countsReady = !loading && game?.id === gameId;
+  useEffect(() => {
+    if (!countsReady) return;
+    let alive = true;
+    let request = 0;
+    const refresh = () => {
+      const current = ++request;
+      const apply = (patch: Partial<Record<string, number>>) => {
+        if (alive && current === request) setCounts(previous => ({
+          id: gameId,
+          values: { ...(previous?.id === gameId ? previous.values : {}), ...patch },
+        }));
+      };
+      void patchList(gameId).then(rows => apply({ patches: rows.length })).catch(() => {});
+      void invoke<unknown[]>("save_backup_list", { gameId }).then(rows => apply({ saves: rows.length })).catch(() => {});
+      void mediaList(gameId).then(rows => apply({ media: rows.length })).catch(() => {});
+      void routeProgressSummary()
+        .then(rows => apply({ routes: summaryFor(rows, gameId)?.routes ?? 0 }))
+        .catch(() => {});
+    };
+    refresh();
+    window.addEventListener("focus", refresh);
+    return () => { alive = false; window.removeEventListener("focus", refresh); };
+  }, [countsReady, gameId, tab]);
 
   useLayoutEffect(() => {
     const panel = panelRef.current;
@@ -83,7 +181,18 @@ export default function GameDetailPage() {
     ], { id: 'game-detail-enter', duration: 300, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' });
   }, [gameId]);
   const returnToLibrary = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (hasUnsavedDraft) {
+      event.preventDefault();
+      setPendingLeave(() => () => navigate("/library"));
+      return;
+    }
     returnFromGameDetailLink(event, () => navigate("/library"));
+  };
+
+  const leaveAfterDiscard = () => {
+    const leave = pendingLeave;
+    setPendingLeave(null);
+    leave?.();
   };
 
   if (loading) {
@@ -135,7 +244,7 @@ export default function GameDetailPage() {
         tab={tab}
         moreActions={moreActions}
         tabsRef={tabsRef}
-        onBack={goBack}
+        onBack={() => requestLeave(() => goBack())}
         reading={reading}
         onToggleReading={() => setReading(value => !value)}
         onReturnToLibrary={returnToLibrary}
@@ -145,7 +254,16 @@ export default function GameDetailPage() {
         onAddToBacklog={() => void addToBacklog()}
         inBacklog={inBacklog}
         onRequestDelete={() => setConfirmDelete(true)}
+        shareToFriend={{
+          visible: friendsSignedIn,
+          disabled: Boolean(shareReason),
+          hint: shareReason ? shareBlockReasonText(shareReason, t) : undefined,
+        }}
+        onShareToFriend={() => setShareToFriendOpen(true)}
         onLaunch={() => void (needsLauncher ? chooseLaunchFile() : launcher.launch(game))}
+        onLaunchOptions={() => setLaunchOptionsOpen(true)}
+        dirtyTabs={dirtySections}
+        tabCounts={tabCounts}
         onSelectTab={selectTab}
       />
 
@@ -158,11 +276,8 @@ export default function GameDetailPage() {
           : pathState === "missingFolder" ? t("gameDetail.installationFolderMissingCheckThePath")
           : game.exePath ? t("gameDetail.executableMissingChooseANewFile") : t("gameDetail.noExecutableSelected")}
       </p> : null}
-      {launcher.error ? <p role="alert" className="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-xs text-destructive">{launcher.error}</p> : null}
       {error && tab !== "files" && !(tab === "info" && editingInfo) ? (
-        <div role="alert" className="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-          {error}
-        </div>
+        <ToastNotice message={error} />
       ) : null}
 
       <div className="detail-layout" data-reading={reading}>
@@ -197,6 +312,7 @@ export default function GameDetailPage() {
             tagCatalogReady={tagCatalogReady}
             tagCatalog={tagCatalog}
             translateTag={translateTag}
+            onQuickSaveNote={quickSaveNote}
           />
         ) : null}
 
@@ -207,7 +323,7 @@ export default function GameDetailPage() {
             game={game}
             onBindSubject={subjectId => { void bindTwodfanSubject(subjectId); }}
             onOpenUrl={openExternal}
-            onOpenGame={targetId => navigate(`/library/${targetId}`)}
+            onOpenGame={targetId => requestLeave(() => navigate(`/library/${targetId}`))}
           />
         ) : null}
 
@@ -309,9 +425,29 @@ export default function GameDetailPage() {
         // must land in the directory the database actually points at.
         installPath={game.installPath}
         initialQuery={game.title}
+        savedIds={{ vndbId: game.vndbId ?? undefined, twodfanId: game.twodfanId ?? undefined }}
+        autoSearchOnOpen
         onClose={closeMetadata}
         onApplied={() => setMetadataDirty(true)}
       />
+      <ConfirmDialog
+        open={pendingLeave !== null}
+        destructive
+        title={t("gameDetail.unsavedDraftLeaveTitle")}
+        description={t("gameDetail.unsavedDraftLeaveDescription")}
+        confirmText={t("gameDetail.discardAndLeave")}
+        cancelText={t("gameDetail.keepEditing")}
+        onConfirm={leaveAfterDiscard}
+        onCancel={() => setPendingLeave(null)}
+      />
+
+      {launchOptionsOpen ? <LaunchDialog
+        open
+        game={game}
+        onClose={() => setLaunchOptionsOpen(false)}
+        onLaunched={() => { setLaunchOptionsOpen(false); void refreshQuietly(); }}
+        onOpenPaths={() => { setLaunchOptionsOpen(false); selectTab("files"); }}
+      /> : null}
       {launcher.dialogGame ? <LaunchDialog
         open
         game={launcher.dialogGame}
@@ -319,7 +455,16 @@ export default function GameDetailPage() {
         // Silent refresh: a full `load()` would flip `loading` and unmount this
         // very dialog the moment the game starts.
         onLaunched={() => void refreshQuietly()}
+        onOpenPaths={() => { launcher.closeDialog(); selectTab("files"); }}
       /> : null}
+      {friendsSignedIn ? (
+        <ShareToFriendDialog
+          open={shareToFriendOpen}
+          initialKind="game_share"
+          initialGameId={game.id}
+          onClose={() => setShareToFriendOpen(false)}
+        />
+      ) : null}
     </div>
   );
 }

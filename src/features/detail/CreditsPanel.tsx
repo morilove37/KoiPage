@@ -143,7 +143,7 @@ export function CreditsPanel({ gameId, bound }: { gameId: number; bound: boolean
         {data.cast.length > 0 && (
           <div className="space-y-2 border-t pt-3">
             <h4 className="font-medium">{t("credits.charactersAndVoiceCast")}</h4>
-            <div className="grid gap-x-6 gap-y-2 lg:grid-cols-2">
+            <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,18rem),1fr))] gap-x-6 gap-y-2">
               {data.cast.map(c => (
                 <div key={JSON.stringify([c.characterName, c.cvName])} className="flex flex-wrap items-center justify-between gap-2">
                   <span>{c.characterName} <small className="text-muted-foreground">{roleLabels[c.roleType] ? t(roleLabels[c.roleType]) : c.roleType}</small></span>

@@ -31,7 +31,7 @@ pub fn description_candidate<'a>(primary: &MetadataDetail, candidates: &'a [Meta
 pub fn same_description_work(primary: &MetadataDetail, secondary: &MetadataDetail) -> bool {
     if conflicting_dates(primary.release_date.as_deref(), secondary.release_date.as_deref()) { return false; }
     let mut shared_id = false;
-    for (a, b) in [(&primary.vndb_id, &secondary.vndb_id), (&primary.bangumi_id, &secondary.bangumi_id)] {
+    for (a, b) in [(&primary.vndb_id, &secondary.vndb_id), (&primary.bangumi_id, &secondary.bangumi_id), (&primary.twodfan_id, &secondary.twodfan_id)] {
         if let (Some(a), Some(b)) = (a, b) {
             if a != b { return false; }
             shared_id = true;
@@ -56,12 +56,22 @@ pub fn merge_verified_supplement(primary: &mut MetadataDetail, secondary: &Metad
             primary.title_zh = secondary.title_zh.clone();
         }
     }
+    if secondary.provider == Some(Provider::TwoDfan) {
+        if primary.twodfan_id.as_deref().is_none_or(|id| id.trim().is_empty()) {
+            primary.twodfan_id = secondary.twodfan_id.clone();
+        }
+    }
     super::merge::merge_description(primary, secondary);
 }
 
 /// Read-only lookup. Callers bound the request time and isolate provider errors.
 pub async fn fetch_description(primary: &MetadataDetail, provider: Provider, nextmoe_key: Option<&str>) -> super::CmdResult<Option<MetadataDetail>> {
-    let known_id = match provider { Provider::Bangumi => primary.bangumi_id.as_deref(), Provider::Vndb => primary.vndb_id.as_deref(), _ => None };
+    let known_id = match provider {
+        Provider::Bangumi => primary.bangumi_id.as_deref(),
+        Provider::Vndb => primary.vndb_id.as_deref(),
+        Provider::TwoDfan => primary.twodfan_id.as_deref(),
+        _ => None,
+    };
     let id = if let Some(id) = known_id {
         id.to_string()
     } else {
@@ -72,7 +82,6 @@ pub async fn fetch_description(primary: &MetadataDetail, provider: Provider, nex
             Provider::Vndb => super::vndb::search(query, 10).await?,
             Provider::Nextmoe => super::nextmoe::search(query, 10, nextmoe_key).await?,
             Provider::Dlsite => super::dlsite::search(query, 10).await?,
-            Provider::Getchu => super::getchu::search(query, 10).await?,
         };
         let Some(candidate) = description_candidate(primary, &candidates, provider) else { return Ok(None); };
         candidate.external_id.clone()
@@ -83,7 +92,6 @@ pub async fn fetch_description(primary: &MetadataDetail, provider: Provider, nex
         Provider::Vndb => super::vndb::detail(&id).await?,
         Provider::Nextmoe => super::nextmoe::detail(&id, nextmoe_key).await?,
         Provider::Dlsite => super::dlsite::detail(&id).await?,
-        Provider::Getchu => super::getchu::detail(&id).await?,
     };
     Ok(same_description_work(primary, &secondary).then_some(secondary))
 }

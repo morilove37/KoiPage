@@ -1,6 +1,8 @@
 import { create } from 'zustand';
 
 import { gamesList, gamesStats, gamesTagsGet, settingsGet, tagsList } from '@/lib/db';
+import * as dbBridge from '@/lib/db';
+import type { LibraryMutation } from '@/lib/db';
 import { onLibraryDataChanged } from '@/lib/library-signal';
 import { invoke } from '@/lib/logging';
 import { snapshotValue } from '@/lib/settings-snapshot';
@@ -9,6 +11,15 @@ import type { Game, GameStats, Tag } from '@/types/game';
 
 import { FOLDERS_KEY, parseFolders } from './folders';
 import type { LibraryFolder } from './folders';
+import {
+  applyMergeTag,
+  applyRemoveGame,
+  applyRemoveTag,
+  applySetGameTags,
+  applyUpsertGame,
+  applyUpsertTag,
+  patchStats,
+} from './data-store-reducers';
 
 /**
  * 库大到什么程度才启用分页。
@@ -43,14 +54,21 @@ interface GamePage {
  * 放在 store 里而不是 `@/lib/db`，是因为 `db.ts` 不归本轮改造管；接线时把
  * 这段原样搬进 `db.ts` 的 Games 分区、再让本文件从那里导入即可。
  */
-function gamesListPage(input: { cursor: string | null; limit?: number }): Promise<GamePage> {
-  return invoke<GamePage>('games_list_page', {
+function gamesListPage(input: { cursor: string | null; limit?: number; knownTotal?: number | null }): Promise<GamePage> {
+  // G3: 有游标时把已知的筛选结果总数回传给 Rust，命中「无筛选翻页」路径后
+  // 后端会跳过重复的 `COUNT(*)`，返回的 `total` 仍然是同一个总数。
+  // 首屏（cursor 为 null）或总数未知时不带这个参数，保持旧请求形状不变。
+  const args: Record<string, unknown> = {
     cursor: input.cursor,
     limit: input.limit ?? LIBRARY_PAGE_SIZE,
     search: null,
     status: null,
     favoriteOnly: null,
-  });
+  };
+  if (input.cursor !== null && typeof input.knownTotal === 'number' && Number.isFinite(input.knownTotal) && input.knownTotal >= 0) {
+    args.knownTotal = Math.floor(input.knownTotal);
+  }
+  return invoke<GamePage>('games_list_page', args);
 }
 
 /** 一次刷新或全量补读最多拉取多少页，防止异常游标把读取拖成无限循环。 */
@@ -69,7 +87,8 @@ async function readPages(targetRows: number): Promise<GamePage> {
   let nextCursor = first.nextCursor;
   let pages = 1;
   while (nextCursor !== null && rows.length < targetRows && pages < MAX_PAGES_PER_READ) {
-    const page = await gamesListPage({ cursor: nextCursor });
+    // G3: 首屏已经拿到筛选结果总数，后续页直接回传，后端据此跳过 COUNT。
+    const page = await gamesListPage({ cursor: nextCursor, knownTotal: first.total });
     // 游标实现出错时可能原地打转；宁可少读也不要死循环。
     if (page.rows.length === 0) {
       nextCursor = page.nextCursor;
@@ -134,6 +153,21 @@ interface LibraryDataState {
   loadingAll: boolean;
   /** 分页模式下整个筛选结果的行数，用于「已加载 x / y」。 */
   pagedTotal: number | null;
+  /**
+   * Wave1 G1 — fine-grained cache updates. Each returns `true` when the change
+   * was applied locally; `false` means the cache cannot represent it safely
+   * (not loaded yet, unknown row in paging mode, …) and the caller should fall
+   * back to `refreshLibraryData()`. They never issue IPC themselves except
+   * `refreshCachedStats`.
+   */
+  upsertCachedGame: (game: Game) => boolean;
+  removeCachedGame: (id: number) => boolean;
+  setCachedGameTags: (gameId: number, tagIds: readonly number[]) => boolean;
+  upsertCachedTag: (tag: Tag) => boolean;
+  removeCachedTag: (id: number) => boolean;
+  mergeCachedTag: (removedId: number, targetId: number) => boolean;
+  patchCachedStats: (partial: Partial<GameStats>) => boolean;
+  refreshCachedStats: () => Promise<boolean>;
 }
 
 export const useLibraryDataStore = create<LibraryDataState>(() => ({
@@ -155,6 +189,23 @@ export const useLibraryDataStore = create<LibraryDataState>(() => ({
   loadingMore: false,
   loadingAll: false,
   pagedTotal: null,
+  upsertCachedGame: game => applyToCache(state => applyUpsertGame(state, game)),
+  removeCachedGame: id => applyToCache(state => applyRemoveGame(state, id)),
+  setCachedGameTags: (gameId, tagIds) => applyToCache(state => applySetGameTags(state, gameId, tagIds)),
+  upsertCachedTag: tag => applyToCache(state => applyUpsertTag(state, tag)),
+  removeCachedTag: id => applyToCache(state => applyRemoveTag(state, id)),
+  mergeCachedTag: (removedId, targetId) => applyToCache(state => applyMergeTag(state, removedId, targetId)),
+  patchCachedStats: partial => applyToCache(state => {
+    const stats = patchStats(state.stats, partial);
+    return stats === state.stats ? null : { ...state, stats };
+  }),
+  refreshCachedStats: async () => {
+    const stats = await gamesStats();
+    const current = useLibraryDataStore.getState();
+    if (!current.loaded) return false;
+    useLibraryDataStore.setState({ stats, revision: current.revision + 1 });
+    return true;
+  },
 }));
 
 let fetchInFlight: Promise<void> | null = null;
@@ -165,6 +216,59 @@ let fetchInFlight: Promise<void> | null = null;
  * data (and then waits for the next navigation to notice).
  */
 let writeSequence = 0;
+/**
+ * Number of change signals this module itself produced (through the mutation
+ * handler registered with `db.ts`) that must not trigger a full re-read. Other
+ * subscribers still receive every signal; only our own listener skips it.
+ */
+let selfSignals = 0;
+
+/**
+ * Commit one incremental change to the cache. Returns `false` when the reducer
+ * declined (nothing is committed then). `writeSequence` is bumped so a refresh
+ * that started before this write is discarded and re-read instead of
+ * overwriting the newer rows with stale ones.
+ */
+function applyToCache(update: (state: LibraryDataState) => LibraryDataState | null): boolean {
+  const current = useLibraryDataStore.getState();
+  const next = update(current);
+  if (!next) return false;
+  writeSequence += 1;
+  if (next !== current) {
+    useLibraryDataStore.setState({ ...next, revision: current.revision + 1 });
+  }
+  return true;
+}
+
+/**
+ * Apply the mutation descriptors emitted by `db.ts` after a single-row write.
+ * Returning `false` lets `db.ts` broadcast as before so the listener below
+ * performs a full refresh.
+ */
+function applyLibraryMutations(mutations: readonly LibraryMutation[]): boolean {
+  const store = useLibraryDataStore.getState();
+  if (!store.loaded) return false;
+  for (const mutation of mutations) {
+    const current = useLibraryDataStore.getState();
+    let applied: boolean;
+    switch (mutation.type) {
+      case 'game-upsert': applied = current.upsertCachedGame(mutation.game); break;
+      case 'game-remove': applied = current.removeCachedGame(mutation.id); break;
+      case 'game-tags': applied = current.setCachedGameTags(mutation.gameId, mutation.tagIds); break;
+      case 'tag-upsert': applied = current.upsertCachedTag(mutation.tag); break;
+      case 'tag-remove': applied = current.removeCachedTag(mutation.id); break;
+      case 'tag-merge': applied = current.mergeCachedTag(mutation.removedId, mutation.targetId); break;
+      default: applied = false;
+    }
+    if (!applied) return false;
+  }
+  selfSignals += 1;
+  return true;
+}
+
+if (typeof dbBridge.registerLibraryMutationHandler === 'function') {
+  dbBridge.registerLibraryMutationHandler(applyLibraryMutations);
+}
 
 /**
  * Writes anywhere in the app (标签页, 详情页, 元数据, AI 助手) announce
@@ -173,6 +277,11 @@ let writeSequence = 0;
  * rows arrive, exactly like a manual refresh.
  */
 onLibraryDataChanged(() => {
+  if (selfSignals > 0) {
+    // Our own incremental write: the cache is already up to date.
+    selfSignals -= 1;
+    return;
+  }
   writeSequence += 1;
   void refreshLibraryData();
 });
@@ -313,7 +422,9 @@ export function loadMoreLibraryGames(): Promise<void> {
   const startedAt = writeSequence;
   const cursor = state.nextCursor;
   useLibraryDataStore.setState({ loadingMore: true });
-  moreInFlight = gamesListPage({ cursor })
+  // G3: 翻页时回传已知总数（上一页的 total，没有则回退到统计总数），
+  // 后端在无筛选游标页上跳过重复的 COUNT。
+  moreInFlight = gamesListPage({ cursor, knownTotal: state.pagedTotal ?? state.stats?.total ?? null })
     .then(page => {
       if (writeSequence !== startedAt) return;
       useLibraryDataStore.setState(current => ({
@@ -357,10 +468,14 @@ export function loadAllLibraryGames(): Promise<void> {
   let pages = 0;
   useLibraryDataStore.setState({ loadingMore: true, loadingAll: true, error: null });
   loadAllInFlight = (async () => {
+    // G3: 第一页只在 `pagedTotal` 已知时回传（`games.length` 只是已加载行数，
+    // 不等于筛选总数，不能当作 knownTotal）；拿到首页 total 之后逐页回传。
+    let knownTotal: number | null = typeof state.pagedTotal === 'number' ? state.pagedTotal : null;
     while (cursor !== null && pages < MAX_PAGES_PER_READ) {
-      const page = await gamesListPage({ cursor });
+      const page = await gamesListPage({ cursor, knownTotal });
       if (writeSequence !== startedAt) return;
       total = page.total;
+      knownTotal = page.total;
       if (page.rows.length === 0) {
         cursor = page.nextCursor;
         break;
@@ -429,6 +544,40 @@ export function setLibraryGames(value: Game[] | ((current: Game[]) => Game[])): 
   useLibraryDataStore.setState(state => ({
     games: typeof value === 'function' ? value(state.games) : value,
   }));
+}
+
+/** 原地增量写入或更新单条游戏记录，并同步维护统计计数（含 favorite / status）。 */
+export function upsertCachedGame(game: Game): void {
+  useLibraryDataStore.setState(state => applyUpsertGame(state, game) ?? state);
+}
+
+// Serialize repeated clicks for one game while allowing other games to update independently.
+const favoriteWrites = new Map<number, Promise<void>>();
+
+export async function toggleLibraryFavorite(game: Game): Promise<void> {
+  const previous = favoriteWrites.get(game.id);
+  const save = async () => {
+    const current = useLibraryDataStore.getState().games.find(row => row.id === game.id);
+    const before = (current ?? game).favorite;
+    const favorite = before === 1 ? 0 : 1;
+    if (current) useLibraryDataStore.getState().upsertCachedGame({ ...current, favorite });
+    try {
+      // gameUpdate publishes the saved row and updates stats through the cache reducer.
+      await dbBridge.gameUpdate(game.id, { favorite });
+    } catch (cause) {
+      const state = useLibraryDataStore.getState();
+      const latest = state.games.find(row => row.id === game.id);
+      if (current && latest?.favorite === favorite) state.upsertCachedGame({ ...latest, favorite: before });
+      throw cause;
+    }
+  };
+  const write = previous ? previous.then(save, save) : save();
+  favoriteWrites.set(game.id, write);
+  try {
+    await write;
+  } finally {
+    if (favoriteWrites.get(game.id) === write) favoriteWrites.delete(game.id);
+  }
 }
 
 export function setLibraryStats(value: GameStats | ((current: GameStats | null) => GameStats)): void {

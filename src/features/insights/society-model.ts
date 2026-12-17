@@ -15,6 +15,13 @@ export interface GroupActivity {
   name: string;
   games: number;
   seconds: number;
+  /**
+   * Mean community rating (0–10 scale, as shown with one decimal).
+   *
+   * `undefined` keeps older callers and fixtures working; both it and `null`
+   * mean "unrated" and are listed after every rated society.
+   */
+  averageRating?: number | null;
 }
 
 /** The two counters the completion bar needs. */
@@ -91,14 +98,72 @@ export function releaseSpan(first: string | null, last: string | null): string |
  *
  * Every key falls back to play time and then to the name, so equal counts keep
  * a stable, human-sensible order instead of whatever the backend returned.
+ *
+ * `rating` ranks by mean score, highest first. Unrated societies (`null`,
+ * `undefined`, NaN) always sink to the bottom instead of being read as 0 and
+ * mixing with genuinely low-rated ones; rated ties fall through to play time
+ * and then to the name.
  */
 export function sortGroups<T extends GroupActivity>(
   groups: readonly T[],
-  key: "games" | "hours" | "name",
+  key: "games" | "hours" | "rating" | "name",
 ): T[] {
   const list = [...groups];
   const byName = (a: T, b: T) => a.name.localeCompare(b.name, "zh");
   if (key === "name") return list.sort(byName);
+  if (key === "rating") {
+    const rating = (group: T): number => {
+      const value = group.averageRating;
+      return typeof value === "number" && Number.isFinite(value) ? value : Number.NEGATIVE_INFINITY;
+    };
+    return list.sort((a, b) => {
+      const ra = rating(a);
+      const rb = rating(b);
+      if (ra !== rb) return rb > ra ? 1 : -1;
+      return b.seconds - a.seconds || byName(a, b);
+    });
+  }
   const primary = key === "games" ? (group: T) => group.games : (group: T) => group.seconds;
   return list.sort((a, b) => primary(b) - primary(a) || b.seconds - a.seconds || byName(a, b));
+}
+
+/**
+ * Case- and width-insensitive search over society names.
+ *
+ * The query is split on whitespace into terms and every term must appear in
+ * the name (in any order), so `"key a"` finds `"Key Animation"`. Full-width
+ * Latin letters and katakana from a Japanese IME are folded with NFKC before
+ * comparing, otherwise `ＳＡＧＡ` would not match `Saga`. An empty / whitespace
+ * query returns a copy of the whole list; the input array is never mutated and
+ * the original order is preserved.
+ */
+export function searchGroups<T extends { name: string }>(groups: readonly T[], query: string): T[] {
+  const fold = (value: string): string => value.normalize("NFKC").toLocaleLowerCase();
+  const terms = fold(query).split(/\s+/).filter(Boolean);
+  if (terms.length === 0) return [...groups];
+  return groups.filter((group) => {
+    const name = fold(group.name);
+    return terms.every((term) => name.includes(term));
+  });
+}
+
+/** Number of rated societies in a filtered list; the rest have no score. */
+export function ratedCount(groups: readonly GroupActivity[]): number {
+  return groups.filter((group) => typeof group.averageRating === "number" && Number.isFinite(group.averageRating)).length;
+}
+
+/** How many rows of `groups` one page shows; kept next to the sorting helpers so
+ * the UI and its tests agree on the page size. */
+export const SOCIETY_PAGE_SIZE = 18;
+
+/**
+ * Slice one page of a sorted list and report what is left.
+ *
+ * Negative / fractional limits are coerced to a safe integer; a list shorter
+ * than the limit reports `remaining: 0` instead of a negative count.
+ */
+export function galleryPage<T>(sorted: readonly T[], limit: number): { visible: T[]; remaining: number } {
+  const size = Math.max(0, Math.floor(Number.isFinite(limit) ? limit : 0));
+  const visible = sorted.slice(0, size);
+  return { visible, remaining: Math.max(0, sorted.length - visible.length) };
 }

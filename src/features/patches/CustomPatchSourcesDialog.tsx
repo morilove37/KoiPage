@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
 import { Field, Input } from '@/components/ui/input';
 import { errorMessage } from '@/features/io/io';
+import { useTranslate } from '@/lib/i18n';
 import {
   patchCustomSourcesGet,
   patchCustomSourcesSave,
@@ -24,6 +25,7 @@ export function CustomPatchSourcesDialog({
   onClose,
   onSaved,
 }: CustomPatchSourcesDialogProps) {
+  const t = useTranslate();
   const [sources, setSources] = useState<CustomPatchSource[]>([]);
   const [xdelta3Path, setXdelta3Path] = useState('');
   const [newName, setNewName] = useState('');
@@ -76,10 +78,10 @@ export function CustomPatchSourcesDialog({
 
   async function pickXdelta3() {
     const picked = await openDialog({
-      title: '选择 xdelta3.exe（可选）',
+      title: t('patches.pickXdeltaTitle'),
       multiple: false,
       directory: false,
-      filters: [{ name: '可执行文件', extensions: ['exe'] }],
+      filters: [{ name: t('patches.executablesFilter'), extensions: ['exe'] }],
     });
     if (typeof picked === 'string') {
       setXdelta3Path(picked);
@@ -88,16 +90,16 @@ export function CustomPatchSourcesDialog({
 
   async function pickJsonFile() {
     const picked = await openDialog({
-      title: '选择本地补丁清单 JSON',
+      title: t('patches.pickJsonTitle'),
       multiple: false,
       directory: false,
-      filters: [{ name: 'JSON 清单', extensions: ['json'] }],
+      filters: [{ name: t('patches.jsonManifestFilter'), extensions: ['json'] }],
     });
-    if (typeof picked === 'string') {
-      setNewUrl(picked);
-      if (!newName.trim()) {
-        const fname = picked.split(/[\\/]/).pop()?.replace(/\.json$/i, '') ?? '本地补丁源';
-        setNewName(fname);
+      if (typeof picked === 'string') {
+        setNewUrl(picked);
+        if (!newName.trim()) {
+          const fname = picked.split(/[\\/]/).pop()?.replace(/\.json$/i, '') ?? t('patches.localSourceFallbackName');
+          setNewName(fname);
       }
     }
   }
@@ -123,16 +125,16 @@ export function CustomPatchSourcesDialog({
     <Dialog
       open={open}
       onClose={onClose}
-      title="补丁源与差分工具设置"
-      description="订阅社区 JSON 补丁清单，或配置外部 xdelta3 工具用于带二次压缩的差分补丁。"
+      title={t('patches.sourcesTitle')}
+      description={t('patches.sourcesDescription')}
       className="max-w-xl"
       footer={
         <>
           <Button type="button" variant="outline" onClick={onClose} disabled={saving}>
-            取消
+            {t('common.cancel')}
           </Button>
           <Button type="button" onClick={() => void saveAll()} loading={saving} disabled={loading}>
-            保存设置
+            {t('patches.saveSettings')}
           </Button>
         </>
       }
@@ -140,11 +142,11 @@ export function CustomPatchSourcesDialog({
       <div className="space-y-5">
         <section className="space-y-2.5">
           <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-            自定义 JSON 补丁源
+            {t('patches.customJsonSources')}
           </h3>
           {sources.length === 0 ? (
             <p className="rounded-md border border-dashed border-border p-3 text-xs text-muted-foreground">
-              暂无自定义补丁源。支持 HTTP/HTTPS 清单网址或本地 JSON 文件。
+              {t('patches.noCustomSources')}
             </p>
           ) : (
             <div className="space-y-2">
@@ -181,7 +183,7 @@ export function CustomPatchSourcesDialog({
                       setSources((prev) => prev.filter((item) => item.id !== src.id))
                     }
                   >
-                    移除
+                    {t('patches.remove')}
                   </Button>
                 </div>
               ))}
@@ -190,31 +192,31 @@ export function CustomPatchSourcesDialog({
 
           <div className="grid gap-2 rounded-lg border border-border p-3 sm:grid-cols-[1fr_2fr_auto]">
             <Input
-              aria-label="补丁源名称"
-              placeholder="名称（如：社区汉化库）"
+              aria-label={t('patches.sourceNameLabel')}
+              placeholder={t('patches.sourceNamePlaceholder')}
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
             />
             <div className="flex gap-1.5">
               <Input
-                aria-label="清单 URL 或本地路径"
-                placeholder="https://.../patches.json 或本地路径"
+                aria-label={t('patches.manifestUrlLabel')}
+                placeholder={t('patches.manifestPlaceholder')}
                 value={newUrl}
                 onChange={(e) => setNewUrl(e.target.value)}
                 className="min-w-0 flex-1"
               />
               <Button type="button" size="sm" variant="outline" onClick={() => void pickJsonFile()}>
-                本地
+                {t('patches.local')}
               </Button>
             </div>
             <Button type="button" size="sm" variant="outline" onClick={addSource}>
-              添加
+              {t('patches.add')}
             </Button>
           </div>
 
           <details className="rounded-md border border-border text-xs">
             <summary className="cursor-pointer px-3 py-2 font-medium text-muted-foreground">
-              查看自定义 JSON 清单格式说明
+              {t('patches.manifestFormat')}
             </summary>
             <pre className="overflow-x-auto border-t border-border bg-muted/30 p-3 text-[11px] leading-relaxed">
 {`{
@@ -241,17 +243,17 @@ export function CustomPatchSourcesDialog({
 
         <section className="space-y-2 border-t border-border pt-4">
           <Field
-            label="外部 xdelta3 可执行路径（可选）"
-            hint="恋页已内置 IPS / BPS / 标准 VCDIFF 解码器；仅当遇到 LZMA 二次压缩的 .xdelta 时需指定 xdelta3.exe。"
+            label={t('patches.xdelta3Label')}
+            hint={t('patches.xdelta3Hint')}
           >
             <div className="flex gap-2">
               <Input
                 value={xdelta3Path}
                 onChange={(e) => setXdelta3Path(e.target.value)}
-                placeholder="留空则尝试系统 PATH 中的 xdelta3"
+                placeholder={t('patches.xdelta3Placeholder')}
               />
               <Button type="button" variant="outline" onClick={() => void pickXdelta3()}>
-                浏览…
+                {t('patches.browse')}
               </Button>
             </div>
           </Field>

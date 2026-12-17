@@ -24,6 +24,8 @@ import { useGameInstallation } from '@/features/installation/store';
 import { useCoverCropEditor } from "@/features/covers/CoverCropEditor";
 import { useGameCover } from "@/features/covers/store";
 import { effectiveCoverPath } from "@/features/covers/model";
+import { launchPresetsGet } from "@/features/launch/preset-api";
+import { resolveLaunchTarget } from "@/features/launch/launch-decision";
 import { useGameLauncher } from "@/features/launch/useGameLauncher";
 import { useGameProcess } from "@/features/launch/useGameProcess";
 import { errorMessage } from "@/features/io/io";
@@ -48,12 +50,14 @@ import { useDetailTags } from "../useDetailTags";
 import { orNull, toForm } from "./form-state";
 import type { FormState, HistoryResult } from "./form-state";
 import { detailTabs, requestedTab } from "./shared";
+import { OPEN_PATHS_EVENT } from '@/features/launch/open-paths';
+import type { OpenPathsDetail } from '@/features/launch/open-paths';
 import type { DetailTab } from "./shared";
 
 export function useGameDetailState() {
   const t = useTranslate();
   const { id } = useParams<{ id: string }>();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const gameId = Number(id);
   const installation = useGameInstallation(gameId);
@@ -94,10 +98,24 @@ export function useGameDetailState() {
     setTab(requestedTab(searchParams));
   }, [searchParams]);
 
+  // B4：应用级启动弹窗（全局快捷键 / 命令面板）里点「前往路径与启动」时，
+  // 弹窗只能关闭自己；这里监听跳转请求，切到「路径与启动」分区并把地址栏
+  // 同步为 ?tab=files，刷新后仍停留在同一分区。
+  useEffect(() => {
+    const onOpenPaths = (event: Event) => {
+      if ((event as CustomEvent<OpenPathsDetail>).detail?.gameId !== gameId) return;
+      selectTab('files');
+      if (requestedTab(searchParams) !== 'files') setSearchParams({ tab: 'files' }, { replace: true });
+    };
+    window.addEventListener(OPEN_PATHS_EVENT, onOpenPaths);
+    return () => window.removeEventListener(OPEN_PATHS_EVENT, onOpenPaths);
+  });
+
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [statusSaving, setStatusSaving] = useState(false);
   const statusPending = useRef(false);
+  const twodfanBusy = useRef(false);
   const [deleting, setDeleting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [metadataOpen, setMetadataOpen] = useState(false);
@@ -195,6 +213,17 @@ export function useGameDetailState() {
       const detail = await gameGet(gameId);
       if (loadVersion === loadRequest.current && request === quietRequest.current) {
         setGame(current => current?.id === gameId ? detail : current);
+        // 补丁安装向导里「设为默认启动」会直接写库（exePath）。这里把新的启动文件同步进
+        // 文件分区草稿与基线：只在该字段没有未保存修改时覆盖，避免吞掉用户正在编辑的内容。
+        // 否则界面仍显示旧 exePath，用户再点一次保存会把刚设好的汉化启动器改回原版。
+        const baseline = formBaseline.current;
+        const nextExe = detail.exePath ?? '';
+        if (baseline && baseline.exePath !== nextExe) {
+          setForm(current => current && current.exePath === baseline.exePath
+            ? { ...current, exePath: nextExe }
+            : current);
+          formBaseline.current = { ...baseline, exePath: nextExe };
+        }
       }
     } catch {
       // A failed background refresh leaves the last saved state in place.
@@ -446,17 +475,24 @@ export function useGameDetailState() {
 
   /** Bind a 2DFan subject to this game, then refresh so the guide list loads. */
   const bindTwodfanSubject = useCallback(async (subjectId: string) => {
+    // One bind/unbind request at a time: a second click while the first write
+    // is in flight would race the DB update and could clear a fresh binding.
+    if (twodfanBusy.current) return;
+    twodfanBusy.current = true;
     setSaving(true);
     setError(null);
     try {
-      const updated = await gameUpdate(gameId, { twodfanId: subjectId });
+      // An empty id means "unbind": the backend treats blank as absent.
+      const nextId = subjectId.trim() || null;
+      const updated = await gameUpdate(gameId, { twodfanId: nextId });
       setGame(current => current?.id === updated.id ? { ...current, ...updated } : current);
-      if (formBaseline.current) formBaseline.current = { ...formBaseline.current, twodfanId: subjectId };
-      setForm(current => current ? { ...current, twodfanId: subjectId } : current);
-      toast(t("useGameDetailState.item2dfanGameLinked"));
+      if (formBaseline.current) formBaseline.current = { ...formBaseline.current, twodfanId: nextId ?? "" };
+      setForm(current => current ? { ...current, twodfanId: nextId ?? "" } : current);
+      toast(nextId ? t("useGameDetailState.item2dfanGameLinked") : t("guide.unbound"));
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
+      twodfanBusy.current = false;
       setSaving(false);
     }
   }, [gameId, toast, t]);
@@ -472,13 +508,47 @@ export function useGameDetailState() {
         defaultPath: game.installPath || undefined,
         filters: [{ name: t("ui.fileFilter"), extensions: ["exe", "bat", "cmd"] }],
       });
-      if (typeof path === "string") setForm(current => current ? { ...current, exePath: path } : current);
+      if (typeof path === "string") {
+        setForm(current => current ? { ...current, exePath: path } : current);
+        // 选定即持久化：顶部主按钮随即变为「开始游戏」，不必再滚回底部点保存。
+        // 成功才更新基线与只读快照；失败保留草稿并给出错误，表单底部仍可手动保存重试。
+        const updated = await gameUpdate(gameId, { exePath: path });
+        quietRequest.current++;
+        setGame(current => current?.id === gameId ? { ...current, ...updated, tags: current.tags } : current);
+        setForm(current => current ? { ...current, exePath: updated.exePath ?? "" } : current);
+        if (formBaseline.current) formBaseline.current = { ...formBaseline.current, exePath: updated.exePath ?? "" };
+        toast(t("useGameDetailState.launchFileSaved"));
+      }
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
       setChoosingLauncher(false);
     }
   }
+
+  /**
+   * 行内快速笔记：直接写库，不经过整页资料表单的草稿与保存按钮。
+   * 只把已保存的 notes 同步进表单与基线——若用户正在编辑其它资料字段，
+   * 那些草稿保持原样；同时刷新只读的 game.notes 让卡片立即显示新内容。
+   */
+  const quickSaveNote = useCallback(async (notes: string): Promise<boolean> => {
+    if (!Number.isFinite(gameId)) return false;
+    const value = notes.trim();
+    setError(null);
+    try {
+      const updated = await gameUpdate(gameId, { notes: value === "" ? null : value });
+      quietRequest.current++;
+      setGame(current => current?.id === gameId ? { ...current, ...updated, tags: current.tags } : current);
+      const savedNotes = updated.notes ?? "";
+      setForm(current => current ? { ...current, notes: savedNotes } : current);
+      if (formBaseline.current) formBaseline.current = { ...formBaseline.current, notes: savedNotes };
+      toast(t("info.quickNoteSaved"));
+      return true;
+    } catch (cause) {
+      setError(errorMessage(cause));
+      return false;
+    }
+  }, [gameId, t, toast]);
 
   async function openInstallFolder() {
     setError(null);
@@ -593,7 +663,32 @@ export function useGameDetailState() {
 
   const pathState = pathCheck?.key === checkedPathKey ? pathCheck.state : undefined;
   const running = process.status === "running";
-  const needsLauncher = !installation.archived && game !== null && launchPathUnavailable(game.exePath, pathState, running);
+  const missingDefault = !installation.archived && game?.id === gameId && launchPathUnavailable(game.exePath, pathState, running);
+  const [withoutPreset, setWithoutPreset] = useState<number | null>(null);
+  useEffect(() => {
+    setWithoutPreset(null);
+    if (!missingDefault || !game) return;
+    let request = 0;
+    const check = () => {
+      const current = ++request;
+      setWithoutPreset(null);
+      void launchPresetsGet(gameId).then(set => {
+        if (request === current && resolveLaunchTarget(game, set).presetIndex === null) setWithoutPreset(gameId);
+      }).catch(() => {
+        // The normal launcher retries and reports the original read error.
+      });
+    };
+    const changed = (event: Event) => {
+      if ((event as CustomEvent<number>).detail === gameId) check();
+    };
+    check();
+    window.addEventListener("launch-presets-changed", changed);
+    return () => {
+      request++;
+      window.removeEventListener("launch-presets-changed", changed);
+    };
+  }, [game, gameId, missingDefault]);
+  const needsLauncher = missingDefault && withoutPreset === gameId;
 
   const description = game?.description?.trim() || "";
   const longDescription = description.length > 180 || description.split("\n").length > 4;
@@ -604,6 +699,11 @@ export function useGameDetailState() {
   const hiddenTagCount = previewTags.length - tagPreviewLimit;
   const visibleTags = expandedTags ? previewTags : previewTags.slice(0, tagPreviewLimit);
   const draftPatch = buildPatch() ?? {};
+  // 哪些分区有未保存草稿：详情页据此在标签上画圆点，并在离开前提示放弃。
+  const dirtySections = (Object.keys(detailFields) as DetailSection[]).filter(
+    section => Object.keys(detailPatchFor(draftPatch, section)).length > 0,
+  );
+  const hasUnsavedDraft = dirtySections.length > 0 && game?.id === gameId && !loading;
   const sectionActions = (section: DetailSection, label: string) => {
     const changed = Object.keys(detailPatchFor(draftPatch, section)).length > 0;
     return <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
@@ -631,5 +731,6 @@ export function useGameDetailState() {
     bindTwodfanSubject, navigate, resetDraft, historyResult, historyError, refreshHistory,
     refreshQuietly,
     addToBacklog, inBacklog: queuedIds.has(gameId),
+    quickSaveNote, dirtySections, hasUnsavedDraft,
   };
 }

@@ -1,4 +1,4 @@
-import { useTranslate, currentTranslate } from "@/lib/i18n";
+import { useTranslate } from "@/lib/i18n";
 /**
  * 库页筛选工具栏。
  *
@@ -22,21 +22,21 @@ import { useTranslate, currentTranslate } from "@/lib/i18n";
  *   3. 折叠面板：安装状态 / 状态 / 开发商 / 标签 / 仅收藏，以及「常用筛选」的
  *      应用、保存与管理。面板默认收起，所以打开库页不会先看到一整行空表单。
  */
-import { forwardRef, useCallback, useEffect, useId, useImperativeHandle, useRef, useState } from 'react';
+import { forwardRef, useCallback, useEffect, useId, useImperativeHandle, useMemo, useRef, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { LabeledSelect, Select } from '@/components/ui/select';
 import { MultiSelect } from '@/components/ui/multi-select';
 import { cn } from '@/lib/utils';
+import { useStatusLabel } from '@/features/i18n/status-label';
 
 import { SearchSuggestions, suggestionDomId, suggestionListboxId, useSearchSuggestions } from '@/features/search/SearchSuggestions';
 import type { SearchSuggestion } from '@/features/search/suggestions';
 
 import type { FilterPreset, LibraryFilters, SortDirection, SortKey, ViewMode } from './preferences';
 import type { TagMatchMode } from './tag-filter';
-import { SORT_OPTIONS, STATUS_OPTIONS } from './library-sort';
-import { CreditsSyncBadge } from './CreditsSyncBadge';
+import { sortOptions, statusOptions } from './library-sort';
 
 export interface LibraryFilterBarProps {
   folderPage: boolean;
@@ -94,12 +94,6 @@ const EMPTY_SUGGESTIONS: SearchSuggestion[] = [];
 /** 搜索框与其下拉共用的 DOM id 前缀，输入框的 aria-* 要指向它。 */
 const SEARCH_ID_PREFIX = 'library-search';
 
-const INSTALLATION_LABELS: Record<LibraryFilters['installation'], string> = {
-  all: currentTranslate("libraryFilterBar.allInstallationStates"),
-  installed: currentTranslate("libraryFilterBar.installed"),
-  archived: currentTranslate("gameCard.uninstalledArchived"),
-};
-
 /** 条件 chip 的统一样式：可点 × 移除，键盘可达。 */
 const CHIP_CLASS =
   'inline-flex items-center gap-1 rounded-full border border-primary/40 bg-primary/10 px-2 py-0.5';
@@ -154,6 +148,10 @@ export const LibraryFilterBar = forwardRef<LibraryFilterBarHandle, LibraryFilter
   onPrepareFullLibrary,
 }: LibraryFilterBarProps, ref) {
   const t = useTranslate();
+  const statusLabelOf = useStatusLabel();
+  // D3：选项按当前语言实时生成，切换语言立即刷新，不再沿用模块加载时的中文。
+  const sortChoices = useMemo(() => sortOptions(t), [t]);
+  const statusChoices = useMemo(() => statusOptions(t, statusLabelOf), [t, statusLabelOf]);
   const [panelOpen, setPanelOpen] = useState(false);
   const [presetName, setPresetName] = useState('');
   const panelId = useId();
@@ -228,7 +226,14 @@ export const LibraryFilterBar = forwardRef<LibraryFilterBarHandle, LibraryFilter
     (favoriteOnly ? 1 : 0);
 
   const statusLabel = (value: string) =>
-    STATUS_OPTIONS.find((option) => option.value === value)?.label ?? value;
+    statusChoices.find((option) => option.value === value)?.label ?? value;
+  const installationLabel = (value: LibraryFilters['installation']) => (
+    value === 'installed'
+      ? t("libraryFilterBar.installed")
+      : value === 'archived'
+        ? t("gameCard.uninstalledArchived")
+        : t("libraryFilterBar.allInstallationStates")
+  );
 
   return (
     <div className="flex flex-col gap-2">
@@ -339,7 +344,7 @@ export const LibraryFilterBar = forwardRef<LibraryFilterBarHandle, LibraryFilter
           className="w-32 shrink-0"
           value={sortKey}
           onValueChange={(next) => onSortChange(next)}
-          options={SORT_OPTIONS.map((option) => ({ value: option.value, label: option.label }))}
+          options={sortChoices.map((option) => ({ value: option.value, label: option.label }))}
         />
 
         {sortKey === 'manual' ? (
@@ -402,7 +407,7 @@ export const LibraryFilterBar = forwardRef<LibraryFilterBarHandle, LibraryFilter
         <div className="flex flex-wrap items-center gap-1.5 text-xs" aria-label={t("libraryFilterBar.activeFilters")}>
           {installation !== 'all' ? (
             <ConditionChip
-              label={INSTALLATION_LABELS[installation]}
+              label={installationLabel(installation)}
               onRemove={() => onInstallationChange('all')}
             />
           ) : null}
@@ -486,7 +491,7 @@ export const LibraryFilterBar = forwardRef<LibraryFilterBarHandle, LibraryFilter
               value={lockedStatus}
               disabled
               onValueChange={(value) => onStatusesChange(value ? [value] : [])}
-              options={[...STATUS_OPTIONS, ...(lockedStatus === 'waiting' ? [{ value: 'waiting', label: t("home.statUpNext") }] : [])]}
+              options={[...statusChoices, ...(lockedStatus === 'waiting' ? [{ value: 'waiting', label: t("home.statUpNext") }] : [])]}
             />
           ) : (
             <MultiSelect
@@ -495,22 +500,10 @@ export const LibraryFilterBar = forwardRef<LibraryFilterBarHandle, LibraryFilter
               allLabel={t("collectionImport.allStatuses")}
               values={statuses}
               onValuesChange={onStatusesChange}
-              options={STATUS_OPTIONS.slice(1).map((option) => ({ value: option.value, label: option.label }))}
+              options={statusChoices.slice(1).map((option) => ({ value: option.value, label: option.label }))}
             />
           )}
 
-          <MultiSelect
-            label={t("libraryFilterBar.staffVoiceActor")}
-            className="w-52"
-            allLabel={t("libraryFilterBar.allPeople")}
-            searchable
-            values={personFilter.value ? [personFilter.value] : []}
-            onValuesChange={next => onPersonChange(next[next.length - 1])}
-            options={personFilter.options}
-          />
-          {/* 人物数据是后台逐部抓取的：这里给出进度与一键重刷入口，
-              用户不必挨个点进游戏等它自己补。 */}
-          <CreditsSyncBadge />
           <MultiSelect
             label={t("info.developer")}
             className="w-40"
@@ -528,6 +521,16 @@ export const LibraryFilterBar = forwardRef<LibraryFilterBarHandle, LibraryFilter
             values={activeTagIds.map(String)}
             onValuesChange={(next) => onActiveTagIdsChange(next.map(Number))}
             options={tagOptions}
+          />
+
+          <MultiSelect
+            label={t("libraryFilterBar.staffVoiceActor")}
+            className="w-52"
+            allLabel={t("libraryFilterBar.allPeople")}
+            searchable
+            values={personFilter.value ? [personFilter.value] : []}
+            onValuesChange={next => onPersonChange(next[next.length - 1])}
+            options={personFilter.options}
           />
 
           <Button

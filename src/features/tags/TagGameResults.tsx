@@ -15,27 +15,32 @@ export function TagGameResults({
   matchedGames, t, search, keywordGroups, setSearchMode, canFilterGames, filterGamesByKeywords,
   setSearch, keywords, searchMode, viewMode, gameTags, highlightTagIds, toggleFavorite,
 }: Props) {
+  const anyMode = searchMode === "any";
   return (
     matchedGames.length === 0 ? (
       <EmptyState
-        title={t("tags.gameModeTitle", { query: search.trim() })}
+        title={t(anyMode ? "tags.gameModeTitleAny" : "tags.gameModeTitle", { query: search.trim() })}
         description={
-          keywordGroups.some((group) => group.tags.length === 0)
-            ? t("tags.gameModeKeywordHint")
-            : t("tags.gameModeHint")
+          anyMode
+            ? t("tags.gameModeHintAny")
+            : keywordGroups.some((group) => group.tags.length === 0)
+              ? t("tags.gameModeKeywordHint")
+              : t("tags.gameModeHint")
         }
         action={
           <div className="flex flex-wrap items-center justify-center gap-2">
-            <Button
-              size="sm"
-              onClick={() => {
-                setSearchMode("any");
-                writeTagSearchMode("any");
-              }}
-            >
-              {t("tags.switchToAny")}
-            </Button>
-            {canFilterGames ? (
+            {anyMode ? null : (
+              <Button
+                size="sm"
+                onClick={() => {
+                  setSearchMode("any");
+                  writeTagSearchMode("any");
+                }}
+              >
+                {t("tags.switchToAny")}
+              </Button>
+            )}
+            {!anyMode && canFilterGames ? (
               <Button size="sm" variant="outline" onClick={filterGamesByKeywords}>
                 {t("tags.filterInLibrary")}
               </Button>
@@ -47,7 +52,7 @@ export function TagGameResults({
     ) : (
       <div className="flex flex-col gap-2">
         <p className="text-xs text-muted-foreground">
-          {t("tags.gameModeResults", { count: matchedGames.length })}
+          {t(anyMode ? "tags.gameModeResultsAny" : "tags.gameModeResults", { count: matchedGames.length })}
         </p>
         <TagResults key={JSON.stringify([keywords, searchMode])} games={matchedGames} grid={viewMode === "grid"}
           gameTags={gameTags} highlightTagIds={highlightTagIds} toggleFavorite={toggleFavorite} />

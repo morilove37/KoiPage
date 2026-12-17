@@ -5,17 +5,19 @@ import { normalizeDefaultSource, normalizeEnabledSources } from '../src/features
 test('enabled sources default only when missing and preserve a valid subset', () => {
   // A missing preference means "search everywhere", so every provider the app
   // ships must be in this list; adding a source is a deliberate change here.
-  assert.deepEqual(normalizeEnabledSources(null), ['nextmoe', 'vndb', 'bangumi', '2dfan', 'dlsite', 'getchu']);
+  assert.deepEqual(normalizeEnabledSources(null), ['nextmoe', 'vndb', 'bangumi', '2dfan', 'dlsite']);
   assert.deepEqual(normalizeEnabledSources('["2dfan","vndb","vndb","unknown"]'), ['2dfan', 'vndb']);
   for (const value of ['', 'invalid', '[]', '{}', '["unknown"]']) assert.deepEqual(normalizeEnabledSources(value), []);
 });
 
-test('the storefront sources are opt-in by name but on by default', () => {
+test('removed sources are ignored in saved preferences', () => {
   assert.deepEqual(normalizeEnabledSources('["dlsite"]'), ['dlsite']);
-  assert.deepEqual(normalizeEnabledSources('["getchu","dlsite","getchu"]'), ['getchu', 'dlsite']);
+  assert.deepEqual(normalizeEnabledSources('["getchu","dlsite","getchu"]'), ['dlsite']);
+  assert.deepEqual(normalizeEnabledSources('["getchu"]'), []);
+  assert.equal(normalizeDefaultSource('getchu', ['bangumi']), 'bangumi');
   assert.equal(normalizeDefaultSource('dlsite'), 'dlsite');
-  assert.equal(normalizeDefaultSource(' GETCHU '), 'getchu');
-  assert.equal(normalizeDefaultSource('dlsite', ['vndb', 'getchu']), 'vndb');
+  assert.equal(normalizeDefaultSource(' GETCHU '), 'vndb');
+  assert.equal(normalizeDefaultSource('getchu', ['vndb']), 'vndb');
 });
 
 test('a disabled default falls back to the first enabled source', () => {

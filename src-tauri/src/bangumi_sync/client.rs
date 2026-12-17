@@ -2,16 +2,16 @@ use super::model::{Account, RemoteCollection, SyncValue};
 use crate::commands::error::{CmdError, CmdResult};
 use reqwest::{
     Method, StatusCode, Url,
-    header::{AUTHORIZATION, HeaderMap, HeaderValue},
+    header::{AUTHORIZATION, HeaderValue},
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Map, json};
-use std::time::Duration;
 
-// No Debug implementation: the HTTP client owns a sensitive Authorization header.
+// No Debug implementation: this struct owns a sensitive Authorization header.
 pub struct Client {
     http: reqwest::Client,
     base: Url,
+    authorization: HeaderValue,
 }
 
 fn error(code: &str, message: &str) -> CmdError {
@@ -39,27 +39,16 @@ impl Client {
         let mut authorization =
             HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| invalid())?;
         authorization.set_sensitive(true);
-        let mut headers = HeaderMap::new();
-        headers.insert(AUTHORIZATION, authorization);
-        let http = crate::net::proxy::apply(
-            reqwest::Client::builder()
-                .default_headers(headers)
-                .user_agent(concat!(
-                    "KoiPage/",
-                    env!("CARGO_PKG_VERSION"),
-                    " (https://github.com/morilove37/KoiPage)"
-                ))
-                // Reject all redirects so credentials cannot reach another origin.
-                .redirect(reqwest::redirect::Policy::none())
-                .retry(reqwest::retry::never())
-                .connect_timeout(Duration::from_secs(10))
-                .timeout(Duration::from_secs(30)),
-        )
-        .build()
-        .map_err(|_| error("BGM_CLIENT", "无法创建 Bangumi 连接"))?;
+        // Shared pooled client: versioned User-Agent, no redirects/retries,
+        // rebuilt automatically when the proxy configuration changes. The
+        // per-account Authorization header is attached only in `send` so the
+        // shared client never holds credentials.
+        let http = crate::net::proxy::shared(crate::net::proxy::Profile::BangumiSync)
+            .map_err(|_| error("BGM_CLIENT", "无法创建 Bangumi 连接"))?;
         Ok(Self {
             http,
             base: Url::parse("https://api.bgm.tv/v0/").map_err(|_| invalid())?,
+            authorization,
         })
     }
     fn url(&self, segments: &[&str]) -> CmdResult<Url> {
@@ -79,6 +68,7 @@ impl Client {
     async fn send(&self, request: reqwest::RequestBuilder) -> CmdResult<reqwest::Response> {
         // Never stringify reqwest errors: they may contain request URLs or other context.
         request
+            .header(AUTHORIZATION, self.authorization.clone())
             .send()
             .await
             .map_err(|_| error("BGM_NETWORK", "无法连接 Bangumi，请检查网络"))

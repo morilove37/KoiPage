@@ -87,10 +87,11 @@ test('digits set the six game statuses and out-of-range digits are ignored', () 
   assert.equal(libraryKeyIntent(press('0'), { selectMode: false }), null);
 });
 
-test('modifier keys never trigger a shortcut except Ctrl+A while selecting', () => {
+test('modifier keys never trigger a shortcut except Alt/Cmd+A while selecting', () => {
   assert.equal(libraryKeyIntent(press('j', { ctrlKey: true }), { selectMode: false }), null);
   assert.equal(libraryKeyIntent(press('a', { ctrlKey: true }), { selectMode: false }), null);
-  assert.deepEqual(libraryKeyIntent(press('a', { ctrlKey: true }), { selectMode: true }), { type: 'selectAll' });
+  assert.equal(libraryKeyIntent(press('a', { ctrlKey: true }), { selectMode: true }), null);
+  assert.deepEqual(libraryKeyIntent(press('a', { altKey: true }), { selectMode: true }), { type: 'selectAll' });
   assert.deepEqual(libraryKeyIntent(press('A', { metaKey: true }), { selectMode: true }), { type: 'selectAll' });
   assert.equal(libraryKeyIntent(press('j', { altKey: true }), { selectMode: false }), null);
   assert.equal(libraryKeyIntent(press('Tab'), { selectMode: false }), null);

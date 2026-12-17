@@ -58,7 +58,7 @@ export function Dialog({
         if (event.target === event.currentTarget) onClose();
       }}
       className={cn(
-        "fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4",
+        "fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 backdrop-blur-[3px] p-4",
         "animate-fade-in",
         // Scrim under the glass theme: the rule in index.css picks this up and
         // swaps in the translucent, blurred variant.
@@ -72,8 +72,8 @@ export function Dialog({
         aria-label={typeof title === "string" ? title : undefined}
         aria-modal="true"
         className={cn(
-          "flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-lg",
-          "border border-border bg-card text-card-foreground shadow-xl",
+          "flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl",
+          "border border-border bg-card text-card-foreground shadow-2xl",
           "animate-dialog-in",
           // On glass the panel needs a *heavier* frost than a page card: it
           // has to separate from whatever content it covers.
@@ -85,22 +85,22 @@ export function Dialog({
         )}
       >
         {title ? (
-          <div className="relative flex flex-col gap-1 border-b border-border py-3 pl-4 pr-14">
-            <h2 className="text-sm font-semibold">{title}</h2>
+          <div className="relative flex flex-col gap-1 pt-5 pb-3 pl-5 pr-14">
+            <h2 className="text-base font-semibold leading-snug break-words">{title}</h2>
             {description ? (
-              <div className="text-xs text-muted-foreground">{description}</div>
+              <div className="text-sm text-muted-foreground break-words">{description}</div>
             ) : null}
             <Button type="button" variant="ghost" size="icon" onClick={onClose}
-              aria-label={t("ui.closeDialog")} title={t("common.close")} className="absolute right-3 top-2.5 size-7 rounded-full text-muted-foreground hover:text-foreground">
+              aria-label={t("ui.closeDialog")} title={t("common.close")} className="absolute right-3 top-3 size-8 rounded-full bg-muted/60 hover:bg-muted text-muted-foreground hover:text-foreground">
               <GeometryIcon name="close" className="size-4" />
             </Button>
           </div>
         ) : null}
 
-        <div className="flex-1 overflow-y-auto p-4">{children}</div>
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-3 text-sm">{children}</div>
 
         {footer ? (
-          <div className="flex items-center justify-end gap-2 border-t border-border px-4 py-3">
+          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 bg-muted/35 px-5 py-3.5">
             {footer}
           </div>
         ) : null}

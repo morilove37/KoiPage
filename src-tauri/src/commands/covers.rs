@@ -74,18 +74,12 @@ fn ensure_thumbnail(directory: &Path, original: &Path, bytes: &[u8]) {
     }
 }
 
-fn write_thumbnail(target: &Path, bytes: &[u8]) -> CmdResult<()> {
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|error| CmdError(format!("无法识别封面图片格式：{error}")))?;
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(10000);
-    limits.max_image_height = Some(10000);
-    limits.max_alloc = Some(128 * 1024 * 1024);
-    reader.limits(limits);
-    let image = reader
-        .decode()
-        .map_err(|error| CmdError(format!("封面图片损坏或尺寸过大：{error}")))?;
+/// Encode and persist a thumbnail from an already decoded cover.
+///
+/// Decoding is the expensive part of thumbnail generation, so callers that
+/// have just decoded the cover for validation (`cache_image`) pass their
+/// `DynamicImage` straight here instead of decoding the same bytes twice.
+fn write_thumbnail_from_image(image: &image::DynamicImage, target: &Path) -> CmdResult<()> {
     // `thumbnail` keeps the aspect ratio and only shrinks, so small covers are
     // copied at their own size instead of being blown up.
     // JPEG at quality 82 measured ~25 KB per card against ~132 KB for the
@@ -114,6 +108,22 @@ fn write_thumbnail(target: &Path, bytes: &[u8]) -> CmdResult<()> {
         return Err(CmdError(format!("无法保存封面缩略图：{error}")));
     }
     Ok(())
+}
+
+/// Decode `bytes` once and write the thumbnail for it.
+fn write_thumbnail(target: &Path, bytes: &[u8]) -> CmdResult<()> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|error| CmdError(format!("无法识别封面图片格式：{error}")))?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(10000);
+    limits.max_image_height = Some(10000);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader
+        .decode()
+        .map_err(|error| CmdError(format!("封面图片损坏或尺寸过大：{error}")))?;
+    write_thumbnail_from_image(&image, target)
 }
 
 fn read_image(path: &Path) -> CmdResult<Vec<u8>> {
@@ -451,7 +461,9 @@ fn cache_image(dir: &Path, bytes: &[u8]) -> CmdResult<String> {
     limits.max_image_height = Some(10000);
     limits.max_alloc = Some(128 * 1024 * 1024);
     reader.limits(limits);
-    reader
+    // Decode once: the same `DynamicImage` validates the cover and feeds the
+    // thumbnail, instead of reading and decoding the bytes a second time.
+    let image = reader
         .decode()
         .map_err(|_| CmdError("封面图片损坏或尺寸过大".into()))?;
     std::fs::create_dir_all(dir).map_err(|e| CmdError(format!("无法创建封面目录：{e}")))?;
@@ -469,7 +481,16 @@ fn cache_image(dir: &Path, bytes: &[u8]) -> CmdResult<String> {
             return Err(CmdError(format!("无法保存封面：{error}")));
         }
     }
-    ensure_thumbnail(dir, &path, bytes);
+    if let Some(target) = thumbnail_path(dir, &path) {
+        if !target.is_file() {
+            if let Err(error) = write_thumbnail_from_image(&image, &target) {
+                crate::app_warn!(
+                    "[covers] could not build a thumbnail for {}: {error}",
+                    path.display()
+                );
+            }
+        }
+    }
     Ok(path.to_string_lossy().into_owned())
 }
 
@@ -549,10 +570,12 @@ pub struct CoverCacheRebuild {
 /// while the directory listing yields the normalized path, and comparing the two
 /// as strings would report every cover as an orphan.
 fn referenced_paths(directory: &Path, references: &[Reference]) -> std::collections::HashSet<PathBuf> {
+    // Resolve the managed directory once instead of per reference.
+    let canonical_dir = directory.canonicalize().unwrap_or_else(|_| directory.to_path_buf());
     references
         .iter()
         .filter_map(|reference| Path::new(reference.path()).canonicalize().ok())
-        .filter(|path| path.starts_with(directory.canonicalize().unwrap_or_else(|_| directory.to_path_buf())))
+        .filter(|path| path.starts_with(&canonical_dir))
         .collect()
 }
 
@@ -578,30 +601,35 @@ pub async fn cover_cache_stats(app: tauri::AppHandle) -> CmdResult<CoverCacheSta
     let db = super::games::pool(&app).await?;
     let directory = directory(&app)?;
     let references = collect_references(&db).await?;
-    let live = referenced_paths(&directory, &references);
-    let thumbs = thumbnail_directory(&directory);
-
-    let originals = files_in(&directory);
-    let thumbnails = files_in(&thumbs);
-    let mut orphan_bytes = 0u64;
-    let mut orphans = 0usize;
-    for (path, size) in &originals {
-        // Thumbnails live in a subdirectory, so anything here is an original.
-        let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
-        if !live.contains(&canonical) {
-            orphans += 1;
-            orphan_bytes += size;
+    // Directory walks, canonicalisation and per-file metadata are blocking disk
+    // I/O; run them on the blocking pool so the async runtime stays responsive.
+    tauri::async_runtime::spawn_blocking(move || {
+        let live = referenced_paths(&directory, &references);
+        let thumbs = thumbnail_directory(&directory);
+        let originals = files_in(&directory);
+        let thumbnails = files_in(&thumbs);
+        let mut orphan_bytes = 0u64;
+        let mut orphans = 0usize;
+        for (path, size) in &originals {
+            // Thumbnails live in a subdirectory, so anything here is an original.
+            let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
+            if !live.contains(&canonical) {
+                orphans += 1;
+                orphan_bytes += size;
+            }
         }
-    }
-    Ok(CoverCacheStats {
-        directory: directory.to_string_lossy().into_owned(),
-        originals: originals.len(),
-        original_bytes: originals.iter().map(|(_, size)| size).sum(),
-        thumbnails: thumbnails.len(),
-        thumbnail_bytes: thumbnails.iter().map(|(_, size)| size).sum(),
-        orphans,
-        orphan_bytes,
+        Ok(CoverCacheStats {
+            directory: directory.to_string_lossy().into_owned(),
+            originals: originals.len(),
+            original_bytes: originals.iter().map(|(_, size)| size).sum(),
+            thumbnails: thumbnails.len(),
+            thumbnail_bytes: thumbnails.iter().map(|(_, size)| size).sum(),
+            orphans,
+            orphan_bytes,
+        })
     })
+    .await
+    .map_err(|error| CmdError(format!("封面缓存统计失败：{error}")))?
 }
 
 /// `cover_cache_clean` — delete covers and thumbnails nothing points at.
@@ -615,55 +643,63 @@ pub async fn cover_cache_clean(app: tauri::AppHandle) -> CmdResult<CoverCacheCle
     let db = super::games::pool(&app).await?;
     let directory = directory(&app)?;
     let references = collect_references(&db).await?;
-    let live = referenced_paths(&directory, &references);
-    let thumbs = thumbnail_directory(&directory);
+    let result = tauri::async_runtime::spawn_blocking(move || -> CmdResult<CoverCacheClean> {
+        let live = referenced_paths(&directory, &references);
+        let thumbs = thumbnail_directory(&directory);
 
-    let mut removed = 0usize;
-    let mut freed = 0u64;
-    let originals = files_in(&directory);
-    for (path, size) in &originals {
-        let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
-        if live.contains(&canonical) {
-            continue;
-        }
-        // The thumbnail belongs to this original; drop it in the same pass so a
-        // later rebuild cannot resurrect a picture for a game that is gone.
-        if let Some(thumb) = thumbnail_path(&directory, path) {
-            if let Ok(meta) = std::fs::metadata(&thumb) {
-                if std::fs::remove_file(&thumb).is_ok() {
-                    freed += meta.len();
+        let mut removed = 0usize;
+        let mut freed = 0u64;
+        let originals = files_in(&directory);
+        for (path, size) in &originals {
+            let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
+            if live.contains(&canonical) {
+                continue;
+            }
+            // The thumbnail belongs to this original; drop it in the same pass so a
+            // later rebuild cannot resurrect a picture for a game that is gone.
+            if let Some(thumb) = thumbnail_path(&directory, path) {
+                if let Ok(meta) = std::fs::metadata(&thumb) {
+                    if std::fs::remove_file(&thumb).is_ok() {
+                        freed += meta.len();
+                    }
                 }
             }
+            if std::fs::remove_file(path).is_ok() {
+                removed += 1;
+                freed += size;
+            }
         }
-        if std::fs::remove_file(path).is_ok() {
-            removed += 1;
-            freed += size;
+        // Thumbnails whose original is already gone are unreachable by definition.
+        for (path, size) in files_in(&thumbs) {
+            let Some(stem) = path.file_stem() else { continue };
+            let alive = ["png", "jpg", "webp", "gif", "bmp"]
+                .iter()
+                .any(|ext| {
+                    let mut candidate = directory.join(stem);
+                    candidate.set_extension(ext);
+                    live.contains(&candidate.canonicalize().unwrap_or(candidate))
+                });
+            if !alive && std::fs::remove_file(&path).is_ok() {
+                removed += 1;
+                freed += size;
+            }
         }
-    }
-    // Thumbnails whose original is already gone are unreachable by definition.
-    for (path, size) in files_in(&thumbs) {
-        let Some(stem) = path.file_stem() else { continue };
-        let alive = ["png", "jpg", "webp", "gif", "bmp"]
-            .iter()
-            .any(|ext| {
-                let mut candidate = directory.join(stem);
-                candidate.set_extension(ext);
-                live.contains(&candidate.canonicalize().unwrap_or(candidate))
-            });
-        if !alive && std::fs::remove_file(&path).is_ok() {
-            removed += 1;
-            freed += size;
-        }
-    }
+        Ok(CoverCacheClean {
+            removed,
+            freed_bytes: freed,
+        })
+    })
+    .await
+    .map_err(|error| CmdError(format!("封面缓存清理失败：{error}")))??;
     crate::logging::record(
         "INFO",
         "covers",
-        &format!("封面缓存清理 removed={removed} freed={freed}"),
+        &format!(
+            "封面缓存清理 removed={} freed={}",
+            result.removed, result.freed_bytes
+        ),
     );
-    Ok(CoverCacheClean {
-        removed,
-        freed_bytes: freed,
-    })
+    Ok(result)
 }
 
 /// `cover_cache_rebuild` — regenerate every missing thumbnail.
@@ -679,50 +715,57 @@ pub async fn cover_cache_rebuild(
     let db = super::games::pool(&app).await?;
     let directory = directory(&app)?;
     let references = collect_references(&db).await?;
-    let live = referenced_paths(&directory, &references);
     let force = force.unwrap_or(false);
-
-    let mut built = 0usize;
-    let mut skipped = 0usize;
-    let mut failed = 0usize;
-    for (path, _) in files_in(&directory) {
-        let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
-        if !live.contains(&canonical) {
-            skipped += 1;
-            continue;
-        }
-        let Some(target) = thumbnail_path(&directory, &path) else {
-            skipped += 1;
-            continue;
-        };
-        if target.is_file() && !force {
-            skipped += 1;
-            continue;
-        }
-        match std::fs::read(&path) {
-            Ok(bytes) => match write_thumbnail(&target, &bytes) {
-                Ok(()) => built += 1,
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let live = referenced_paths(&directory, &references);
+        let mut built = 0usize;
+        let mut skipped = 0usize;
+        let mut failed = 0usize;
+        for (path, _) in files_in(&directory) {
+            let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
+            if !live.contains(&canonical) {
+                skipped += 1;
+                continue;
+            }
+            let Some(target) = thumbnail_path(&directory, &path) else {
+                skipped += 1;
+                continue;
+            };
+            if target.is_file() && !force {
+                skipped += 1;
+                continue;
+            }
+            match std::fs::read(&path) {
+                Ok(bytes) => match write_thumbnail(&target, &bytes) {
+                    Ok(()) => built += 1,
+                    Err(e) => {
+                        failed += 1;
+                        crate::app_warn!("[covers] thumbnail rebuild failed for {}: {e}", path.display());
+                    }
+                },
                 Err(e) => {
                     failed += 1;
-                    crate::app_warn!("[covers] thumbnail rebuild failed for {}: {e}", path.display());
+                    crate::app_warn!("[covers] could not read {}: {e}", path.display());
                 }
-            },
-            Err(e) => {
-                failed += 1;
-                crate::app_warn!("[covers] could not read {}: {e}", path.display());
             }
         }
-    }
+        CoverCacheRebuild {
+            built,
+            skipped,
+            failed,
+        }
+    })
+    .await
+    .map_err(|error| CmdError(format!("封面缩略图重建失败：{error}")))?;
     crate::logging::record(
         "INFO",
         "covers",
-        &format!("封面缩略图重建 built={built} skipped={skipped} failed={failed}"),
+        &format!(
+            "封面缩略图重建 built={} skipped={} failed={}",
+            result.built, result.skipped, result.failed
+        ),
     );
-    Ok(CoverCacheRebuild {
-        built,
-        skipped,
-        failed,
-    })
+    Ok(result)
 }
 
 #[cfg(test)]

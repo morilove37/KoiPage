@@ -423,13 +423,17 @@ pub fn scan_directory_impl(
             }
             let entry_path = entry.path();
             if file_type.is_dir() {
-                if is_skipped_dir(&entry_path) || !is_real_dir(&entry_path) {
+                // `read_dir` below already skips folders that cannot be read;
+                // probing every directory here as well would just list it twice.
+                if is_skipped_dir(&entry_path) {
                     continue;
                 }
                 subdirs.push(entry_path);
             } else if file_type.is_file() {
-                let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-                files.push((entry_path, size));
+                // Collect paths only. `metadata()` is fetched below, after
+                // recognition confirms this folder holds a launchable file, so
+                // asset folders without an executable cost no extra syscalls.
+                files.push((entry_path, 0));
             }
         }
 
@@ -440,6 +444,24 @@ pub fn scan_directory_impl(
         }
 
         if let Some(mut candidate) = recognize(&dir, &files, already_imported) {
+            if candidate.suggested_exe.is_some() {
+                // Sizes are only observable for folders that become candidates.
+                // Filling them after `recognize` keeps the byte total and the
+                // cover pick identical, because both are derived from the same
+                // file list `recognize` already sorted by name.
+                for (file, size) in &mut files {
+                    *size = std::fs::metadata(&*file).map(|m| m.len()).unwrap_or(0);
+                }
+                candidate.size_bytes = files.iter().map(|(_, size)| *size).sum();
+                let images: Vec<(PathBuf, u64)> = files
+                    .iter()
+                    .filter(|(file, _)| is_cover_name(file))
+                    .cloned()
+                    .collect();
+                if let Some(cover) = pick_cover(&dir, &images) {
+                    candidate.cover_path = Some(cover);
+                }
+            }
             if !ignored_exes.is_empty() {
                 candidate.exe_paths.retain(|exe| !ignored_exes.contains(&executable_key(exe)));
                 candidate.suggested_exe = candidate.exe_paths.first().cloned();
@@ -761,16 +783,6 @@ fn is_skipped_dir(path: &Path) -> bool {
         .and_then(|n| n.to_str())
         .map(|n| n.to_lowercase())
         .is_some_and(|n| SKIPPED_DIR_NAMES.contains(&n.as_str()))
-}
-
-/// Reject Windows junctions / reparse points, which `is_dir()` alone accepts.
-///
-/// Without `std::os::windows::fs::MetadataExt` (still unstable for
-/// `file_attributes`) the portable signal is a zero-length directory with no
-/// readable entries, so the check stays cheap: only paths that fail to read are
-/// treated as fake directories.
-fn is_real_dir(path: &Path) -> bool {
-    std::fs::read_dir(path).is_ok()
 }
 
 /// Normalise a path for the "already imported" comparison.

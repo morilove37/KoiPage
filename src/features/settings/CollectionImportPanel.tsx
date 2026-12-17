@@ -1,5 +1,5 @@
 import { useTranslate } from "@/lib/i18n";
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useToast } from '@/components/Toast';
 import { Button } from '@/components/ui/button';
 import { Field, Input } from '@/components/ui/input';
@@ -14,6 +14,12 @@ import { cn } from '@/lib/utils';
 import { useAppStore } from '@/store/app';
 import { GAME_STATUSES } from '@/types/game';
 import type { GameStatus } from '@/types/game';
+import {
+  createImportRequestGate,
+  filterImportItems,
+  importItemKey,
+  markImportItemsInLibrary,
+} from './collection-import-filter';
 
 interface ImportCollectionItem {
   source: 'bangumi' | 'vndb';
@@ -42,10 +48,6 @@ interface ImportCollectionReport {
   skipped: number;
 }
 
-function itemKey(item: Pick<ImportCollectionItem, 'source' | 'externalId'>): string {
-  return `${item.source}:${item.externalId}`;
-}
-
 export function CollectionImportPanel() {
   const t = useTranslate();
   const toast = useToast();
@@ -53,30 +55,53 @@ export function CollectionImportPanel() {
   const [source, setSource] = useState<'bangumi' | 'vndb'>('bangumi');
   const [vndbUserId, setVndbUserId] = useState('');
   const [vndbToken, setVndbToken] = useState('');
-  const [loading, setLoading] = useState(false);
+  // Ticket of the preview request whose progress is currently shown. `null`
+  // means idle or cancelled; the buttons only care about the visible state.
+  const [loadingTicket, setLoadingTicket] = useState<number | null>(null);
+  const loading = loadingTicket !== null;
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [preview, setPreview] = useState<ImportCollectionPreview | null>(null);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [statusFilter, setStatusFilter] = useState<GameStatus | 'all'>('all');
+  const [titleQuery, setTitleQuery] = useState('');
+  // The preview IPC command takes no abort signal, so cancellation works by
+  // ticket: cancelling forgets the visible ticket, and the backend request's
+  // late result/error is dropped because its ticket is no longer current.
+  const gateRef = useRef(createImportRequestGate());
 
   const visibleItems = useMemo(() => {
     if (!preview) return [];
-    return preview.items.filter((item) => statusFilter === 'all' || item.status === statusFilter);
-  }, [preview, statusFilter]);
+    return filterImportItems(preview.items, { status: statusFilter, query: titleQuery });
+  }, [preview, statusFilter, titleQuery]);
 
   const selectableVisible = useMemo(
     () => visibleItems.filter((item) => !item.alreadyInLibrary),
     [visibleItems],
   );
 
+  function resetPreviewView() {
+    setPreview(null);
+    setError(null);
+    setNotice(null);
+    setStatusFilter('all');
+    setTitleQuery('');
+  }
+
   async function fetchPreview() {
     if (loading || importing) return;
-    setLoading(true);
+    const ticket = gateRef.current.begin();
+    setLoadingTicket(ticket);
     setError(null);
+    setNotice(null);
     setPreview(null);
+    setSelected(new Set());
+    setTitleQuery('');
+    setStatusFilter('all');
     try {
       await initDatabase();
+      if (!gateRef.current.isCurrent(ticket)) return;
       const result =
         source === 'bangumi'
           ? await invoke<ImportCollectionPreview>('collection_import_bangumi_preview')
@@ -84,25 +109,37 @@ export function CollectionImportPanel() {
               userId: vndbUserId.trim(),
               token: vndbToken.trim() || null,
             });
+      if (!gateRef.current.isCurrent(ticket)) return;
       setPreview(result);
       setSelected(
-        new Set(result.items.filter((item) => !item.alreadyInLibrary).map(itemKey)),
+        new Set(result.items.filter((item) => !item.alreadyInLibrary).map(importItemKey)),
       );
     } catch (cause) {
+      if (!gateRef.current.isCurrent(ticket)) return;
       setError(errorMessage(cause));
     } finally {
-      setLoading(false);
+      // A cancelled ticket already cleared the indicator; only the request
+      // that still owns it may clear it here.
+      setLoadingTicket(current => (current === ticket ? null : current));
     }
+  }
+
+  function cancelLoading() {
+    if (!loading) return;
+    gateRef.current.cancel();
+    setLoadingTicket(null);
+    setNotice(t('settingsUi.collectionImport.cancelledNotice'));
   }
 
   async function applyImport() {
     if (!preview || importing) return;
     const chosen = preview.items.filter(
-      (item) => !item.alreadyInLibrary && selected.has(itemKey(item)),
+      (item) => !item.alreadyInLibrary && selected.has(importItemKey(item)),
     );
     if (chosen.length === 0) return;
     setImporting(true);
     setError(null);
+    setNotice(null);
     try {
       await initDatabase();
       const report = await invoke<ImportCollectionReport>('collection_import_apply', {
@@ -112,17 +149,13 @@ export function CollectionImportPanel() {
       useAppStore.getState().bumpPlayTimeRevision();
       toast(t("collectionImport.importedArchivedGames", { count: report.imported, v1: report.skipped > 0 ? t("collectionImport.skipped", { count: report.skipped }) : '' }));
 
-      const importedKeys = new Set(chosen.map(itemKey));
+      const importedKeys = new Set(chosen.map(importItemKey));
       setPreview((current) =>
         current
           ? {
               ...current,
               existing: current.existing + report.imported,
-              items: current.items.map((item) =>
-                importedKeys.has(itemKey(item))
-                  ? { ...item, alreadyInLibrary: true }
-                  : item,
-              ),
+              items: markImportItemsInLibrary(current.items, importedKeys),
             }
           : null,
       );
@@ -147,7 +180,7 @@ export function CollectionImportPanel() {
     setSelected((prev) => {
       const next = new Set(prev);
       for (const item of selectableVisible) {
-        const key = itemKey(item);
+        const key = importItemKey(item);
         if (checked) next.add(key);
         else next.delete(key);
       }
@@ -156,11 +189,13 @@ export function CollectionImportPanel() {
   }
 
   const chosenCount = preview
-    ? preview.items.filter((item) => !item.alreadyInLibrary && selected.has(itemKey(item))).length
+    ? preview.items.filter((item) => !item.alreadyInLibrary && selected.has(importItemKey(item))).length
     : 0;
+  const hasActiveFilters = statusFilter !== 'all' || titleQuery.trim() !== '';
+  const sourceLocked = loading || importing;
 
   return (
-    <div className="space-y-3 rounded-lg border border-border p-4">
+    <div id="settings-collection-import" className="space-y-3 border-t border-border pt-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 className="text-sm font-medium">{t("collectionImport.importFromAnAccount")}</h3>
@@ -170,26 +205,26 @@ export function CollectionImportPanel() {
           <button
             type="button"
             aria-pressed={source === 'bangumi'}
+            disabled={sourceLocked}
             onClick={() => {
               setSource('bangumi');
-              setPreview(null);
-              setError(null);
+              resetPreviewView();
             }}
             className={cn(
-              'rounded px-2.5 py-1 transition-colors',
+              'rounded px-2.5 py-1 transition-colors disabled:opacity-50',
               source === 'bangumi' ? 'bg-background font-medium text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground',
             )}
           >{t("collectionImport.bangumiCollection")} </button>
           <button
             type="button"
             aria-pressed={source === 'vndb'}
+            disabled={sourceLocked}
             onClick={() => {
               setSource('vndb');
-              setPreview(null);
-              setError(null);
+              resetPreviewView();
             }}
             className={cn(
-              'rounded px-2.5 py-1 transition-colors',
+              'rounded px-2.5 py-1 transition-colors disabled:opacity-50',
               source === 'vndb' ? 'bg-background font-medium text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground',
             )}
           >{t("collectionImport.vndbList")} </button>
@@ -202,18 +237,25 @@ export function CollectionImportPanel() {
             type="button"
             size="sm"
             variant="outline"
-            disabled={loading || importing}
+            disabled={sourceLocked}
             loading={loading}
             onClick={() => void fetchPreview()}
           >{t("collectionImport.loadLinkedBangumiCollection")} </Button>
-          <span className="text-xs text-muted-foreground">{t("collectionImport.usesTheTokenSavedUnderSettings")} </span>
+          {loading ? (
+            <span className="inline-flex items-center gap-2 text-xs text-muted-foreground" role="status">
+              <span className="size-3 animate-spin rounded-full border-2 border-current border-t-transparent" aria-hidden="true" />
+              {t('settingsUi.collectionImport.loadingPreview')}
+            </span>
+          ) : (
+            <span className="text-xs text-muted-foreground">{t("collectionImport.usesTheTokenSavedUnderSettings")} </span>
+          )}
         </div>
       ) : (
         <div className="grid gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
           <Field label={t("collectionImport.vndbUserID")} hint={t("collectionImport.eGU12345")}>
             <Input
               value={vndbUserId}
-              disabled={loading || importing}
+              disabled={sourceLocked}
               onChange={(event) => setVndbUserId(event.target.value)}
               placeholder="u12345"
             />
@@ -224,7 +266,7 @@ export function CollectionImportPanel() {
               autoComplete="off"
               spellCheck={false}
               value={vndbToken}
-              disabled={loading || importing}
+              disabled={sourceLocked}
               onChange={(event) => setVndbToken(event.target.value)}
               placeholder={t("collectionImport.leaveBlankForPublicLists")}
             />
@@ -233,13 +275,30 @@ export function CollectionImportPanel() {
             type="button"
             size="sm"
             variant="outline"
-            disabled={loading || importing || !vndbUserId.trim()}
+            disabled={sourceLocked || !vndbUserId.trim()}
             loading={loading}
             onClick={() => void fetchPreview()}
           >{t("collectionImport.loadVNDBList")} </Button>
         </div>
       )}
 
+      {loading ? (
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/70 bg-muted/20 px-3 py-2 text-xs"
+        >
+          <span className="inline-flex items-center gap-2 text-muted-foreground">
+            <span className="size-3 animate-spin rounded-full border-2 border-current border-t-transparent" aria-hidden="true" />
+            {t('settingsUi.collectionImport.loadingPreview')}
+          </span>
+          <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={cancelLoading}>
+            {t('common.cancel')}
+          </Button>
+        </div>
+      ) : null}
+
+      {notice ? <p role="status" className="text-xs text-muted-foreground">{notice}</p> : null}
       {error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null}
 
       {preview ? (
@@ -247,11 +306,21 @@ export function CollectionImportPanel() {
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="text-muted-foreground">{t("collectionImport.account")}<strong className="text-foreground">{preview.accountLabel}</strong> {t("collectionImport.summary", { total: preview.total, existing: preview.existing, available: preview.total - preview.existing })} </span>
             <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="search"
+                value={titleQuery}
+                onChange={(event) => setTitleQuery(event.target.value)}
+                disabled={importing}
+                aria-label={t('settingsUi.collectionImport.titleSearchAria')}
+                placeholder={t('settingsUi.collectionImport.titleSearchPlaceholder')}
+                className="h-7 w-44 rounded border border-border bg-background px-2 text-xs outline-none placeholder:text-muted-foreground focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/20 disabled:opacity-50"
+              />
               <select
                 aria-label={t("collectionImport.filterByStatus")}
                 value={statusFilter}
+                disabled={importing}
                 onChange={(event) => setStatusFilter(event.target.value as GameStatus | 'all')}
-                className="h-7 rounded border border-border bg-background px-2 text-xs"
+                className="h-7 rounded border border-border bg-background px-2 text-xs disabled:opacity-50"
               >
                 <option value="all">{t("collectionImport.allStatuses")}</option>
                 {GAME_STATUSES.map((st) => (
@@ -277,12 +346,22 @@ export function CollectionImportPanel() {
             </div>
           </div>
 
+          {hasActiveFilters ? (
+            <p className="text-[11px] text-muted-foreground" role="status">
+              {t('settingsUi.collectionImport.showingMatches', { shown: visibleItems.length, total: preview.items.length })}
+            </p>
+          ) : null}
+
           <div className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
             {visibleItems.length === 0 ? (
-              <p className="py-6 text-center text-xs text-muted-foreground">{t("collectionImport.noEntriesMatchThisFilter")}</p>
+              <p className="py-6 text-center text-xs text-muted-foreground">
+                {hasActiveFilters
+                  ? t('settingsUi.collectionImport.noTitleMatches')
+                  : t("collectionImport.noEntriesMatchThisFilter")}
+              </p>
             ) : (
               visibleItems.map((item) => {
-                const key = itemKey(item);
+                const key = importItemKey(item);
                 const checked = !item.alreadyInLibrary && selected.has(key);
                 return (
                   <label

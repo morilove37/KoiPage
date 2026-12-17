@@ -78,7 +78,7 @@ pub(super) async fn launch_game_impl(app: AppHandle, game_id: i64) -> CmdResult<
     }
 
     let mut target = sqlx::query_as::<_, LaunchTarget>(
-        "SELECT exe_path, launch_args, workdir FROM games WHERE id = ?",
+        "SELECT install_path, exe_path, launch_args, workdir FROM games WHERE id = ?",
     )
     .bind(game_id)
     .fetch_optional(&db)
@@ -182,8 +182,18 @@ pub(super) async fn launch_game_impl(app: AppHandle, game_id: i64) -> CmdResult<
 
     automatic_save_backup(&app, game_id, crate::commands::save_backups::BackupReason::BeforeLaunch).await?;
 
-    let game_exe = (!script).then_some(exe_path.as_path());
-    let mut child = TrackedChild::spawn(&mut command, game_exe).map_err(|e| {
+    let install_path = target
+        .install_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(Path::new);
+    let hint = LaunchTargetHint {
+        game_exe: (!script).then_some(exe_path.as_path()),
+        entry_path: Some(exe_path.as_path()),
+        install_path,
+    };
+    let mut child = TrackedChild::spawn(&mut command, hint).map_err(|e| {
         CmdError(format!(
             "启动失败 {}: {e}",
             program.to_string_lossy()
@@ -236,12 +246,7 @@ pub(super) async fn launch_game_impl(app: AppHandle, game_id: i64) -> CmdResult<
             .map_err(|_| CmdError("进程表已损坏".to_string()))?;
         map.insert(
             game_id,
-            RunningGame {
-                child,
-                session_id,
-                started_at: started_at.clone(),
-                clock: std::time::Instant::now(),
-            },
+            RunningGame::new(child, session_id, started_at.clone()),
         );
     }
 
@@ -262,8 +267,11 @@ pub(super) async fn launch_game_impl(app: AppHandle, game_id: i64) -> CmdResult<
                 // and updater readiness checks. An empty process map alone does
                 // not mean the last play-session transaction has committed.
                 let running = app_for_wait.state::<RunningGames>();
+                let policy = app_for_wait.state::<super::timing::PlaytimePolicyState>();
                 let _session_guard = running.1.lock().await;
-                let state = app_for_wait.state::<RunningGames>().poll_exit(game_id, session_id);
+                let state = app_for_wait
+                    .state::<RunningGames>()
+                    .poll_exit_with_policy(game_id, session_id, Some(&policy));
                 if matches!(state, Ok(ProcessState::Gone)) { return; }
                 if let Err(error) = &state {
                     crate::app_warn!("[launcher] process query game_id={game_id}: {error}");

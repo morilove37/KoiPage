@@ -22,7 +22,6 @@ pub mod matching;
 pub mod merge;
 pub mod description;
 pub mod dlsite;
-pub mod getchu;
 pub mod nextmoe;
 pub mod vndb;
 pub mod twodfan;
@@ -47,7 +46,6 @@ pub enum Provider {
     #[serde(rename = "2dfan")]
     TwoDfan,
     Dlsite,
-    Getchu,
 }
 
 impl Provider {
@@ -59,7 +57,6 @@ impl Provider {
             Provider::Bangumi => "bangumi",
             Provider::TwoDfan => "2dfan",
             Provider::Dlsite => "dlsite",
-            Provider::Getchu => "getchu",
         }
     }
 }
@@ -151,6 +148,8 @@ pub struct MetadataDetail {
     /// External ids we learned, so they can be stored on the game row.
     pub vndb_id: Option<String>,
     pub bangumi_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub twodfan_id: Option<String>,
     /// Upstream content-safety evidence. `None` is unknown, not an all-ages
     /// answer. Stored separately from manual flags as `game_nsfw_source:<id>`;
     /// adult evidence from any source must never be weakened by a safe answer.
@@ -166,15 +165,11 @@ pub struct MetadataDetail {
 /// user-configured proxy is attached here, which covers VNDB, Bangumi, NextMoe
 /// and 2DFan in one place.
 pub fn http_client() -> CmdResult<reqwest::Client> {
-    crate::net::proxy::apply(
-        reqwest::Client::builder()
-            // VNDB and Bangumi both ask callers to identify themselves; a default
-            // reqwest UA is a common cause of unexplained 403s.
-            .user_agent(crate::metadata::USER_AGENT)
-            .timeout(std::time::Duration::from_secs(20)),
-    )
-    .build()
-    .map_err(|error| CmdError(format!("could not build http client: {error}")))
+    // VNDB and Bangumi both ask callers to identify themselves; the shared
+    // Metadata profile carries the KoiPage User-Agent and a 20s timeout, and
+    // is rebuilt automatically when the proxy configuration changes.
+    crate::net::proxy::shared(crate::net::proxy::Profile::Metadata)
+        .map_err(|error| CmdError(format!("could not build http client: {}", error.0)))
 }
 
 /// 2DFan's image host returns 404 unless the request comes from the site.
@@ -214,7 +209,6 @@ pub fn default_source(value: Option<&str>) -> Provider {
         Some("bangumi") => Provider::Bangumi,
         Some("2dfan") => Provider::TwoDfan,
         Some("dlsite") => Provider::Dlsite,
-        Some("getchu") => Provider::Getchu,
         _ => Provider::Vndb,
     }
 }

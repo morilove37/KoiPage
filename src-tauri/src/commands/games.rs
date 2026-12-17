@@ -280,17 +280,68 @@ pub async fn games_list_page(
     search: Option<String>,
     status: Option<String>,
     favorite_only: Option<bool>,
+    // G3: 翻页时前端已经持有筛选结果总数（首屏 `games_stats.total` 或上一页的
+    // `total`），可以把它回传，省掉游标页上重复的 `COUNT(*)`。只接受正整数；
+    // 缺省或非法时照旧返回真实 COUNT，所以旧调用方与既有测试的行为不变。
+    known_total: Option<i64>,
 ) -> CmdResult<GamePage> {
     let pool = pool(&app).await?;
+    let filters = GamePageFilters {
+        search: search.as_deref(),
+        status: status.as_deref(),
+        favorite_only: favorite_only.unwrap_or(false),
+    };
+    let cursor = cursor
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let known_total = known_total.filter(|value| *value >= 0);
+    // 只有「带游标 + 已有可信总数 + 没有任何筛选」同时成立时才跳过 COUNT。
+    // 筛选条件与总数都掌握在前端 store 手里（它读的是同一组不带筛选的参数），
+    // 而带筛选的搜索/筛选页首屏总是一页到位，不需要翻页。
+    if cursor.is_some() && known_total.is_some() && filters.is_empty() {
+        if let Some(mut page) = query_games_page_inner(
+            &pool,
+            cursor,
+            limit,
+            filters,
+            known_total,
+            false,
+        )
+        .await?
+        {
+            if page.total < 0 {
+                page.total = known_total.unwrap_or(0);
+            }
+            return Ok(page);
+        }
+    }
     query_games_page(
         &pool,
-        cursor.as_deref(),
+        cursor,
         limit,
-        search.as_deref(),
-        status.as_deref(),
-        favorite_only.unwrap_or(false),
+        filters.search,
+        filters.status,
+        filters.favorite_only,
     )
     .await
+}
+
+/// `games_list_page` 的过滤参数打包，新增的可选 `known_total` 走另一条入口时
+/// 不必再展开成六个位置参数。
+#[derive(Clone, Copy)]
+struct GamePageFilters<'a> {
+    search: Option<&'a str>,
+    status: Option<&'a str>,
+    favorite_only: bool,
+}
+
+impl GamePageFilters<'_> {
+    fn is_empty(&self) -> bool {
+        self.search.map(str::trim).filter(|s| !s.is_empty()).is_none()
+            && self.status.map(str::trim).filter(|s| !s.is_empty()).is_none()
+            && !self.favorite_only
+    }
 }
 
 /// `games_list_page` 的实现，测试直接调它（不需要 `AppHandle`）。
@@ -302,8 +353,32 @@ pub(crate) async fn query_games_page(
     status: Option<&str>,
     favorite_only: bool,
 ) -> CmdResult<GamePage> {
+    let filters = GamePageFilters {
+        search,
+        status,
+        favorite_only,
+    };
+    query_games_page_inner(pool, cursor, limit, filters, None, true)
+        .await?
+        .ok_or_else(|| CmdError("分页查询未产生结果".into()))
+}
+
+/// 分页查询本体。
+///
+/// - `known_total = Some(n)`：调用方已经知道筛选结果总数，跳过 `COUNT(*)`，
+///   返回的 `total` 就是 `n`（不随游标变化，语义与真实 COUNT 一致）。
+/// - `known_total = None` 且 `count_when_filtered == false`：带筛选时返回
+///   `Ok(None)`，由调用方退回完整查询，绝不返回一个猜出来的总数。
+async fn query_games_page_inner(
+    pool: &Pool<Sqlite>,
+    cursor: Option<&str>,
+    limit: Option<i64>,
+    filters: GamePageFilters<'_>,
+    known_total: Option<i64>,
+    count_when_filtered: bool,
+) -> CmdResult<Option<GamePage>> {
     let limit = clamp_limit(limit);
-    let (conditions, binds) = game_filters(search, status, favorite_only)?;
+    let (conditions, binds) = game_filters(filters.search, filters.status, filters.favorite_only)?;
     let cursor_key = cursor
         .map(str::trim)
         .filter(|value| !value.is_empty())
@@ -312,16 +387,27 @@ pub(crate) async fn query_games_page(
 
     // 总数用「不含游标」的条件，这样它一直是整个筛选结果的大小，
     // 而不是「本页之后还剩多少」——界面要显示的是 200 / 3412。
-    let mut count_sql = String::from("SELECT COUNT(*) FROM games");
-    if !conditions.is_empty() {
-        count_sql.push_str(" WHERE ");
-        count_sql.push_str(&conditions.join(" AND "));
-    }
-    let mut count_query = sqlx::query_scalar::<_, i64>(&count_sql);
-    for bind in &binds {
-        count_query = count_query.bind(bind);
-    }
-    let total = count_query.fetch_one(pool).await?;
+    //
+    // G3：只有「有游标 + 无筛选 + 已知总数」才跳过 COUNT。游标页是翻页链路
+    // 里最常发生的一次查询，而总行数在这种情形下与首屏完全相同。
+    let total = match known_total {
+        Some(known) if cursor_key.is_some() && filters.is_empty() => known,
+        _ => {
+            if !count_when_filtered && !conditions.is_empty() {
+                return Ok(None);
+            }
+            let mut count_sql = String::from("SELECT COUNT(*) FROM games");
+            if !conditions.is_empty() {
+                count_sql.push_str(" WHERE ");
+                count_sql.push_str(&conditions.join(" AND "));
+            }
+            let mut count_query = sqlx::query_scalar::<_, i64>(&count_sql);
+            for bind in &binds {
+                count_query = count_query.bind(bind);
+            }
+            count_query.fetch_one(pool).await?
+        }
+    };
 
     let mut page_conditions = conditions.clone();
     if cursor_key.is_some() {
@@ -361,11 +447,11 @@ pub(crate) async fn query_games_page(
         None
     };
 
-    Ok(GamePage {
+    Ok(Some(GamePage {
         rows,
         next_cursor,
         total,
-    })
+    }))
 }
 
 /// `game_get` — one game plus its tag ids.
@@ -430,14 +516,7 @@ async fn create_game(pool: &Pool<Sqlite>, input: GameInput) -> CmdResult<Game> {
     // Match the scanner's deduplication inside the write transaction too.
     if !install_path.is_empty() {
         let target_key = install_path_key(&install_path);
-        let existing_paths: Vec<String> =
-            sqlx::query_scalar("SELECT install_path FROM games WHERE install_path <> ''")
-                .fetch_all(&mut *tx)
-                .await?;
-        if existing_paths
-            .iter()
-            .any(|path| install_path_key(path) == target_key)
-        {
+        if install_path_taken(&mut *tx, None, &install_path, &target_key).await? {
             return Err(CmdError(
                 "该游戏目录已导入，请到游戏详情中修改启动程序。".to_string(),
             ));
@@ -552,6 +631,43 @@ pub async fn game_update(app: AppHandle, id: i64, patch: GamePatch) -> CmdResult
     Ok(game)
 }
 
+/// SQL-side prefilter for the `install_path` uniqueness check.
+///
+/// The authoritative comparison is still [`install_path_key`] in Rust (exact
+/// same normalisation as before: trim, drop trailing separators, unify to `\`,
+/// lowercase). The SQL predicate only narrows the candidate rows and is a
+/// guaranteed *superset* of the rows that could match:
+/// - printable-ASCII paths are normalised identically by SQLite's ASCII-only
+///   `lower()` / `trim()` / `replace()` / `rtrim()`;
+/// - any row containing a non-ASCII character is returned as well (byte length
+///   differs from character length), and so is every row when the target itself
+///   is non-ASCII; those candidates are re-checked in Rust, which covers Unicode
+///   whitespace and non-ASCII case folding that SQLite does not do.
+///
+/// So instead of pulling every stored path into a `Vec<String>` and folding it
+/// in Rust, only rows that can possibly collide are materialised.
+async fn install_path_taken(
+    conn: &mut sqlx::SqliteConnection,
+    exclude_id: Option<i64>,
+    target: &str,
+    target_key: &str,
+) -> CmdResult<bool> {
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT install_path FROM games \
+         WHERE id <> ?1 AND install_path <> '' AND ( \
+           lower(rtrim(replace(trim(install_path, ' ' || char(9) || char(10) || char(11) || char(12) || char(13)), '/', '\\'), '\\')) \
+             = lower(rtrim(replace(trim(?2, ' ' || char(9) || char(10) || char(11) || char(12) || char(13)), '/', '\\'), '\\')) \
+           OR length(CAST(install_path AS BLOB)) <> length(install_path) \
+           OR length(CAST(?2 AS BLOB)) <> length(?2) \
+         )",
+    )
+    .bind(exclude_id.unwrap_or(i64::MIN))
+    .bind(target)
+    .fetch_all(conn)
+    .await?;
+    Ok(rows.iter().any(|path| install_path_key(path) == target_key))
+}
+
 async fn update_game(pool: &Pool<Sqlite>, id: i64, patch: GamePatch) -> CmdResult<Game> {
     // Ensure the row exists so we can report a clean "not found".
     fetch_game(pool, id).await?;
@@ -560,121 +676,122 @@ async fn update_game(pool: &Pool<Sqlite>, id: i64, patch: GamePatch) -> CmdResul
         return fetch_game(pool, id).await;
     }
 
+    // --- Fields that need validation are resolved first, in the same order and
+    // with the same error messages as the original per-column UPDATEs. ---
+    let title: Option<String> = match patch.title.as_deref() {
+        Some(title) => Some(required_string(title, "title")?),
+        None => None,
+    };
+
     let mut tx = pool.begin().await?;
 
-    if let Some(title) = patch.title.as_deref() {
-        let title = required_string(title, "title")?;
-        sqlx::query("UPDATE games SET title = ? WHERE id = ?")
-            .bind(title)
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-    }
-    if let Some(install_path) = patch.install_path.as_deref() {
-        let trimmed = install_path.trim();
-        if trimmed.is_empty() {
-            let archived: Option<String> =
-                sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
-                    .bind(format!("game_archived:{id}"))
-                    .fetch_optional(&mut *tx)
-                    .await?
-                    .flatten();
-            if archived.as_deref() != Some("true") {
-                return Err(CmdError("installPath 不能为空".to_string()));
+    let install_path: Option<String> = match patch.install_path.as_deref() {
+        Some(install_path) => {
+            let trimmed = install_path.trim();
+            if trimmed.is_empty() {
+                let archived: Option<String> =
+                    sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+                        .bind(format!("game_archived:{id}"))
+                        .fetch_optional(&mut *tx)
+                        .await?
+                        .flatten();
+                if archived.as_deref() != Some("true") {
+                    return Err(CmdError("installPath 不能为空".to_string()));
+                }
+                Some(String::new())
+            } else {
+                let target_key = install_path_key(trimmed);
+                if install_path_taken(&mut *tx, Some(id), trimmed, &target_key).await? {
+                    return Err(CmdError("该游戏目录已被另一条游戏记录占用。".to_string()));
+                }
+                Some(trimmed.to_string())
             }
-            sqlx::query("UPDATE games SET install_path = '' WHERE id = ?")
-                .bind(id)
-                .execute(&mut *tx)
-                .await?;
-        } else {
-            let target_key = install_path_key(trimmed);
-            let existing_paths: Vec<String> = sqlx::query_scalar(
-                "SELECT install_path FROM games WHERE id <> ? AND install_path <> ''",
-            )
-            .bind(id)
-            .fetch_all(&mut *tx)
-            .await?;
-            if existing_paths
-                .iter()
-                .any(|path| install_path_key(path) == target_key)
-            {
-                return Err(CmdError("该游戏目录已被另一条游戏记录占用。".to_string()));
-            }
-            sqlx::query("UPDATE games SET install_path = ? WHERE id = ?")
-                .bind(trimmed)
-                .bind(id)
-                .execute(&mut *tx)
-                .await?;
         }
+        None => None,
+    };
+
+    let status: Option<String> = match patch.status.as_deref() {
+        Some(status) => Some(validate_status(status)?),
+        None => None,
+    };
+    let rating: Option<Option<f64>> = match patch.rating {
+        Some(rating) => Some(validate_rating(rating)?),
+        None => None,
+    };
+    if let Some(Some(value)) = patch.last_played_at.as_ref() {
+        validate_iso8601(value, "lastPlayedAt")?;
     }
-    if let Some(status) = patch.status.as_deref() {
-        let status = validate_status(status)?;
-        sqlx::query("UPDATE games SET status = ? WHERE id = ?")
-            .bind(status)
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
+
+    // G3: all patched columns land in ONE dynamic, fully parameterised UPDATE
+    // (previously up to twenty separate `UPDATE games SET col = ? WHERE id = ?`
+    // round trips). Column names come from the static literals below; values are
+    // always bound through `push_bind`.
+    //
+    // `Separated::push` inserts the separator between EVERY call, so an
+    // assignment must not be split into `push("col = ")` + `push_bind(v)` —
+    // that renders `col = , ?` and SQLite rejects it with `near ",": syntax
+    // error`. Build the list by hand: `push_column!` writes the comma, the
+    // column name and its single bound value together.
+    let mut qb: sqlx::QueryBuilder<'_, Sqlite> = sqlx::QueryBuilder::new("UPDATE games SET ");
+    let mut first_column = true;
+    macro_rules! push_column {
+        ($column:literal, $value:expr) => {{
+            if !first_column {
+                qb.push(", ");
+            }
+            first_column = false;
+            qb.push(concat!($column, " = "));
+            qb.push_bind($value);
+        }};
     }
-    if let Some(favorite) = patch.favorite {
-        sqlx::query("UPDATE games SET favorite = ? WHERE id = ?")
-            .bind(favorite)
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
+    if let Some(value) = title.as_deref() {
+        push_column!("title", value.to_string());
     }
-    if let Some(play_time_seconds) = patch.play_time_seconds {
-        sqlx::query("UPDATE games SET play_time_seconds = ? WHERE id = ?")
-            .bind(play_time_seconds)
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
+    if let Some(value) = install_path.as_deref() {
+        push_column!("install_path", value.to_string());
     }
-    if let Some(rating) = patch.rating {
-        let rating = validate_rating(rating)?;
-        sqlx::query("UPDATE games SET rating = ? WHERE id = ?")
-            .bind(rating)
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
+    if let Some(value) = status.as_deref() {
+        push_column!("status", value.to_string());
+    }
+    if let Some(value) = patch.favorite {
+        push_column!("favorite", value);
+    }
+    if let Some(value) = patch.play_time_seconds {
+        push_column!("play_time_seconds", value);
+    }
+    if let Some(value) = rating {
+        push_column!("rating", value);
     }
 
     // Simple nullable columns: Option<Option<T>> distinguishes "absent" from "null".
-    macro_rules! set_nullable {
+    macro_rules! push_nullable {
         ($field:expr, $column:literal) => {
             if let Some(value) = $field.as_ref() {
-                sqlx::query(concat!("UPDATE games SET ", $column, " = ? WHERE id = ?"))
-                    .bind(value.clone())
-                    .bind(id)
-                    .execute(&mut *tx)
-                    .await?;
+                push_column!($column, value.clone());
             }
         };
     }
 
-    set_nullable!(patch.original_title, "original_title");
-    set_nullable!(patch.developer, "developer");
-    set_nullable!(patch.release_date, "release_date");
-    set_nullable!(patch.cover_path, "cover_path");
-    set_nullable!(patch.description, "description");
-    set_nullable!(patch.exe_path, "exe_path");
-    set_nullable!(patch.launch_args, "launch_args");
-    set_nullable!(patch.workdir, "workdir");
-    set_nullable!(patch.save_path, "save_path");
-    set_nullable!(patch.notes, "notes");
-    set_nullable!(patch.vndb_id, "vndb_id");
-    set_nullable!(patch.bangumi_id, "bangumi_id");
-    set_nullable!(patch.twodfan_id, "twodfan_id");
+    push_nullable!(patch.original_title, "original_title");
+    push_nullable!(patch.developer, "developer");
+    push_nullable!(patch.release_date, "release_date");
+    push_nullable!(patch.cover_path, "cover_path");
+    push_nullable!(patch.description, "description");
+    push_nullable!(patch.exe_path, "exe_path");
+    push_nullable!(patch.launch_args, "launch_args");
+    push_nullable!(patch.workdir, "workdir");
+    push_nullable!(patch.save_path, "save_path");
+    push_nullable!(patch.notes, "notes");
+    push_nullable!(patch.vndb_id, "vndb_id");
+    push_nullable!(patch.bangumi_id, "bangumi_id");
+    push_nullable!(patch.twodfan_id, "twodfan_id");
+    push_nullable!(patch.last_played_at, "last_played_at");
 
-    if let Some(last_played_at) = patch.last_played_at.as_ref() {
-        if let Some(value) = last_played_at.as_deref() {
-            validate_iso8601(value, "lastPlayedAt")?;
-        }
-        sqlx::query("UPDATE games SET last_played_at = ? WHERE id = ?")
-            .bind(last_played_at.clone())
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-    }
+    push_column!("updated_at", now_iso8601());
+    let _ = first_column;
+    qb.push(" WHERE id = ");
+    qb.push_bind(id);
+    qb.build().execute(&mut *tx).await?;
 
     if let Some(tags) = patch.tags.as_ref() {
         sqlx::query("DELETE FROM game_tags WHERE game_id = ?")
@@ -692,16 +809,9 @@ async fn update_game(pool: &Pool<Sqlite>, id: i64, patch: GamePatch) -> CmdResul
 
     attach_tag_names(&mut tx, id, &patch.tag_names).await?;
 
-    sqlx::query("UPDATE games SET updated_at = ? WHERE id = ?")
-        .bind(now_iso8601())
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-
     tx.commit().await?;
     fetch_game(pool, id).await
 }
-
 /// `game_delete` — removes the game; tags/sessions cascade away.
 #[tauri::command]
 pub async fn game_delete(app: AppHandle, id: i64) -> CmdResult<()> {
@@ -808,20 +918,37 @@ pub async fn games_tags_get(app: AppHandle) -> CmdResult<Vec<(i64, i64)>> {
 #[tauri::command]
 pub async fn games_stats(app: AppHandle) -> CmdResult<GameStats> {
     let pool = pool(&app).await?;
-    let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM games")
-        .fetch_one(&pool)
-        .await?;
-    let favorite: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM games WHERE favorite = 1")
-        .fetch_one(&pool)
-        .await?;
-    let play_time_seconds: i64 =
-        sqlx::query_scalar("SELECT COALESCE(SUM(play_time_seconds), 0) FROM games")
-            .fetch_one(&pool)
-            .await?;
-    let by_status: Vec<(String, i64)> =
-        sqlx::query_as("SELECT status, COUNT(*) FROM games GROUP BY status ORDER BY status")
-            .fetch_all(&pool)
-            .await?;
+    Ok(collect_game_stats(&pool).await?)
+}
+
+/// Aggregate the dashboard counters from ONE `GROUP BY status` scan.
+///
+/// Previously this was four separate aggregate queries (COUNT(*), COUNT of
+/// favourites, SUM of play time, GROUP BY status). `total`, `favorite` and
+/// `play_time_seconds` are simple additive sums over the status groups, so one
+/// scan produces everything. `by_status` keeps the old shape: only statuses
+/// that actually occur, ordered by status (SQLite's BINARY collation, i.e.
+/// `ORDER BY status`).
+async fn collect_game_stats(pool: &Pool<Sqlite>) -> CmdResult<GameStats> {
+    let rows: Vec<(String, i64, i64, i64)> = sqlx::query_as(
+        "SELECT status, COUNT(*), \
+                COALESCE(SUM(CASE WHEN favorite = 1 THEN 1 ELSE 0 END), 0), \
+                COALESCE(SUM(play_time_seconds), 0) \
+         FROM games GROUP BY status ORDER BY status",
+    )
+    .fetch_all(pool)
+    .await?;
+
+    let mut total: i64 = 0;
+    let mut favorite: i64 = 0;
+    let mut play_time_seconds: i64 = 0;
+    let mut by_status: Vec<(String, i64)> = Vec::with_capacity(rows.len());
+    for (status, count, favorites, seconds) in rows {
+        total += count;
+        favorite += favorites;
+        play_time_seconds += seconds;
+        by_status.push((status, count));
+    }
 
     Ok(GameStats {
         total,

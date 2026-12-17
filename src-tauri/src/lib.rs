@@ -40,8 +40,10 @@ fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
     let show = MenuItem::with_id(app, "tray-show", "显示恋页", true, None::<&str>)?;
+    let safe_mode = MenuItem::with_id(app, "tray-safe-mode", "切换安全模式（打码）", true, None::<&str>)?;
+    let boss_key = MenuItem::with_id(app, "tray-boss-key", "老板键（隐藏 / 恢复）", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "tray-quit", "退出恋页", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &quit])?;
+    let menu = Menu::with_items(app, &[&show, &safe_mode, &boss_key, &quit])?;
 
     let Some(icon) = app.default_window_icon().cloned() else {
         crate::app_warn!("[tray] default window icon is missing; tray icon disabled");
@@ -59,6 +61,13 @@ fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "tray-show" => commands::window::show_main_window(app),
+            "tray-safe-mode" => {
+                use tauri::Emitter;
+                let _ = app.emit("toggle-safe-mode", ());
+            }
+            "tray-boss-key" => {
+                let _ = commands::boss_key::toggle_now(app);
+            }
             "tray-quit" => {
                 use tauri::Emitter;
                 commands::window::show_main_window(app);
@@ -129,7 +138,9 @@ pub fn run() {
         .manage(commands::twodfan_topics::AutobindSweepJob::default())
         .manage(commands::credits::CreditsSweepJob::default())
         .manage(commands::hotkey::HotkeyState::default())
+        .manage(commands::boss_key::BossKeyState::default())
         .manage(commands::screenshots::ScreenshotHotkeyState::default())
+        .manage(launcher::timing::PlaytimePolicyState::default())
         .manage(patches::PatchJobState::default())
         .manage(commands::downloader::DownloadRegistry::default())
         .plugin(commands::backup::restore_plugin())
@@ -169,7 +180,9 @@ pub fn run() {
             // app data directory so a damaged file costs one day, not the library.
             commands::auto_backup::spawn_startup(app.handle().clone());
             commands::hotkey::spawn_startup(app.handle().clone());
+            commands::boss_key::spawn_startup(app.handle().clone());
             commands::screenshots::spawn_startup(app.handle().clone());
+            launcher::timing::spawn_startup(app.handle().clone());
             Ok(())
         })
         // The window must not vanish on its own: the frontend shows the close
@@ -206,6 +219,9 @@ pub fn run() {
             friends::friends_status,
             friends::friends_activity,
             friends::friends_library_games,
+            friends::friends_shareable_games,
+            friends::friends_interact_send,
+            friends::friends_interact,
             friends::friends_profile,
             friends::friends_sync_library,
             friends::friends_authenticate,
@@ -382,6 +398,7 @@ pub fn run() {
             commands::metadata::metadata_search_stream,
             commands::metadata::metadata_search_reconcile,
             commands::metadata::metadata_detail,
+            commands::metadata::metadata_detail_by_ids,
             commands::credits::game_credits_get,
             commands::credits::game_credits_sync,
             commands::credits::credits_sync_sweep,
@@ -439,6 +456,19 @@ pub fn run() {
             launcher::magpie::magpie_scaling_reset,
             launcher::game_running,
             launcher::stop_game,
+            launcher::timing::playtime_policy_get,
+            launcher::timing::playtime_policy_set,
+            commands::boss_key::boss_key_get,
+            commands::boss_key::boss_key_set,
+            commands::boss_key::boss_key_toggle,
+            commands::overlay::overlay_open,
+            commands::overlay::overlay_close,
+            commands::overlay::overlay_set_opacity,
+            commands::overlay::overlay_set_always_on_top,
+            commands::disk_usage::game_disk_usage_cached,
+            commands::disk_usage::game_disk_usage_scan,
+            commands::disk_usage::game_archive_cleanup,
+            commands::window::app_set_window_title,
             launcher::export_games,
             launcher::import_games,
             launcher::backup_database,

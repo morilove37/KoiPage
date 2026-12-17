@@ -438,6 +438,7 @@ fn detail_from_work(work: Work) -> MetadataDetail {
         tags: super::merge::dedupe_tags(tags),
         vndb_id: None,
         bangumi_id: None,
+        twodfan_id: None,
         nsfw,
         attribution: Some(ATTRIBUTION.to_string()),
     }

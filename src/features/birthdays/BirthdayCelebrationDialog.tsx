@@ -7,13 +7,14 @@ import { Dialog } from '@/components/ui/dialog';
 import { GeometryIcon } from '@/components/ui/geometry-icon';
 import { useAnnouncementStore } from '@/features/announcements/store';
 import { useUpdateStore } from '@/lib/updater';
+import { useTranslate } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import {
   CELEBRATION_ARTWORK_ALT, CELEBRATION_ARTWORK_PATH, CELEBRATION_ARTWORK_RETRY_DELAYS_MS,
   celebrationArtworkRetryDelay, celebrationArtworkSrc,
 } from './artwork';
 import { birthdaysList } from './io';
-import { birthdayDate, buildBirthdayEntries, localBirthdayDate } from './model';
+import { birthdayDate, buildBirthdayEntries, localBirthdayDate, shouldObserveBirthdayDialogs } from './model';
 import type { BirthdayEntry } from './model';
 import type { BirthdayCharacter } from './types';
 import { useLocalBirthdayDay } from './useBirthdays';
@@ -23,17 +24,25 @@ import {
 
 const OTHER_DIALOG = '[role="dialog"]:not(.birthday-celebration-dialog)';
 
-/** Birthday greetings yield to startup announcements and any user-initiated modal. */
-function useOtherDialogOpen() {
-  const [blocked, setBlocked] = useState(() => Boolean(document.querySelector(OTHER_DIALOG)));
+/**
+ * Birthday greetings yield to startup announcements and any user-initiated modal.
+ *
+ * The observer is attached only while `enabled` is true — i.e. only while this
+ * app has mounted a celebration that could still be pending or on screen.
+ * Everywhere else (unrelated pages, reminders off, nobody celebrating today)
+ * observing the whole body subtree on every DOM mutation would be pure waste.
+ */
+export function useOtherDialogOpen(enabled: boolean) {
+  const [blocked, setBlocked] = useState(false);
   useEffect(() => {
+    if (!enabled) return;
     const update = () => setBlocked(Boolean(document.querySelector(OTHER_DIALOG)));
     const observer = new MutationObserver(update);
     observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['role'] });
     update();
     return () => observer.disconnect();
-  }, []);
-  return blocked;
+  }, [enabled]);
+  return enabled && blocked;
 }
 
 function useCachedBirthdayCharacters() {
@@ -162,6 +171,7 @@ function CelebrationArtwork({ retryButtonRef }: { retryButtonRef: RefObject<HTML
 export function BirthdayCelebrationView({ entries, now, onClose, error }: {
   entries: BirthdayEntry[]; now: Date; onClose: () => void; error?: string | null;
 }) {
+  const t = useTranslate();
   const closeButton = useRef<HTMLButtonElement>(null);
   const retryButton = useRef<HTMLButtonElement>(null);
   const characterList = useRef<HTMLUListElement>(null);
@@ -191,7 +201,7 @@ export function BirthdayCelebrationView({ entries, now, onClose, error }: {
     <Dialog open onClose={onClose} title="生日快乐" className="birthday-celebration-dialog max-w-3xl"
       description={`${now.getMonth() + 1} 月 ${now.getDate()} 日 · 今日寿星`}
       footer={<div className="flex w-full flex-wrap items-center justify-between gap-3">
-        <p className="text-xs text-muted-foreground">每天只提醒一次，可在「设置 → 角色生日」中关闭。</p>
+        <p className="text-xs text-muted-foreground">{t("birthday.celebration.hint")}</p>
         <Button ref={closeButton} type="button" onClick={onClose}>生日快乐！</Button>
       </div>}>
       <div className="grid gap-5 md:grid-cols-[minmax(0,1fr)_220px] md:items-center">
@@ -233,9 +243,19 @@ export function BirthdayCelebrationDialog() {
   const state = useBirthdayReminderStore();
   const announcementBusy = useAnnouncementStore(s => s.loading || s.queue.length > 0 || s.manual !== null);
   const updating = useUpdateStore(s => s.startupPending || s.status === 'checking' || s.dialogOpen);
-  const otherDialog = useOtherDialogOpen();
-  const blocked = announcementBusy || updating || otherDialog || !visible;
   const today = useMemo(() => buildBirthdayEntries(characters.filter(c => c.games.length > 0), now, 0), [characters, now]);
+  // On-demand observer: only a loaded, enabled reminder with a birthday today
+  // that is still pending (or currently presented) needs dialog mutation tracking.
+  const observeDialogs = shouldObserveBirthdayDialogs({
+    loading: state.loading,
+    enabled: state.preferences?.enabled ?? false,
+    hasToday: today.length > 0,
+    lastShownDate: state.preferences?.lastShownDate ?? null,
+    activeDate: state.activeDate,
+    day,
+  });
+  const otherDialog = useOtherDialogOpen(observeDialogs);
+  const blocked = announcementBusy || updating || otherDialog || !visible;
 
   useEffect(() => { void initializeBirthdayReminder(); }, []);
   useEffect(() => {

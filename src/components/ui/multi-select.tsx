@@ -11,7 +11,7 @@ import type { KeyboardEvent, ReactNode } from "react";
 
 import { createPortal } from "react-dom";
 
-import { GLASS_CLASS } from "@/lib/theme";
+import { getGlassPortalTarget, useGlassTheme } from "./glass-theme";
 import { useTranslate } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
@@ -97,28 +97,7 @@ function scrollParent(node: HTMLElement | null): HTMLElement | null {
  * matching and the wrapper has to re-declare the class — which must only happen
  * while glass is really selected, or every theme renders the frosted pane.
  */
-function useGlassTheme(): boolean {
-  const [glass, setGlass] = useState(
-    () => typeof document !== "undefined" && document.documentElement.classList.contains(GLASS_CLASS),
-  );
-
-  useLayoutEffect(() => {
-    const read = () => document.documentElement.classList.contains(GLASS_CLASS);
-    setGlass(read());
-    const root = document.documentElement;
-    const observer = new MutationObserver(() => setGlass(read()));
-    observer.observe(root, { attributes: true, attributeFilter: ["class"] });
-    const media = window.matchMedia("(prefers-color-scheme: dark)");
-    const onScheme = () => setGlass(read());
-    media.addEventListener("change", onScheme);
-    return () => {
-      observer.disconnect();
-      media.removeEventListener("change", onScheme);
-    };
-  }, []);
-
-  return glass;
-}
+export { useGlassTheme, getGlassPortalTarget } from "./glass-theme";
 
 export function MultiSelect({
   label,
@@ -142,10 +121,7 @@ export function MultiSelect({
     top: number;
     bottom: number;
   } | null>(null);
-  const [portalTarget, setPortalTarget] = useState<HTMLElement | null>(null);
-  useEffect(() => {
-    setPortalTarget(document.body);
-  }, []);
+  const portalTarget = getGlassPortalTarget();
 
   const glass = useGlassTheme();
   const frosted = glass && open;

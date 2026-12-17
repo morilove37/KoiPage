@@ -10,6 +10,8 @@
 //! settings commands call it after every save. Until then the cell is empty and
 //! requests go direct, which is the default state.
 
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{OnceLock, RwLock};
 
 use reqwest::{Proxy, Url};
@@ -52,6 +54,15 @@ impl ProxyConfig {
 static CACHE: OnceLock<RwLock<Option<Proxy>>> = OnceLock::new();
 /// The address behind [`CACHE`], kept separately so error messages can name it.
 static URL_CACHE: OnceLock<RwLock<Option<String>>> = OnceLock::new();
+/// Incremented whenever the active proxy configuration changes. Shared HTTP
+/// clients built for an older generation are discarded and rebuilt lazily.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+/// Process-wide shared HTTP clients keyed by [`Profile`].
+///
+/// The tuple is `(generation, clients)`. Whenever the stored generation no
+/// longer matches [`GENERATION`] the map is cleared before a new client is
+/// built, so a changed proxy setting never keeps serving an old client.
+static CLIENTS: OnceLock<RwLock<(u64, HashMap<Profile, reqwest::Client>)>> = OnceLock::new();
 
 fn cache() -> &'static RwLock<Option<Proxy>> {
     CACHE.get_or_init(|| RwLock::new(None))
@@ -59,6 +70,16 @@ fn cache() -> &'static RwLock<Option<Proxy>> {
 
 fn url_cache() -> &'static RwLock<Option<String>> {
     URL_CACHE.get_or_init(|| RwLock::new(None))
+}
+
+fn clients() -> &'static RwLock<(u64, HashMap<Profile, reqwest::Client>)> {
+    CLIENTS.get_or_init(|| RwLock::new((0, HashMap::new())))
+}
+
+/// The current proxy generation. Bumped by [`reload`], [`install`] and
+/// [`install_with_url`].
+pub fn generation() -> u64 {
+    GENERATION.load(Ordering::SeqCst)
 }
 
 /// Accept the shapes users actually type.
@@ -127,23 +148,13 @@ pub async fn reload(pool: &Pool<Sqlite>) -> CmdResult<ProxyConfig> {
     match build(&config) {
         Ok(proxy) => {
             let url = config.active_url().map(str::to_string);
-            if let Ok(mut slot) = cache().write() {
-                *slot = proxy;
-            }
-            if let Ok(mut slot) = url_cache().write() {
-                *slot = url;
-            }
+            install_with_url(proxy, url);
             Ok(config)
         }
         Err(message) => {
             // A broken address must not keep a stale proxy alive: clear it and
             // let the settings form show the error.
-            if let Ok(mut slot) = cache().write() {
-                *slot = None;
-            }
-            if let Ok(mut slot) = url_cache().write() {
-                *slot = None;
-            }
+            install_with_url(None, None);
             Err(CmdError(message))
         }
     }
@@ -162,6 +173,7 @@ pub fn install_with_url(proxy: Option<Proxy>, url: Option<String>) {
     if let Ok(mut slot) = url_cache().write() {
         *slot = url;
     }
+    GENERATION.fetch_add(1, Ordering::SeqCst);
 }
 
 /// The proxy every outgoing request should use, if any.
@@ -199,6 +211,147 @@ pub fn apply(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
         Some(proxy) => builder.proxy(proxy),
         None => builder,
     }
+}
+
+/// Which shared HTTP client a caller needs.
+///
+/// Every outgoing request should reuse one of these pooled clients instead of
+/// building a fresh `reqwest::Client` at the call site. Requests that need a
+/// different overall timeout or User-Agent override it on the
+/// `RequestBuilder` for that request only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Profile {
+    /// Metadata providers: the shared KoiPage User-Agent, 20s timeout, default redirects.
+    Metadata,
+    /// Plain client: default headers, redirects and no overall timeout; callers set
+    /// `User-Agent` and timeout per request. The configured proxy is attached.
+    Plain,
+    /// No redirects and no automatic retries; no overall timeout; proxy attached.
+    NoRedirect,
+    /// Bangumi metadata API: metadata User-Agent, 20s timeout, no redirects/retries.
+    BangumiMetadata,
+    /// Bangumi sync API: versioned User-Agent, 10s connect, 30s timeout, no redirects/retries.
+    BangumiSync,
+    /// VNDB user-list import: versioned User-Agent, 10s connect, 30s timeout, default redirects.
+    CollectionImport,
+    /// AI assistant API: 15s connect timeout, no redirects; overall timeout per request.
+    Ai,
+    /// 2DFan browser pages: the given browser User-Agent, 20s timeout, no redirects.
+    Browser(&'static str),
+    /// Friends service default server: direct connection (ignores proxies), 8s connect,
+    /// 30s timeout, no redirects.
+    FriendsDirect,
+    /// Friends custom server: standard reqwest proxy behaviour (no app proxy attached),
+    /// 8s connect, 30s timeout, no redirects.
+    FriendsCustom,
+    /// Steam media search: 5s connect, 8s timeout, default redirects.
+    MediaSearch,
+    /// WebDAV: 15s connect timeout, no redirects; overall timeout per request.
+    WebDav,
+}
+
+fn build_profile(profile: Profile) -> reqwest::Result<reqwest::Client> {
+    use std::time::Duration;
+    let builder = match profile {
+        Profile::Metadata => apply(
+            reqwest::Client::builder()
+                .user_agent(crate::metadata::USER_AGENT)
+                .timeout(Duration::from_secs(20)),
+        ),
+        Profile::Plain => apply(reqwest::Client::builder()),
+        Profile::NoRedirect => apply(
+            reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()),
+        ),
+        Profile::BangumiMetadata => apply(
+            reqwest::Client::builder()
+                .user_agent(crate::metadata::USER_AGENT)
+                .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
+                .timeout(Duration::from_secs(20)),
+        ),
+        Profile::BangumiSync => apply(
+            reqwest::Client::builder()
+                .user_agent(concat!(
+                    "KoiPage/",
+                    env!("CARGO_PKG_VERSION"),
+                    " (https://github.com/morilove37/KoiPage)"
+                ))
+                // Reject all redirects so credentials cannot reach another origin.
+                .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
+                .connect_timeout(Duration::from_secs(10))
+                .timeout(Duration::from_secs(30)),
+        ),
+        Profile::CollectionImport => apply(
+            reqwest::Client::builder()
+                .user_agent(concat!("KoiPage/", env!("CARGO_PKG_VERSION")))
+                .connect_timeout(Duration::from_secs(10))
+                .timeout(Duration::from_secs(30)),
+        ),
+        Profile::Ai => apply(
+            reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(15))
+                .redirect(reqwest::redirect::Policy::none()),
+        ),
+        Profile::Browser(user_agent) => apply(
+            reqwest::Client::builder()
+                .user_agent(user_agent)
+                .timeout(Duration::from_secs(20))
+                .redirect(reqwest::redirect::Policy::none()),
+        ),
+        Profile::FriendsDirect => reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .connect_timeout(Duration::from_secs(8))
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy(),
+        Profile::FriendsCustom => reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .connect_timeout(Duration::from_secs(8))
+            .redirect(reqwest::redirect::Policy::none()),
+        Profile::MediaSearch => apply(
+            reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(5))
+                .timeout(Duration::from_secs(8)),
+        ),
+        Profile::WebDav => apply(
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(15)),
+        ),
+    };
+    builder.build()
+}
+
+/// Get (and lazily build) a pooled HTTP client for `profile`.
+///
+/// The cached client is rebuilt whenever the proxy configuration changes
+/// (see [`generation`]). Callers should `clone()` the returned client; clones
+/// share the same connection pool.
+pub fn shared(profile: Profile) -> CmdResult<reqwest::Client> {
+    let mut current_generation = generation();
+    if let Ok(slot) = clients().read() {
+        if slot.0 == current_generation {
+            if let Some(client) = slot.1.get(&profile) {
+                return Ok(client.clone());
+            }
+        }
+    }
+    let mut slot = clients()
+        .write()
+        .map_err(|_| CmdError("无法读取共享网络客户端缓存".into()))?;
+    // Re-read under the write lock: a proxy reload may have happened while we
+    // were waiting for it.
+    current_generation = generation();
+    if slot.0 != current_generation {
+        slot.0 = current_generation;
+        slot.1.clear();
+    }
+    if let Some(client) = slot.1.get(&profile) {
+        return Ok(client.clone());
+    }
+    let client = build_profile(profile).map_err(|_| CmdError("无法创建共享网络客户端".into()))?;
+    slot.1.insert(profile, client.clone());
+    Ok(client)
 }
 
 #[cfg(test)]

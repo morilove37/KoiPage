@@ -110,7 +110,7 @@ export function GameContextMenu({ title, point, actions, onAction, onClose }: Pr
         tabIndex={active === index ? 0 : -1}
         data-menu-index={index}
         data-menu-action={action.id}
-        className={cn('flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs outline-none hover:bg-accent focus:bg-accent focus:text-accent-foreground disabled:cursor-default disabled:opacity-40', action.checked && 'text-primary')}
+        className={cn('flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs outline-none hover:bg-accent focus:bg-accent focus:text-accent-foreground disabled:cursor-default disabled:opacity-40', action.checked && 'text-primary', action.danger && 'text-destructive focus:text-destructive')}
         onFocus={() => setActive(index)}
         onClick={() => activate(action)}
       >

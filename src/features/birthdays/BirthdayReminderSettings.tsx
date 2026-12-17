@@ -15,7 +15,7 @@ export function BirthdayReminderSettings() {
         className="mt-1 size-4 shrink-0 accent-primary" />
       <span>
         <span className="block text-sm font-medium">启动时显示生日祝贺</span>
-        <span className="mt-1 block text-xs leading-relaxed text-muted-foreground">每天最多提醒一次。</span>
+        {state.preferences?.enabled && <span className="ml-2 text-sm text-muted-foreground">每天最多一次</span>}
       </span>
     </label>
     {state.error ? <div className="flex flex-wrap items-center gap-3">

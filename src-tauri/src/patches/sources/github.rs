@@ -115,16 +115,13 @@ pub async fn search_github_patches(keyword: &str) -> CmdResult<Vec<PatchCandidat
     )
     .map_err(|_| CmdError("GitHub 搜索地址无效".into()))?;
 
-    let client = crate::net::proxy::apply(
-        reqwest::Client::builder()
-            .user_agent("KoiPage/0.8")
-            .timeout(std::time::Duration::from_secs(12)),
-    )
-    .build()
-    .map_err(|e| CmdError(format!("创建 GitHub 客户端失败：{e}")))?;
+    let client = crate::net::proxy::shared(crate::net::proxy::Profile::Plain)
+        .map_err(|e| CmdError(format!("创建 GitHub 客户端失败：{}", e.0)))?;
 
     let resp = client
         .get(url)
+        .header(reqwest::header::USER_AGENT, "KoiPage/0.8")
+        .timeout(std::time::Duration::from_secs(12))
         .header("Accept", "application/vnd.github+json")
         .send()
         .await

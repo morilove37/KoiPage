@@ -59,7 +59,6 @@ async fn fetch_detail(
         Provider::Bangumi => Sources::Bangumi,
         Provider::TwoDfan => Sources::TwoDfan,
         Provider::Dlsite => Sources::Dlsite,
-        Provider::Getchu => Sources::Getchu,
     };
     resolve_detail(sources, external_id, nextmoe_key, enabled).await
 }

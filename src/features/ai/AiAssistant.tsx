@@ -1,11 +1,14 @@
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { createPortal } from 'react-dom';
 import { GeometryIcon } from '@/components/ui/geometry-icon';
 import { chat, executor, getConfig } from './api';
 import { runAgent, type Message, type AgentEvent, type ConfirmationPreview } from './agent';
 import { DiffPreview } from './DiffPreview';
 import { EMPTY_USAGE, addUsage, estimateCost, formatCost, formatTokens, loadPricing, type UsageTotals } from './pricing';
+import { parseBrowsingGameId, withBrowsingContext } from './context';
+import { renderMarkdown } from './markdown';
+import './ai-markdown.css';
 
 type Entry = AgentEvent | { kind: 'user' | 'error'; text: string };
 const button = 'rounded-md border border-border px-3 py-1.5 text-xs transition-colors hover:bg-accent disabled:opacity-50';
@@ -44,7 +47,7 @@ function loadPanelWidth() {
 function savePanelWidth(value: number) {
   try { window.localStorage.setItem(PANEL_WIDTH_KEY, String(Math.round(value))); } catch { /* 无痕模式下忽略 */ }
 }
-export function AiAssistant() {
+export function AiAssistant({ collapsed }: { collapsed: boolean }) {
   const [open, setOpen] = useState(false); const [draft, setDraft] = useState('');
   const [entries, setEntries] = useState<Entry[]>([]); const [busy, setBusy] = useState(false);
   const [width, setWidth] = useState(loadPanelWidth);
@@ -55,8 +58,22 @@ export function AiAssistant() {
   const history = useRef<Message[]>([]); const control = useRef<AbortController | null>(null);
   const log = useRef<HTMLDivElement>(null); const input = useRef<HTMLTextAreaElement>(null);
   const navigate = useNavigate();
+  const { pathname } = useLocation();
+  const browsingGameId = useMemo(() => parseBrowsingGameId(pathname), [pathname]);
   useEffect(() => { log.current?.scrollTo({ top: log.current.scrollHeight, behavior: 'smooth' }); }, [entries, status, pending, open]);
   useEffect(() => { if (open) input.current?.focus(); }, [open]);
+  // 抽屉打开时 Escape 只收起面板，不打断正在后台执行的请求。
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented) {
+        event.preventDefault();
+        setOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open]);
   useEffect(() => {
     const clampOnWindowResize = () => setWidth(current => clampPanelWidth(current));
     window.addEventListener('resize', clampOnWindowResize);
@@ -84,7 +101,8 @@ export function AiAssistant() {
   /** 断流：把当前气泡固定下来，后续增量另起一个。 */
   const flushDelta = () => { deltaOpen.current = false; };
   function stop() { control.current?.abort(); setStatus('正在停止后续操作…'); }
-  function close() { if (control.current) stop(); setOpen(false); }
+  // 关抽屉与中止请求解耦：请求留在后台继续跑完，只有显式点「停止后续操作」才 abort。
+  function close() { setOpen(false); }
   async function send(text: string) {
     text = text.trim(); if (!text || control.current) return;
     const current = new AbortController(); control.current = current;
@@ -92,7 +110,8 @@ export function AiAssistant() {
     try {
       const config = await getConfig(); current.signal.throwIfAborted();
       if (!config.baseUrl || !config.model) throw new Error('请先在「设置 → AI 助手」填写 API 地址和模型并保存。');
-      history.current.push({ role: 'user', content: text });
+      // 后端不接受客户端 system 消息，当前浏览的游戏以界面上下文前缀附在本轮输入里。
+      history.current.push({ role: 'user', content: withBrowsingContext(text, browsingGameId) });
       const confirm = (preview: ConfirmationPreview) => new Promise<boolean>(resolve => {
         // 工具执行前先断流：确认框要独占视觉焦点，之前缓冲的文字必须先落地，
         // 否则确认期间到达的增量会排到确认框后面，读起来像顺序错乱。
@@ -159,10 +178,15 @@ export function AiAssistant() {
   const price = loadPricing();
   const cost = estimateCost(usage, price);
   return <>
-    <button type="button" aria-label="打开 AI 助手" aria-expanded={open} onClick={() => { if (open) close(); else setOpen(true); }} className="mx-2 mb-2 flex h-10 shrink-0 items-center gap-2.5 rounded-md border border-primary/25 bg-primary/5 px-3 text-sm text-primary hover:bg-primary/10">
-      <GeometryIcon name="assistant" /><span>AI 助手</span>{busy && <span className="ml-auto text-xs">处理中</span>}
+    <button type="button" aria-label="打开 AI 助手" aria-expanded={open}
+      title={collapsed ? (busy ? 'AI 助手 · 处理中' : 'AI 助手') : undefined}
+      onClick={() => { if (open) close(); else setOpen(true); }}
+      className={`mx-2 mb-2 flex h-10 shrink-0 items-center rounded-md border border-primary/25 bg-primary/5 text-sm text-primary hover:bg-primary/10 ${collapsed ? 'justify-center px-0' : 'gap-2.5 px-3'}`}>
+      <GeometryIcon name="assistant" />
+      {!collapsed && <span>AI 助手</span>}
+      {busy && !collapsed && <span className="ml-auto text-xs">处理中</span>}
     </button>
-    {open && createPortal(<aside aria-label="AI 助手" style={{ width }} className="fixed inset-y-0 right-0 z-40 flex max-w-[calc(100vw-48px)] flex-col border-l border-border bg-card text-foreground shadow-2xl">
+    {open && createPortal(<aside role="dialog" aria-label="AI 助手" style={{ width }} className="fixed inset-y-0 right-0 z-40 flex max-w-[calc(100vw-48px)] flex-col border-l border-border bg-card text-foreground shadow-2xl">
       <div role="separator" aria-orientation="vertical" aria-label="拖动调整 AI 助手宽度，双击恢复默认" title="拖动调整宽度，双击恢复默认" tabIndex={0}
         aria-valuemin={MIN_PANEL_WIDTH} aria-valuemax={Math.max(MIN_PANEL_WIDTH, Math.round(window.innerWidth - PANEL_VIEWPORT_GAP))} aria-valuenow={Math.round(width)}
         className="group absolute inset-y-0 left-0 z-10 w-3 -translate-x-1/2 cursor-col-resize touch-none outline-none"
@@ -180,7 +204,7 @@ export function AiAssistant() {
         <div className="flex items-center gap-2"><GeometryIcon name="assistant" /><h2 className="font-semibold">AI 助手</h2></div>
         <div className="flex items-center gap-1">
           <button className={button} disabled={busy} onClick={() => { history.current = []; setEntries([]); setUsage(EMPTY_USAGE); }}>清空对话</button>
-          <button className={button} onClick={() => { close(); navigate('/settings'); window.setTimeout(() => document.getElementById('settings-ai')?.scrollIntoView({ block: 'start' }), 200); }}>配置</button>
+          <button className={button} onClick={() => { close(); navigate('/settings#settings-ai'); }}>配置</button>
           <button aria-label="关闭 AI 助手" className="rounded p-2 hover:bg-accent" onClick={close}><GeometryIcon name="close" /></button>
         </div>
       </header>
@@ -196,21 +220,16 @@ export function AiAssistant() {
             return <details key={index} className="rounded-md border border-border bg-background/50 p-3 text-xs"><summary className="cursor-pointer font-medium">{entry.ok ? '已执行' : '操作失败'} · {labels[entry.name ?? entry.text.split('：')[0]] ?? '工具调用'}{detail ? ` · ${detail}` : ''}</summary><p className="mt-2 whitespace-pre-wrap break-all leading-relaxed text-muted-foreground">{entry.text}</p></details>;
           }
           const streaming = entry.kind === 'delta' && busy && index === entries.length - 1;
+          const markdown = entry.kind === 'delta' || entry.kind === 'text';
           return <div key={index} className={`whitespace-pre-wrap break-words rounded-lg px-4 py-3 text-sm leading-relaxed ${entry.kind === 'user' ? 'ml-6 bg-primary/10' : entry.kind === 'error' ? 'border border-destructive/30 text-destructive' : 'mr-3 bg-muted/50'}`}>
-            <p className="mb-1 text-[11px] font-medium text-muted-foreground">{entry.kind === 'user' ? '你' : entry.kind === 'error' ? '提示' : 'AI'}</p>{entry.text}{streaming ? <span className="ml-0.5 inline-block h-4 w-1.5 animate-pulse bg-current align-middle" aria-hidden="true" /> : null}
+            <p className="mb-1 text-[11px] font-medium text-muted-foreground">{entry.kind === 'user' ? '你' : entry.kind === 'error' ? '提示' : 'AI'}</p>{markdown
+              ? <div className="ai-markdown" dangerouslySetInnerHTML={{ __html: renderMarkdown(entry.text) }} />
+              : entry.text}{streaming ? <span className="ml-0.5 inline-block h-4 w-1.5 animate-pulse bg-current align-middle" aria-hidden="true" /> : null}
           </div>;
         })}
-        {pending && (pending.preview.diffs?.length
-          ? <DiffPreview title={pending.preview.title} diffs={pending.preview.diffs}
-              onConfirm={() => pending.resolve(true)} onCancel={() => pending.resolve(false)} />
-          : <div className="rounded-lg border border-primary/40 bg-primary/5 p-4">
-            <p className="text-sm font-medium">{pending.preview.title}</p>
-            {pending.preview.detail ? <p className="mt-1 text-xs text-muted-foreground">{pending.preview.detail}</p> : null}
-            {pending.preview.items?.length ? <ul className="mt-2 max-h-32 list-inside list-disc overflow-y-auto text-xs text-muted-foreground">
-              {pending.preview.items.map(item => <li key={item}>{item}</li>)}
-            </ul> : null}
-            <div className="mt-3 flex gap-2"><button className={button} onClick={() => pending.resolve(true)}>确认执行</button><button className={button} onClick={() => pending.resolve(false)}>取消</button></div>
-          </div>)}
+        {pending && <DiffPreview title={pending.preview.title} detail={pending.preview.detail} items={pending.preview.items}
+          diffs={pending.preview.diffs}
+          onConfirm={() => pending.resolve(true)} onCancel={() => pending.resolve(false)} />}
         {status && <p role="status" className="animate-pulse text-xs text-muted-foreground">{status}</p>}
       </div>
       {usage.requests > 0 && <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-0.5 border-t border-border px-4 py-2 text-[11px] text-muted-foreground">

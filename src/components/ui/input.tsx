@@ -1,5 +1,5 @@
 import { forwardRef } from "react";
-import type { InputHTMLAttributes, TextareaHTMLAttributes } from "react";
+import type { InputHTMLAttributes, SelectHTMLAttributes, TextareaHTMLAttributes } from "react";
 
 import { cn } from "@/lib/utils";
 
@@ -23,14 +23,33 @@ const FIELD_CLASS = cn(
   "disabled:cursor-not-allowed disabled:opacity-50",
 );
 
-export const Input = forwardRef<
-  HTMLInputElement,
-  InputHTMLAttributes<HTMLInputElement>
->(function Input({ className, ...props }, ref) {
-  return (
-    <input ref={ref} className={cn(FIELD_CLASS, "h-9 py-0", className)} {...props} />
-  );
-});
+/**
+ * A4：原生 `<select>` 的统一外观，与 {@link Input} 像素对齐。
+ * 复杂下拉（图标、多选、搜索、玻璃浮层）请使用 `components/ui/select` 的 `Select`
+ * 或 `MultiSelect`；仅需原生表单语义的简单选择框用 `SelectNative`。
+ */
+export const selectClassName = cn(FIELD_CLASS, "h-9 py-0 pr-8");
+
+/** A4：供仍在使用原生 `<select>` 的第二波调用点直接替换 className，或使用 `SelectNative`。 */
+export const Input = Object.assign(
+  forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement>>(function Input({ className, ...props }, ref) {
+    return (
+      <input ref={ref} className={cn(FIELD_CLASS, "h-9 py-0", className)} {...props} />
+    );
+  }),
+  { fieldClassName: FIELD_CLASS },
+);
+
+/** A4：受控/非受控皆可的原生 select 外观包装（不改变选项行为）。 */
+export const SelectNative = forwardRef<HTMLSelectElement, SelectHTMLAttributes<HTMLSelectElement>>(
+  function SelectNative({ className, children, ...props }, ref) {
+    return (
+      <select ref={ref} className={cn(selectClassName, className)} {...props}>
+        {children}
+      </select>
+    );
+  },
+);
 
 export const Textarea = forwardRef<
   HTMLTextAreaElement,

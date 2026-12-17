@@ -845,6 +845,23 @@ pub async fn save_backup_create(app: AppHandle, game_id: i64) -> CmdResult<Snaps
     let (source, root) = game_paths(&app, game_id, false).await?;
     create_snapshot(&source, &root, BackupReason::Manual)
 }
+
+/// Create a manual snapshot before disk cleanup when the game has a configured save path.
+/// Callers must already hold `RunningGames.1`.
+pub(crate) async fn backup_before_cleanup(app: &AppHandle, game_id: i64) -> CmdResult<Option<Snapshot>> {
+    let db = pool(app).await?;
+    let save_path: Option<String> = sqlx::query_scalar("SELECT save_path FROM games WHERE id=?")
+        .bind(game_id)
+        .fetch_optional(&db)
+        .await?
+        .flatten();
+    if save_path.as_deref().is_none_or(|value| value.trim().is_empty()) {
+        return Ok(None);
+    }
+    let (source, root) = game_paths(app, game_id, false).await?;
+    let snapshot = create_snapshot(&source, &root, BackupReason::Manual)?;
+    Ok(Some(snapshot))
+}
 #[tauri::command]
 pub async fn save_backup_list(app: AppHandle, game_id: i64) -> CmdResult<Vec<Snapshot>> {
     let state = app.state::<RunningGames>();

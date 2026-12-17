@@ -15,19 +15,19 @@ use tauri::{AppHandle, Emitter, Manager};
 
 #[derive(Clone, Serialize, sqlx::FromRow)]
 pub struct Source {
-    id: i64,
-    title: String,
-    original_title: Option<String>,
-    developer: Option<String>,
-    status: String,
-    rating: Option<f64>,
-    play_time_seconds: i64,
-    vndb_id: Option<String>,
-    bangumi_id: Option<String>,
-    cover_path: Option<String>,
-    cover_preferences: Option<String>,
+    pub(super) id: i64,
+    pub(super) title: String,
+    pub(super) original_title: Option<String>,
+    pub(super) developer: Option<String>,
+    pub(super) status: String,
+    pub(super) rating: Option<f64>,
+    pub(super) play_time_seconds: i64,
+    pub(super) vndb_id: Option<String>,
+    pub(super) bangumi_id: Option<String>,
+    pub(super) cover_path: Option<String>,
+    pub(super) cover_preferences: Option<String>,
     /// Effective provider/manual classification; unknown games are censored.
-    nsfw: bool,
+    pub(super) nsfw: bool,
 }
 
 impl Source {
@@ -35,7 +35,7 @@ impl Source {
         preferences(&self.cover_preferences)
     }
     /// A hand-picked cover exists (verified or not).
-    fn custom_cover(&self) -> bool {
+    pub(super) fn custom_cover(&self) -> bool {
         custom_path(&self.cover_preferences()).is_some()
     }
 }
@@ -54,18 +54,18 @@ pub struct CoverStatus {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
-    key: String,
-    title: String,
-    original_title: Option<String>,
-    developer: Option<String>,
-    status: String,
-    rating: Option<f64>,
-    play_time_seconds: i64,
-    vndb_id: Option<String>,
-    bangumi_id: Option<String>,
-    cover_url: Option<String>,
-    cover_kind: String,
-    nsfw: bool,
+    pub(super) key: String,
+    pub(super) title: String,
+    pub(super) original_title: Option<String>,
+    pub(super) developer: Option<String>,
+    pub(super) status: String,
+    pub(super) rating: Option<f64>,
+    pub(super) play_time_seconds: i64,
+    pub(super) vndb_id: Option<String>,
+    pub(super) bangumi_id: Option<String>,
+    pub(super) cover_url: Option<String>,
+    pub(super) cover_kind: String,
+    pub(super) nsfw: bool,
 }
 
 fn short(value: &str) -> String {
@@ -88,7 +88,7 @@ fn custom_path(value: &serde_json::Value) -> Option<String> {
         .filter(|s| !s.is_empty())
         .map(str::to_string)
 }
-fn project(source: &Source, cover: Option<String>) -> Option<Entry> {
+pub(super) fn project(source: &Source, cover: Option<String>) -> Option<Entry> {
     let title = short(&source.title);
     if title.is_empty() {
         return None;
@@ -336,8 +336,101 @@ fn current(inner: &runtime::Inner, generation: u64, id: &str) -> bool {
             .is_some_and(|account| account.id == id)
 }
 
-async fn load_sources(db: &sqlx::SqlitePool) -> CmdResult<Vec<Source>> {
-    Ok(sqlx::query_as::<_, Source>("SELECT g.id,g.title,g.original_title,g.developer,g.status,CAST(g.rating AS REAL) AS rating,g.play_time_seconds,g.vndb_id,g.bangumi_id,g.cover_path,s.value AS cover_preferences,CASE WHEN p.value='0' AND COALESCE(n.value,'0')='0' THEN 0 ELSE 1 END AS nsfw FROM games g LEFT JOIN settings s ON s.key='game_cover:'||g.id LEFT JOIN settings n ON n.key='game_nsfw:'||g.id LEFT JOIN settings p ON p.key='game_nsfw_source:'||g.id ORDER BY g.id").fetch_all(db).await?)
+const SOURCE_SELECT: &str = "SELECT g.id,g.title,g.original_title,g.developer,g.status,CAST(g.rating AS REAL) AS rating,g.play_time_seconds,g.vndb_id,g.bangumi_id,g.cover_path,s.value AS cover_preferences,CASE WHEN p.value='0' AND COALESCE(n.value,'0')='0' THEN 0 ELSE 1 END AS nsfw FROM games g LEFT JOIN settings s ON s.key='game_cover:'||g.id LEFT JOIN settings n ON n.key='game_nsfw:'||g.id LEFT JOIN settings p ON p.key='game_nsfw_source:'||g.id";
+
+pub(super) async fn load_sources(db: &sqlx::SqlitePool) -> CmdResult<Vec<Source>> {
+    Ok(sqlx::query_as::<_, Source>(&format!("{SOURCE_SELECT} ORDER BY g.id")).fetch_all(db).await?)
+}
+
+/// Load one local game (with its cover preferences) for friend sharing.
+pub(super) async fn load_source(db: &sqlx::SqlitePool, id: i64) -> CmdResult<Option<Source>> {
+    Ok(sqlx::query_as::<_, Source>(&format!("{SOURCE_SELECT} WHERE g.id=?"))
+        .bind(id)
+        .fetch_optional(db)
+        .await?)
+}
+
+/// Whether a local work carries at least one well-formed public catalogue ID.
+fn public_ids(source: &Source) -> (Option<String>, Option<String>) {
+    let vndb = source
+        .vndb_id
+        .as_ref()
+        .filter(|s| {
+            s.starts_with('v')
+                && (2..=13).contains(&s.len())
+                && s[1..].bytes().all(|b| b.is_ascii_digit())
+        })
+        .cloned();
+    let bangumi = source
+        .bangumi_id
+        .as_ref()
+        .filter(|s| (1..=12).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit()))
+        .cloned();
+    (vndb, bangumi)
+}
+
+/// Plan B: why a work cannot be shared to friends, or `None` when shareable.
+/// Custom-cover works are rejected as a whole before any other rule.
+pub(super) fn share_block_reason(source: &Source, hidden: bool) -> Option<&'static str> {
+    if source.custom_cover() {
+        return Some("custom_cover");
+    }
+    let (vndb, bangumi) = public_ids(source);
+    if (vndb.is_none() && bangumi.is_none()) || short(&source.title).is_empty() {
+        return Some("custom_game");
+    }
+    if hidden {
+        return Some("hidden");
+    }
+    None
+}
+
+/// Render a bounded JPEG thumbnail for the work's public (non-custom) cover.
+pub(super) fn share_cover(source: &Source, roots: &[PathBuf]) -> Option<String> {
+    if source.custom_cover() {
+        return None;
+    }
+    let (effective_path, censored, crop) = cover_choice(source);
+    let path = effective_path
+        .as_deref()
+        .and_then(|value| managed_cover(value, roots))?;
+    std::fs::metadata(&path)
+        .ok()
+        .filter(|m| m.is_file() && m.len() <= 20 * 1024 * 1024)?;
+    let file = std::fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(20 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    thumbnail_with_options(&bytes, censored, crop.as_ref())
+}
+
+/// Strict allowlisted payload for one friend game-share card. The caller passes
+/// a locally loaded source; nothing from the renderer is trusted or forwarded.
+pub(super) fn share_payload(
+    source: &Source,
+    cover: Option<String>,
+) -> CmdResult<serde_json::Value> {
+    let reject =
+        || CmdError("FRIENDS_CUSTOM_GAME: 自定义游戏或自定义封面作品不支持分享给好友".into());
+    if share_block_reason(source, false).is_some() {
+        return Err(reject());
+    }
+    let entry = project(source, cover)
+        .filter(|entry| entry.vndb_id.is_some() || entry.bangumi_id.is_some())
+        .ok_or_else(reject)?;
+    Ok(json!({
+        "key": entry.key,
+        "title": entry.title,
+        "originalTitle": entry.original_title,
+        "developer": entry.developer,
+        "status": entry.status,
+        "rating": entry.rating,
+        "vndbId": entry.vndb_id,
+        "bangumiId": entry.bangumi_id,
+        "coverUrl": entry.cover_url,
+        "coverKind": "source"
+    }))
 }
 
 fn cover_status_row(

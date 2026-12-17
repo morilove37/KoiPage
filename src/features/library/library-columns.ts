@@ -1,4 +1,4 @@
-import { currentTranslate } from "../../lib/i18n-runtime.ts";
+type Translate = (key: string, params?: Record<string, string | number>) => string;
 /**
  * 列表模式的列定义。
  *
@@ -48,19 +48,28 @@ export function listDensity(width: number): ListDensity {
   return width < LIST_WIDE_MIN_WIDTH ? 'medium' : 'wide';
 }
 
-const COLUMNS: Record<ListColumnKey, ListColumn> = {
-  select: { key: 'select', label: '', className: 'w-4 shrink-0' },
-  cover: { key: 'cover', label: '', className: 'w-8 shrink-0' },
-  title: { key: 'title', label: currentTranslate("libraryColumns.game"), className: 'min-w-0 flex-1' },
-  developer: { key: 'developer', label: currentTranslate("info.developer"), className: 'w-32 shrink-0' },
-  status: { key: 'status', label: currentTranslate("common.status"), className: 'w-20 shrink-0' },
-  rating: { key: 'rating', label: currentTranslate("relations.rating"), className: 'w-14 shrink-0 text-right' },
-  playTime: { key: 'playTime', label: currentTranslate("detailSummary.playtime"), className: 'w-24 shrink-0 text-right' },
-  lastPlayed: { key: 'lastPlayed', label: currentTranslate("detailSummary.lastPlayed"), className: 'w-28 shrink-0 text-right' },
-  censor: { key: 'censor', label: currentTranslate("libraryColumns.cover"), className: 'w-20 shrink-0 text-center' },
-  favorite: { key: 'favorite', label: '', className: 'w-8 shrink-0' },
-  actions: { key: 'actions', label: '', className: 'w-9 shrink-0' },
+/**
+ * D3：表头文案不再在模块求值时写死语言，而是在渲染期按当前语言生成。
+ * 列宽、顺序与可见性仍由本文件唯一维护。
+ */
+const COLUMN_LAYOUT: Record<ListColumnKey, { labelKey?: string; className: string }> = {
+  select: { className: 'w-4 shrink-0' },
+  cover: { className: 'w-8 shrink-0' },
+  title: { labelKey: 'libraryColumns.game', className: 'min-w-0 flex-1' },
+  developer: { labelKey: 'info.developer', className: 'w-32 shrink-0' },
+  status: { labelKey: 'common.status', className: 'w-20 shrink-0' },
+  rating: { labelKey: 'relations.rating', className: 'w-14 shrink-0 text-right' },
+  playTime: { labelKey: 'detailSummary.playtime', className: 'w-24 shrink-0 text-right' },
+  lastPlayed: { labelKey: 'detailSummary.lastPlayed', className: 'w-28 shrink-0 text-right' },
+  censor: { labelKey: 'libraryColumns.cover', className: 'w-20 shrink-0 text-center' },
+  favorite: { className: 'w-8 shrink-0' },
+  actions: { className: 'w-9 shrink-0' },
 };
+
+function column(key: ListColumnKey, t?: Translate): ListColumn {
+  const layout = COLUMN_LAYOUT[key];
+  return { key, label: layout.labelKey && t ? t(layout.labelKey) : '', className: layout.className };
+}
 
 /**
  * 某一档密度下的列顺序。
@@ -68,23 +77,24 @@ const COLUMNS: Record<ListColumnKey, ListColumn> = {
  * 中等与窄栏把开发商、最近游玩、评分、时长并进标题下方的次要信息，所以它们
  * 不再是独立列；多选模式下首列换成勾选框，封面列仍然保留（那是行的视觉锚点）。
  */
-export function listColumns(density: ListDensity, options: { selectMode: boolean }): readonly ListColumn[] {
-  const head = options.selectMode ? [COLUMNS.select, COLUMNS.cover] : [COLUMNS.cover];
+export function listColumns(density: ListDensity, options: { selectMode: boolean; t?: Translate }): readonly ListColumn[] {
+  const t = options.t;
+  const head = options.selectMode ? [column('select', t), column('cover', t)] : [column('cover', t)];
   if (density === 'wide') {
     return [
       ...head,
-      COLUMNS.title,
-      COLUMNS.developer,
-      COLUMNS.status,
-      COLUMNS.rating,
-      COLUMNS.playTime,
-      COLUMNS.lastPlayed,
-      ...(options.selectMode ? [] : [COLUMNS.censor]),
-      COLUMNS.favorite,
+      column('title', t),
+      column('developer', t),
+      column('status', t),
+      column('rating', t),
+      column('playTime', t),
+      column('lastPlayed', t),
+      ...(options.selectMode ? [] : [column('censor', t)]),
+      column('favorite', t),
     ];
   }
   if (density === 'medium') {
-    return [...head, COLUMNS.title, COLUMNS.status, COLUMNS.rating, COLUMNS.playTime, COLUMNS.favorite, ...(options.selectMode ? [] : [COLUMNS.actions])];
+    return [...head, column('title', t), column('status', t), column('rating', t), column('playTime', t), column('favorite', t), ...(options.selectMode ? [] : [column('actions', t)])];
   }
-  return [...head, COLUMNS.title, COLUMNS.status, COLUMNS.favorite, ...(options.selectMode ? [] : [COLUMNS.actions])];
+  return [...head, column('title', t), column('status', t), column('favorite', t), ...(options.selectMode ? [] : [column('actions', t)])];
 }

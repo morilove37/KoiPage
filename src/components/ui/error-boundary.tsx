@@ -8,6 +8,12 @@ interface ErrorBoundaryProps {
   children: ReactNode;
   /** Shown in the fallback so the user knows which part of the app failed. */
   label?: string;
+  /**
+   * 路由键（通常是 pathname）。变化时若边界正停留在错误兜底，下一次渲染
+   * 自动重试子树；等同于旧版在外层用 `key={pathname}` 强制重挂载的效果，
+   * 但不会连带重建整个外壳 DOM。
+   */
+  resetKey?: string | number;
 }
 
 interface ErrorBoundaryState {
@@ -36,6 +42,12 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   componentDidCatch(error: Error, info: ErrorInfo): void {
     // The console is the only sink available inside a WebView.
     console.error("[error-boundary]", this.props.label ?? "page", error, info.componentStack);
+  }
+
+  componentDidUpdate(prevProps: ErrorBoundaryProps): void {
+    if (this.state.error && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ error: null });
+    }
   }
 
   private reset = (): void => {

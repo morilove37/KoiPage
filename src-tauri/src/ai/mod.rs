@@ -183,16 +183,14 @@ async fn read_stream(mut response: reqwest::Response, channel: &tauri::ipc::Chan
 
 async fn send_request(config: &Config, key: Option<String>, body: Value, cancel: Arc<Notify>, channel: Option<tauri::ipc::Channel<String>>) -> CmdResult<Value> {
     let work = async {
-        let client = crate::net::proxy::apply(
-            reqwest::Client::builder()
-                .connect_timeout(Duration::from_secs(15))
-                // 流式回复是长连接，整体超时由调用方的取消按钮兜底。
-                .timeout(if channel.is_some() { Duration::from_secs(600) } else { Duration::from_secs(120) })
-                .redirect(reqwest::redirect::Policy::none()),
-        )
-        .build()
-        .map_err(|_| err("无法创建 AI 连接"))?;
-        let mut request = client.post(format!("{}/chat/completions", config.base_url)).json(&body);
+        let client = crate::net::proxy::shared(crate::net::proxy::Profile::Ai)
+            .map_err(|_| err("无法创建 AI 连接"))?;
+        // 流式回复是长连接，整体超时由调用方的取消按钮兜底。
+        let timeout = if channel.is_some() { Duration::from_secs(600) } else { Duration::from_secs(120) };
+        let mut request = client
+            .post(format!("{}/chat/completions", config.base_url))
+            .timeout(timeout)
+            .json(&body);
         if let Some(key) = key { request = request.bearer_auth(key); }
         let mut response = request.send().await.map_err(|e| if e.is_timeout() { err("AI 请求超时，请重试或更换模型") } else { err("无法连接 AI 接口，请检查地址、网络和证书") })?;
         let status = response.status();

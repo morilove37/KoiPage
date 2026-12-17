@@ -2,11 +2,14 @@ import { useState } from "react";
 
 import { coverSrc } from "@/lib/asset";
 import { useTranslate } from "@/lib/i18n";
+import { isNsfwTagName } from "@/lib/safe-mode";
 import { cn } from "@/lib/utils";
 import { useGameCover } from "@/features/covers/store";
 import { effectiveCoverPath, coverThumbnailPath } from "@/features/covers/model";
 import type { CropRect } from "@/features/covers/model";
+import { useLibraryDataStore } from "@/features/library/data-store";
 import { useProtectedCover } from "@/lib/protected-cover";
+import { useAppStore } from "@/store/app";
 
 export interface CoverImageProps {
   /** Absolute filesystem path from `games.coverPath`. */
@@ -48,6 +51,18 @@ export interface CoverImageProps {
 export function CoverImage({ path, gameId, censored, thumbnail, ...props }: CoverImageProps) {
   const t = useTranslate();
   const { preferences, loaded, error } = useGameCover(gameId);
+  const safeMode = useAppStore(state => state.safeMode);
+  const nsfwTagged = useLibraryDataStore(state => {
+    if (!safeMode.enabled || safeMode.scope !== "nsfw" || gameId === undefined) return false;
+    const tagById = new Map(state.tags.map(tag => [tag.id, tag.name]));
+    for (const [gId, tagId] of state.links) {
+      if (gId !== gameId) continue;
+      const name = tagById.get(tagId);
+      if (name && isNsfwTagName(name)) return true;
+    }
+    return false;
+  });
+  const globallyCensored = safeMode.enabled && (safeMode.scope === "all" || nsfwTagged);
   const effective = loaded ? effectiveCoverPath(path, preferences) : null;
   // Crops are percentage-based so they work on the small copy too, but a
   // dimension readout needs the real pixels — that path keeps the original.
@@ -63,7 +78,7 @@ export function CoverImage({ path, gameId, censored, thumbnail, ...props }: Cove
   // 只有「未加载完」这种组件自身状态才在这里取文案；已加载后仍以调用方的
   // fallbackText 为准，页面可以给出更贴合上下文的说明（例如「无封面」）。
   return <CoverImageSource key={src ?? ""} src={src} fallbackSrc={fallbackSrc} {...props}
-    censored={censored ?? preferences.censored}
+    censored={Boolean(censored ?? preferences.censored) || globallyCensored}
     fallbackText={!loaded ? error ? t("ui.coverSettingsFailed") : t("ui.coverLoading") : props.fallbackText} />;
 }
 

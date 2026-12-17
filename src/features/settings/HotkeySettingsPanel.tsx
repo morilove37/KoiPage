@@ -40,7 +40,7 @@ function SingleHotkeyRow({
   const changed = value !== null && draft !== value.spec;
 
   return (
-    <div className="flex flex-col gap-3">
+    <div data-tip-editor="" className="flex flex-col gap-3">
       <div>
         <div className="flex flex-wrap items-center gap-2">
           <h3 className="text-sm font-semibold">{title}</h3>
@@ -49,7 +49,7 @@ function SingleHotkeyRow({
           </span>
           {changed && <span className="text-xs text-muted-foreground">{t("tags.unsaved")}</span>}
         </div>
-        <p className="mt-1 text-xs text-muted-foreground">{description}</p>
+        <p className="mt-1 text-xs text-muted-foreground" data-setting-tip="description">{description}</p>
       </div>
       <div className="flex flex-wrap items-end gap-2">
         <div className="w-full max-w-56">
@@ -80,14 +80,20 @@ function SingleHotkeyRow({
           <Button size="sm" variant="outline" loading={pending === 'disable'} disabled={busy} onClick={() => onSave(false)}>{t("hotkeySettings.disable")}</Button>
         ) : null}
       </div>
-      <div className="text-xs text-muted-foreground">{t("hotkeySettings.forExample")} <kbd className="rounded border border-border bg-muted px-1.5 py-0.5">{placeholder}</kbd>{t("hotkeySettings.pressEnterToSaveAndEnable")} </div>
+      <div className="text-xs text-muted-foreground" data-setting-tip="">{t("hotkeySettings.forExample")} <kbd className="rounded border border-border bg-muted px-1.5 py-0.5">{placeholder}</kbd>{t("hotkeySettings.pressEnterToSaveAndEnable")} </div>
       {error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null}
     </div>
   );
 }
 
+interface BossKeySettings extends HotkeySettings {
+  hideGame: boolean;
+  muteAudio: boolean;
+  active: boolean;
+}
+
 /**
- * 全局快捷键 — summon the manager while a game is fullscreen, plus in-game screenshot capture.
+ * 全局快捷键 — summon the manager while a game is fullscreen, in-game screenshot capture, and Boss Key.
  */
 export function HotkeySettingsPanel() {
   const t = useTranslate();
@@ -101,6 +107,13 @@ export function HotkeySettingsPanel() {
   const [shotPending, setShotPending] = useState<'save' | 'disable' | null>(null);
   const [shotError, setShotError] = useState<string | null>(null);
 
+  const [bossValue, setBossValue] = useState<BossKeySettings | null>(null);
+  const [bossDraft, setBossDraft] = useState('');
+  const [bossHideGame, setBossHideGame] = useState(true);
+  const [bossMuteAudio, setBossMuteAudio] = useState(true);
+  const [bossPending, setBossPending] = useState<'save' | 'disable' | null>(null);
+  const [bossError, setBossError] = useState<string | null>(null);
+
   useEffect(() => {
     let alive = true;
     void hotkeyGet()
@@ -109,6 +122,17 @@ export function HotkeySettingsPanel() {
     void invoke<HotkeySettings>('screenshot_hotkey_get')
       .then(settings => { if (alive) { setShotValue(settings); setShotDraft(settings.spec); setShotError(settings.error); } })
       .catch(cause => { if (alive) setShotError(errorMessage(cause)); });
+    void invoke<BossKeySettings>('boss_key_get')
+      .then(settings => {
+        if (alive) {
+          setBossValue(settings);
+          setBossDraft(settings.spec);
+          setBossHideGame(settings.hideGame);
+          setBossMuteAudio(settings.muteAudio);
+          setBossError(settings.error);
+        }
+      })
+      .catch(cause => { if (alive) setBossError(errorMessage(cause)); });
     return () => { alive = false; };
   }, []);
 
@@ -139,12 +163,31 @@ export function HotkeySettingsPanel() {
     finally { setShotPending(null); }
   }
 
+  async function saveBoss(enabled: boolean, hideGame = bossHideGame, muteAudio = bossMuteAudio) {
+    setBossPending(enabled ? 'save' : 'disable');
+    setBossError(null);
+    try {
+      const settings = await invoke<BossKeySettings>('boss_key_set', {
+        enabled,
+        spec: enabled ? bossDraft.trim() : bossValue?.spec ?? bossDraft,
+        hideGame,
+        muteAudio,
+      });
+      setBossValue(settings);
+      setBossDraft(settings.spec);
+      setBossHideGame(settings.hideGame);
+      setBossMuteAudio(settings.muteAudio);
+      if (settings.error) setBossError(settings.error);
+    } catch (cause) { setBossError(errorMessage(cause)); }
+    finally { setBossPending(null); }
+  }
+
   return (
     <div className="space-y-6">
       <SingleHotkeyRow
         title={t("hotkeySettings.globalToggleShortcut")}
         description={t("hotkeySettings.showTheMainWindowOrMinimize")}
-        placeholder="Ctrl+Alt+K"
+        placeholder="Alt+Shift+K"
         ariaLabel={t("hotkeySettings.globalShortcut")}
         value={value}
         draft={draft}
@@ -163,7 +206,7 @@ export function HotkeySettingsPanel() {
         <SingleHotkeyRow
           title={t("hotkeySettings.inGameScreenshotShortcut")}
           description={t("hotkeySettings.whenPlayingAGameLaunchedBy")}
-          placeholder="Ctrl+Alt+S"
+          placeholder="Alt+Shift+S"
           ariaLabel={t("hotkeySettings.inGameScreenshotShortcut")}
           value={shotValue}
           draft={shotDraft}
@@ -177,6 +220,56 @@ export function HotkeySettingsPanel() {
           }}
           onSave={(enabled) => void saveShot(enabled)}
         />
+      </div>
+
+      <div className="space-y-3 border-t border-border pt-5">
+        <SingleHotkeyRow
+          title={t("bossKey.title")}
+          description={t("bossKey.description")}
+          placeholder="Alt+Shift+B"
+          ariaLabel={t("bossKey.title")}
+          value={bossValue}
+          draft={bossDraft}
+          pending={bossPending}
+          error={bossError}
+          onDraftChange={setBossDraft}
+          onResetDraft={() => {
+            if (!bossValue) return;
+            setBossDraft(bossValue.spec);
+            setBossError(bossValue.error);
+          }}
+          onSave={(enabled) => void saveBoss(enabled)}
+        />
+        <div className="flex flex-wrap items-center gap-4 text-xs">
+          <label className="inline-flex cursor-pointer items-center gap-1.5">
+            <input
+              type="checkbox"
+              className="size-3.5 accent-primary"
+              checked={bossHideGame}
+              disabled={bossPending !== null || !bossValue}
+              onChange={(event) => {
+                const next = event.target.checked;
+                setBossHideGame(next);
+                if (bossValue) void saveBoss(bossValue.enabled, next, bossMuteAudio);
+              }}
+            />
+            <span>{t("bossKey.hideGame")}</span>
+          </label>
+          <label className="inline-flex cursor-pointer items-center gap-1.5">
+            <input
+              type="checkbox"
+              className="size-3.5 accent-primary"
+              checked={bossMuteAudio}
+              disabled={bossPending !== null || !bossValue}
+              onChange={(event) => {
+                const next = event.target.checked;
+                setBossMuteAudio(next);
+                if (bossValue) void saveBoss(bossValue.enabled, bossHideGame, next);
+              }}
+            />
+            <span>{t("bossKey.muteAudio")}</span>
+          </label>
+        </div>
       </div>
     </div>
   );

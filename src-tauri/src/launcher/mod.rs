@@ -45,7 +45,9 @@ pub mod magpie;
 pub mod luna;
 mod process_tree;
 pub mod sessions;
-use process_tree::TrackedChild;
+mod steam;
+pub mod timing;
+use process_tree::{LaunchTargetHint, TrackedChild};
 
 /// Settings key holding the path of the locale-emulation tool ("转区工具").
 pub const LOCALE_TOOL_PATH_KEY: &str = "locale_tool_path";
@@ -72,12 +74,40 @@ pub struct RunningGame {
     child: TrackedChild,
     pub session_id: i64,
     pub started_at: String,
-    clock: std::time::Instant,
+    active_millis: u64,
+    last_tick: std::time::Instant,
+    paused: bool,
 }
 
 impl RunningGame {
+    fn new(child: TrackedChild, session_id: i64, started_at: String) -> Self {
+        Self {
+            child,
+            session_id,
+            started_at,
+            active_millis: 0,
+            last_tick: std::time::Instant::now(),
+            paused: false,
+        }
+    }
+
+    fn tick_timing(&mut self, now: std::time::Instant, now_paused: bool) {
+        if !self.paused && !self.child.is_pending_exit() {
+            self.active_millis = self.active_millis.saturating_add(
+                now.saturating_duration_since(self.last_tick).as_millis() as u64,
+            );
+        }
+        self.paused = now_paused;
+        self.last_tick = now;
+    }
+
     fn elapsed_seconds(&self) -> i64 {
-        self.child.elapsed_since(self.clock).as_secs() as i64
+        let live = if self.paused || self.child.is_pending_exit() {
+            self.active_millis
+        } else {
+            self.active_millis.saturating_add(self.last_tick.elapsed().as_millis() as u64)
+        };
+        (live / 1000) as i64
     }
 }
 
@@ -92,15 +122,42 @@ impl RunningGames {
         self.0.lock().is_ok_and(|map| map.is_empty())
     }
 
+    pub fn all_active_pids(&self) -> Vec<u32> {
+        let Ok(map) = self.0.lock() else { return Vec::new() };
+        let mut pids = Vec::new();
+        for game in map.values() {
+            pids.extend(game.child.active_pids());
+        }
+        pids.sort_unstable();
+        pids.dedup();
+        pids
+    }
+
     /// Public social data is selected later; clone only runtime identifiers under this lock.
     pub fn presence_snapshot(&self) -> CmdResult<Vec<(i64,i64,String,i64)>> {
         Ok(self.0.lock().map_err(|_|CmdError("进程表已损坏".into()))?.iter()
             .map(|(id,g)|(*id,g.session_id,g.started_at.clone(),g.elapsed_seconds())).collect())
     }
+    #[cfg(test)]
     fn poll_exit(&self, game_id: i64, session_id: i64) -> CmdResult<ProcessState> {
+        self.poll_exit_with_policy(game_id, session_id, None)
+    }
+
+    fn poll_exit_with_policy(
+        &self,
+        game_id: i64,
+        session_id: i64,
+        policy: Option<&timing::PlaytimePolicyState>,
+    ) -> CmdResult<ProcessState> {
         let mut map = self.0.lock().map_err(|_| CmdError("进程表已损坏".to_string()))?;
         let Some(entry) = map.get_mut(&game_id) else { return Ok(ProcessState::Gone) };
         if entry.session_id != session_id { return Ok(ProcessState::Gone) }
+        let now = std::time::Instant::now();
+        let now_paused = policy.is_some_and(|p| {
+            let pids = entry.child.active_pids();
+            timing::should_pause_timing(p, &pids)
+        });
+        entry.tick_timing(now, now_paused);
         let code = match entry.child.try_wait() {
             Ok(None) => return Ok(ProcessState::Alive(entry.elapsed_seconds())),
             Ok(Some(status)) => status.code(),
@@ -155,6 +212,7 @@ pub struct GameExitedPayload {
 /// `id` is not selected: the caller already has it as `game_id`.
 #[derive(Debug, Clone, sqlx::FromRow)]
 struct LaunchTarget {
+    install_path: Option<String>,
     exe_path: Option<String>,
     launch_args: Option<String>,
     workdir: Option<String>,
@@ -263,11 +321,19 @@ pub async fn stop_game(app: AppHandle, game_id: i64) -> CmdResult<bool> {
             return Err(CmdError(format!("结束进程失败: {error}")));
         }
     }
-    let exit_code = entry.child.wait().ok().and_then(|s| s.code());
+    // `Child::wait` blocks the thread until the process exits; keep it off the
+    // async runtime's worker threads.
+    let session_id = entry.session_id;
+    let elapsed = entry.elapsed_seconds();
+    let exit_code = tauri::async_runtime::spawn_blocking(move || {
+        entry.child.wait().ok().and_then(|s| s.code())
+    })
+    .await
+    .map_err(|error| CmdError(format!("等待进程退出失败: {error}")))?;
 
     // Reap the session here; the wait task in `launch_game` finds the map entry
     // already gone and returns without touching it.
-    finish_session(&app, game_id, entry.session_id, entry.elapsed_seconds(), exit_code).await?;
+    finish_session(&app, game_id, session_id, elapsed, exit_code).await?;
 
     Ok(true)
 }
@@ -285,29 +351,37 @@ pub async fn export_games(app: AppHandle, format: String, path: String) -> CmdRe
     }
 
     let games = load_export_games(&db).await?;
+    let format = format.trim().to_ascii_lowercase();
+    let dest = PathBuf::from(path);
 
-    let body = match format.trim().to_ascii_lowercase().as_str() {
-        "json" => serde_json::to_string_pretty(&games)
-            .map_err(|e| CmdError(format!("序列化 JSON 失败: {e}")))?,
-        "csv" => games_to_csv(&games),
-        other => {
-            return Err(CmdError(format!(
-                "不支持的导出格式 {other:?}，请使用 \"json\" 或 \"csv\""
-            )));
+    // Serialising the whole library and writing it to disk are blocking; run
+    // them on the blocking pool.
+    tauri::async_runtime::spawn_blocking(move || -> CmdResult<usize> {
+        let body = match format.as_str() {
+            "json" => serde_json::to_string_pretty(&games)
+                .map_err(|e| CmdError(format!("序列化 JSON 失败: {e}")))?,
+            "csv" => games_to_csv(&games),
+            other => {
+                return Err(CmdError(format!(
+                    "不支持的导出格式 {other:?}，请使用 \"json\" 或 \"csv\""
+                )));
+            }
+        };
+
+        let dest = dest.as_path();
+        if let Some(parent) = dest.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| CmdError(format!("无法创建目录 {}: {e}", parent.display())))?;
+            }
         }
-    };
+        std::fs::write(dest, body)
+            .map_err(|e| CmdError(format!("写入 {} 失败: {e}", dest.display())))?;
 
-    let dest = Path::new(path);
-    if let Some(parent) = dest.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| CmdError(format!("无法创建目录 {}: {e}", parent.display())))?;
-        }
-    }
-    std::fs::write(dest, body)
-        .map_err(|e| CmdError(format!("写入 {} 失败: {e}", dest.display())))?;
-
-    Ok(games.len())
+        Ok(games.len())
+    })
+    .await
+    .map_err(|error| CmdError(format!("导出失败: {error}")))?
 }
 
 /// `import_games` — insert games from a JSON/CSV export.
@@ -319,13 +393,17 @@ pub async fn import_games(app: AppHandle, path: String) -> CmdResult<ImportResul
     let _resources = crate::commands::resource_storage::operation_guard()?;
     let db = pool(&app).await?;
     let src = PathBuf::from(path.trim());
-    if !src.is_file() {
-        return Err(CmdError(format!("文件不存在: {}", src.display())));
-    }
-
-    let contents = std::fs::read_to_string(&src)
-        .map_err(|e| CmdError(format!("读取 {} 失败: {e}", src.display())))?;
-    let games = parse_import_file(&src, &contents)?;
+    // Reading and parsing the export file are blocking filesystem work.
+    let games = tauri::async_runtime::spawn_blocking(move || -> CmdResult<Vec<ExportGame>> {
+        if !src.is_file() {
+            return Err(CmdError(format!("文件不存在: {}", src.display())));
+        }
+        let contents = std::fs::read_to_string(&src)
+            .map_err(|e| CmdError(format!("读取 {} 失败: {e}", src.display())))?;
+        parse_import_file(&src, &contents)
+    })
+    .await
+    .map_err(|error| CmdError(format!("导入失败: {error}")))??;
 
     let now = now_iso8601();
     let mut imported = 0usize;
@@ -424,15 +502,20 @@ pub async fn backup_database(app: AppHandle, dest_dir: String) -> CmdResult<Stri
     }
     let dest_dir = PathBuf::from(dest_dir);
 
-    std::fs::create_dir_all(&dest_dir)
-        .map_err(|e| CmdError(format!("无法创建目录 {}: {e}", dest_dir.display())))?;
-    let base = format!("galgame-{}", timestamp_slug());
-    let mut dest = dest_dir.join(format!("{base}.db"));
-    let mut suffix = 1usize;
-    while dest.exists() {
-        dest = dest_dir.join(format!("{base}-{suffix}.db"));
-        suffix += 1;
-    }
+    let dest = tauri::async_runtime::spawn_blocking(move || -> CmdResult<PathBuf> {
+        std::fs::create_dir_all(&dest_dir)
+            .map_err(|e| CmdError(format!("无法创建目录 {}: {e}", dest_dir.display())))?;
+        let base = format!("galgame-{}", timestamp_slug());
+        let mut dest = dest_dir.join(format!("{base}.db"));
+        let mut suffix = 1usize;
+        while dest.exists() {
+            dest = dest_dir.join(format!("{base}-{suffix}.db"));
+            suffix += 1;
+        }
+        Ok(dest)
+    })
+    .await
+    .map_err(|error| CmdError(format!("无法准备备份目录：{error}")))??;
 
     // `VACUUM INTO` asks SQLite itself for a transactionally consistent
     // snapshot. A filesystem copy can silently omit committed pages that are

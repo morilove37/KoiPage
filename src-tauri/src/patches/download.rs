@@ -136,16 +136,13 @@ async fn download_inner(
     expected_sha256: Option<&str>,
     fallback_name: Option<&str>,
 ) -> CmdResult<PatchDownloadResult> {
-    let client = crate::net::proxy::apply(
-        reqwest::Client::builder()
-            .user_agent("KoiPage PatchDownloader/1.0")
-            .timeout(std::time::Duration::from_secs(300)),
-    )
-    .build()
-    .map_err(|e| CmdError(format!("创建下载客户端失败：{e}")))?;
+    let client = crate::net::proxy::shared(crate::net::proxy::Profile::Plain)
+        .map_err(|e| CmdError(format!("创建下载客户端失败：{}", e.0)))?;
 
     let mut response = client
         .get(url.clone())
+        .header(reqwest::header::USER_AGENT, "KoiPage PatchDownloader/1.0")
+        .timeout(std::time::Duration::from_secs(300))
         .send()
         .await
         .map_err(|e| CmdError(format!("下载连接失败：{e}{}", crate::net::proxy::failure_hint())))?

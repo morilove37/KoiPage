@@ -63,6 +63,7 @@ export default {
         glass: {
           DEFAULT: "hsl(var(--glass))",
           strong: "hsl(var(--glass-strong))",
+          tile: "hsl(var(--glass-tile-bg))",
           border: "hsl(var(--glass-border))",
           highlight: "hsl(var(--glass-highlight))",
         },
@@ -122,11 +123,6 @@ export default {
           "0%, 100%": { transform: "translate3d(0, 0, 0) scale(0.96)" },
           "50%": { transform: "translate3d(4%, 7%, 0) scale(1.1)" },
         },
-        /** Whole-background hue rotation: keeps the glass tint alive. */
-        "hue-drift": {
-          from: { filter: "hue-rotate(0deg)" },
-          to: { filter: "hue-rotate(360deg)" },
-        },
       },
       animation: {
         "fade-in": "fade-in 160ms ease-out both",
@@ -136,7 +132,6 @@ export default {
         "blob-a": "blob-drift-a 22s ease-in-out infinite",
         "blob-b": "blob-drift-b 28s ease-in-out infinite",
         "blob-c": "blob-drift-c 34s ease-in-out infinite",
-        "hue-drift": "hue-drift 48s linear infinite",
       },
       boxShadow: {
         /** Lift for a hovered interactive surface. */
@@ -148,8 +143,10 @@ export default {
           "0 18px 48px -12px var(--glass-shadow), inset 0 1px 0 0 var(--glass-highlight)",
       },
       backdropBlur: {
-        glass: "18px",
-        "glass-strong": "28px",
+      // 与 glass-appearance / index.css 的 --glass-blur 保持同一来源：
+      // 用户调整玻璃模糊时会同步影响 backdrop-blur-glass 工具类。
+      glass: "24px",
+      "glass-strong": "28px",
       },
     },
   },

@@ -3,10 +3,11 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { ImportWaitDialog } from "@/features/metadata/ImportWaitDialog";
-import { metadataDetail, metadataSearch } from "@/lib/db";
+import { metadataDetail, metadataDetailByIds, metadataSearch } from "@/lib/db";
 import type { GameInput, MetadataCandidate, MetadataDetail } from "@/lib/db";
 import { createGameFromMetadata } from "@/features/metadata/create-game";
 import { ALL_PROVIDERS, FIELD_ORDER, errorMessage, hasFieldData, providerLabel, titleFor } from "@/features/metadata/fields";
+import { detectInlineIds, formatIdLookupLabel } from "@/features/metadata/id-lookup";
 
 import { ImportQueue, type ImportContext, type ImportOutcome, type ImportStatus } from "./import-queue";
 export interface PendingImport { draft: GameInput; manual: boolean; }
@@ -36,6 +37,25 @@ export default function BatchImportDialog({ drafts, onFinished, onClose, onManua
   finished.current = onFinished;
 
   async function importOne(draft: GameInput, context: ImportContext): Promise<ImportOutcome> {
+    const directIds = detectInlineIds(draft.title);
+    if (directIds) {
+      context.update('loading', formatIdLookupLabel(directIds));
+      const detail = await metadataDetailByIds(directIds, false);
+      if (context.stopped()) return { status: 'pending', message: '' };
+      const title = titleFor(detail, 'zh') || detail.title || draft.title;
+      context.update('saving', title);
+      const result = await createGameFromMetadata(
+        { ...draft, title },
+        detail,
+        FIELD_ORDER.filter(field => hasFieldData(detail, field)),
+        Boolean(detail.coverUrl?.trim()),
+      );
+      return {
+        status: 'imported',
+        message: [`${result.game.title} · ${detail.attribution || providerLabel(detail.provider)}`, result.coverWarning].filter(Boolean).join('；'),
+      };
+    }
+
     context.update('searching');
     const found = await metadataSearch(draft.title, [...ALL_PROVIDERS]);
     if (context.stopped()) return { status: 'pending', message: '' };

@@ -19,32 +19,74 @@ pub async fn sync_asset_scope(app: AppHandle) -> CmdResult<usize> {
     .fetch_all(&pool)
     .await?;
 
-    let mut granted = 0usize;
-    for (path,) in paths {
-        if std::path::Path::new(&path).is_file() {
-            crate::allow_asset_file(&app, &path);
-            granted += 1;
-        }
-    }
+    // Managed cover directories are app-owned storage: grant each existing one
+    // once instead of registering a scope entry per file. Paths outside them
+    // (games' source covers, user-picked custom covers) are still granted one
+    // by one below, so configuring a scan root never exposes a whole disk tree.
+    // Grid and list layouts load the cached 320px copies from `covers/thumbs`.
     let custom: Vec<(Option<String>,)> = sqlx::query_as("SELECT value FROM settings WHERE key LIKE 'game_cover:%'")
         .fetch_all(&pool).await?;
+
+    let mut seen = std::collections::HashSet::new();
+    let mut candidates: Vec<String> = Vec::new();
+    for (path,) in paths {
+        if seen.insert(path.clone()) {
+            candidates.push(path);
+        }
+    }
     for (raw,) in custom {
         if let Some(value) = raw.and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()) {
             if let Some(path) = value.get("customPath").and_then(|p| p.as_str()) {
-                if std::path::Path::new(path).is_file() { crate::allow_asset_file(&app, path); granted += 1; }
+                let owned = path.to_string();
+                if seen.insert(owned.clone()) {
+                    candidates.push(owned);
+                }
             }
         }
     }
-    // Grid and list layouts load the cached 320px copies instead of the
-    // originals. Granting the whole directory once beats one scope entry per
-    // thumbnail, and the directory only ever holds files the app wrote itself.
-    if let Ok(root) = super::resource_storage::root(&app) {
-        let thumbs = root.join("covers").join("thumbs");
-        if thumbs.is_dir() {
-            let _ = app.asset_protocol_scope().allow_directory(&thumbs, false);
+
+    let root = super::resource_storage::root(&app).ok();
+    let app_handle = app.clone();
+    // All directory scope checks, canonicalize() calls, is_file() stats and
+    // per-file scope grants run together on the blocking thread pool.
+    let granted = tauri::async_runtime::spawn_blocking(move || {
+        let managed_dirs = root
+            .as_ref()
+            .map(|r| vec![r.join("covers"), r.join("custom-covers")])
+            .unwrap_or_default();
+        if let Some(r) = root.as_ref() {
+            for managed in [r.join("covers"), r.join("covers").join("thumbs"), r.join("custom-covers")] {
+                if managed.is_dir() {
+                    let _ = app_handle.asset_protocol_scope().allow_directory(&managed, false);
+                }
+            }
         }
-    }
+        let canonical_managed: Vec<std::path::PathBuf> = managed_dirs
+            .iter()
+            .filter_map(|dir| dir.canonicalize().ok())
+            .collect();
+        let mut count = 0usize;
+        for path in candidates {
+            if is_outside_managed_roots(&path, &canonical_managed) && std::path::Path::new(&path).is_file() {
+                crate::allow_asset_file(&app_handle, &path);
+                count += 1;
+            }
+        }
+        count
+    })
+    .await
+    .unwrap_or(0);
     Ok(granted)
+}
+
+/// Whether `path` lives outside the app-managed `covers` or `custom-covers` roots
+/// (already covered by the directory grants in [`sync_asset_scope`]).
+fn is_outside_managed_roots(path: &str, canonical_managed: &[std::path::PathBuf]) -> bool {
+    let candidate = match std::path::Path::new(path).canonicalize() {
+        Ok(candidate) => candidate,
+        Err(_) => return true,
+    };
+    !canonical_managed.iter().any(|dir| candidate.starts_with(dir))
 }
 
 /// `scan_roots_list` — all configured scan roots, oldest first.

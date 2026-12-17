@@ -1,5 +1,5 @@
 import { settingsGet, settingsSet } from "./db";
-import { DEFAULT_LOCALE, LOCALE_SETTING, isLocale, useLocaleStore, type Locale } from "./i18n-runtime.ts";
+import { DEFAULT_LOCALE, LOCALE_SETTING, ensureLocale, isLocale, useLocaleStore, type Locale } from "./i18n-runtime.ts";
 export * from "./i18n-runtime.ts";
 
 let loadingLocale: Promise<void> | null = null;
@@ -24,7 +24,12 @@ export function loadLocale(): Promise<void> {
     loadingLocale = settingsGet(LOCALE_SETTING)
       .then(value => {
         if (revision === localeRevision) {
-          useLocaleStore.setState({ loaded: true, locale: isLocale(value) ? value : DEFAULT_LOCALE });
+          const locale = isLocale(value) ? value : DEFAULT_LOCALE;
+          useLocaleStore.setState({ loaded: true, locale });
+          void ensureLocale(locale).catch(cause => console.warn("[i18n] locale chunk:", cause));
+          // 另一语种在后台预热，切换语言时无需等待网络/磁盘。
+          const other: Locale = locale === "en" ? "zh-CN" : "en";
+          void ensureLocale(other).catch(() => {});
         }
       })
       .catch(cause => {
@@ -50,10 +55,10 @@ export function loadLocale(): Promise<void> {
 export async function setLocale(locale: Locale): Promise<void> {
   localeRevision++;
   useLocaleStore.setState({ loaded: true, locale });
+  await ensureLocale(locale).catch(cause => console.warn("[i18n] locale chunk:", cause));
   try {
     await settingsSet(LOCALE_SETTING, locale);
   } catch (cause) {
     console.warn("[i18n] saving locale:", cause);
   }
 }
-

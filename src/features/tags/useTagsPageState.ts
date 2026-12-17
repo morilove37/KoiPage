@@ -1,20 +1,20 @@
 import { summariseNames } from "./tag-summary";
 import { useToast } from '@/components/Toast';
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { pinyinReadyVersion, subscribePinyinReady } from "@/lib/pinyin-search";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 
 import { useTranslate } from "@/lib/i18n";
 import { useLocalizedTags } from "@/lib/localization";
-import { gameUpdate, gamesTagsGet, tagCreate, tagDelete, tagUpdate } from "@/lib/db";
+import { tagCreate, tagDelete, tagUpdate } from "@/lib/db";
 import { useAppStore } from "@/store/app";
-import { isFavorite } from "@/types/game";
 import type { Game, Tag } from "@/types/game";
 
 import {
   ensureLibraryData,
   loadAllLibraryGames,
   removeCachedTags,
-  setLibraryGames,
+  toggleLibraryFavorite,
   useLibraryDataStore,
 } from "@/features/library/data-store";
 import {
@@ -25,7 +25,7 @@ import {
   tagQueryKeywords,
 } from "@/features/tags/tag-search";
 import type { TagSearchMode } from "@/features/tags/tag-search";
-import { filterGamesByGroups, groupTagsByKeyword, matchedTagIds } from "@/features/tags/tag-game-results";
+import { filterGamesByGroups, groupTagsByKeyword, matchedTagIds, unusedTags } from "@/features/tags/tag-game-results";
 
 export function useTagsPageState() {
   const location = useLocation();
@@ -41,11 +41,11 @@ export function useTagsPageState() {
   const hasMorePages = useLibraryDataStore(state => state.nextCursor !== null);
   const loading = useLibraryDataStore(state => state.loading);
   const loadError = useLibraryDataStore(state => state.error);
-  const [actionError, setError] = useState<string | null>(null);
   // Keep the catalogue visible while unused links are verified against the database.
   const tags = allTags;
-  const error = actionError ?? loadError;
+  const error = loadError;
   const toast = useToast();
+  const setError = useCallback((message: string | null) => { if (message) toast(message); }, [toast]);
   // 标签名翻译（离线词典）和界面文案翻译是两套机制，前者叫 tagLabel，
   // 后者叫 t，避免两者同名互相遮蔽。
   const { t: tagLabel } = useLocalizedTags(tags.length > 0);
@@ -73,12 +73,13 @@ export function useTagsPageState() {
    * The toggle below the box is the escape hatch for narrowing.
    */
   const [searchMode, setSearchMode] = useState<TagSearchMode>(() => readTagSearchMode());
+  const pinyinReady = useSyncExternalStore(subscribePinyinReady, pinyinReadyVersion, () => 0);
   const keywords = useMemo(() => tagQueryKeywords(search), [search]);
   const searching = keywords.length > 0;
-  const visibleTags = useMemo(
-    () => filterTagsByQuery(tags, search, tagLabel, searchMode),
-    [tags, search, tagLabel, searchMode],
-  );
+  const visibleTags = useMemo(() => {
+    void pinyinReady;
+    return filterTagsByQuery(tags, search, tagLabel, searchMode);
+  }, [tags, search, tagLabel, searchMode, pinyinReady]);
 
   const [newName, setNewName] = useState("");
   const [creating, setCreating] = useState(false);
@@ -89,6 +90,8 @@ export function useTagsPageState() {
 
   const [pendingDelete, setPendingDelete] = useState<Tag[] | null>(null);
   const [selecting, setSelecting] = useState(false);
+  /** Whether the batch merge dialog for the selected tags is open. */
+  const [batchMergeOpen, setBatchMergeOpen] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const selectedTags = tags.filter(tag => selectedIds.has(tag.id));
@@ -177,51 +180,10 @@ export function useTagsPageState() {
     return () => cancelAnimationFrame(frame);
   }, [loading, tags, targetTagId, location.key]);
 
-  // Cleanup belongs to an actual visit. The shared startup read only gives
-  // this page the rows to render and the associations to check.
-  const bootstrapped = useRef(false);
-  useEffect(() => {
-    if (!loaded || bootstrapped.current) return;
-    bootstrapped.current = true;
-    const cached = useLibraryDataStore.getState();
-    const used = new Set(cached.links.map(([, tagId]) => tagId));
-    const candidates = cached.tags.filter(tag => !used.has(tag.id));
-    if (!candidates.length) return;
-    void (async () => {
-      try {
-        // Confirm the cached candidates are still unused before deleting them.
-        const currentLinks = await gamesTagsGet();
-        const stillUsed = new Set(currentLinks.map(([, tagId]) => tagId));
-        const orphans = candidates.filter(tag => !stillUsed.has(tag.id));
-        const cleaned: string[] = [];
-        const failed: string[] = [];
-        const results = await Promise.allSettled(orphans.map(tag => tagDelete(tag.id)));
-        const removed = new Set<number>();
-        results.forEach((result, index) => {
-          const tag = orphans[index];
-          if (result.status === 'fulfilled') { cleaned.push(tag.name); removed.add(tag.id); }
-          else failed.push(tag.name);
-        });
-        if (cleaned.length > 0) {
-          removeCachedTags(removed);
-          toast(t("tags.cleaned", {
-            count: cleaned.length,
-            names: summariseNames(cleaned, listSeparator, moreNames),
-          }));
-        }
-        if (failed.length > 0) {
-          setError(t("tags.cleanFailed", {
-            count: failed.length,
-            names: summariseNames(failed, listSeparator, moreNames),
-          }));
-        }
-      } catch (cause) {
-        setError(cause instanceof Error ? cause.message : String(cause));
-      }
-    })();
-    // `t` 变化只会在切换语言时发生，而 `bootstrapped` 保证清理不会因此重跑；
-    // 列进依赖是为了拿到最新的语言而不是闭包里的旧值。
-  }, [loaded, toast, t, listSeparator, moreNames]);
+  // Unused tags are no longer pruned silently on entry: a tag created a moment
+  // ago is legitimately unused. They are offered as a closable notice instead
+  // and only removed after the user confirms.
+  const unusedCandidates = useMemo(() => unusedTags(tags, links), [tags, links]);
 
   /** tagId -> number of games carrying it. */
   const usageCount = useMemo(() => {
@@ -284,22 +246,21 @@ export function useTagsPageState() {
    * resolves to the tag that most of the library actually carries). `null` marks
    * a keyword that no tag contains, which makes the game-level jump pointless.
    */
-  const keywordTags = useMemo(
-    () =>
-      keywords.map((keyword) => {
-        const candidates = tags.filter((tag) =>
-          tagMatchesKeywords(tagLabel(tag.name), tag.name, [keyword], "any"),
-        );
-        if (candidates.length === 0) return null;
-        const exact = candidates.find((tag) => normalizeTagQuery(tagLabel(tag.name)) === keyword);
-        if (exact) return exact.id;
-        const mostUsed = candidates.reduce((best, tag) =>
-          (usageCount.get(tag.id) ?? 0) > (usageCount.get(best.id) ?? 0) ? tag : best,
-        );
-        return mostUsed.id;
-      }),
-    [keywords, tags, tagLabel, usageCount],
-  );
+  const keywordTags = useMemo(() => {
+    void pinyinReady;
+    return keywords.map((keyword) => {
+      const candidates = tags.filter((tag) =>
+        tagMatchesKeywords(tagLabel(tag.name), tag.name, [keyword], "any"),
+      );
+      if (candidates.length === 0) return null;
+      const exact = candidates.find((tag) => normalizeTagQuery(tagLabel(tag.name)) === keyword);
+      if (exact) return exact.id;
+      const mostUsed = candidates.reduce((best, tag) =>
+        (usageCount.get(tag.id) ?? 0) > (usageCount.get(best.id) ?? 0) ? tag : best,
+      );
+      return mostUsed.id;
+    });
+  }, [keywords, tags, tagLabel, usageCount, pinyinReady]);
   /** Only meaningful with two or more keywords; a single one is just a filter. */
   const canFilterGames = keywords.length >= 2 && keywordTags.every((id) => id !== null);
 
@@ -310,22 +271,21 @@ export function useTagsPageState() {
    * still needs a click to unfold anything.
    */
   const gameMode = keywords.length >= 2;
-  const keywordGroups = useMemo(
-    () =>
-      gameMode
-        ? groupTagsByKeyword(tags, keywords, (tag, keyword) =>
-            tagMatchesKeywords(tagLabel(tag.name), tag.name, [keyword], "any"),
-          )
-        : [],
-    [gameMode, keywords, tags, tagLabel],
-  );
+  const keywordGroups = useMemo(() => {
+    void pinyinReady;
+    return gameMode
+      ? groupTagsByKeyword(tags, keywords, (tag, keyword) =>
+          tagMatchesKeywords(tagLabel(tag.name), tag.name, [keyword], "any"),
+        )
+      : [];
+  }, [gameMode, keywords, tags, tagLabel, pinyinReady]);
   const highlightTagIds = useMemo(() => matchedTagIds(keywordGroups), [keywordGroups]);
   const matchedGames = useMemo(() => {
     if (keywordGroups.length === 0) return [];
-    return filterGamesByGroups(games, links, keywordGroups)
+    return filterGamesByGroups(games, links, keywordGroups, searchMode)
       .slice()
       .sort((a, b) => a.title.localeCompare(b.title, "zh-Hans-CN") || a.id - b.id);
-  }, [games, links, keywordGroups]);
+  }, [games, links, keywordGroups, searchMode]);
 
   const filterGamesByKeywords = () => {
     const ids = keywordTags.filter((id): id is number => id !== null);
@@ -387,7 +347,7 @@ export function useTagsPageState() {
       // Colours are no longer part of the tag feature; new tags stay plain.
       await tagCreate(name, null);
       setNewName("");
-      toast(t("tags.created", { name }));
+      toast(t("tags.createdKept", { name }));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -399,7 +359,7 @@ export function useTagsPageState() {
     setEditingId(tag.id);
     setEditName(tag.name);
     setError(null);
-  }, []);
+  }, [setError]);
 
   const saveEdit = async () => {
     if (editingId === null || savingEdit) return;
@@ -455,22 +415,12 @@ export function useTagsPageState() {
   };
 
   const toggleFavorite = useCallback(async (game: Game) => {
-    const next = isFavorite(game) ? 0 : 1;
-    // Optimistic, exactly like the library: the star must react instantly.
-    setLibraryGames((current) =>
-      current.map((item) => (item.id === game.id ? { ...item, favorite: next } : item)),
-    );
     try {
-      await gameUpdate(game.id, { favorite: next });
+      await toggleLibraryFavorite(game);
     } catch (cause) {
-      setLibraryGames((current) =>
-        current.map((item) =>
-          item.id === game.id ? { ...item, favorite: game.favorite } : item,
-        ),
-      );
       setError(cause instanceof Error ? cause.message : String(cause));
     }
-  }, []);
+  }, [setError]);
   const requestDelete = useCallback((tag: Tag) => {
     setDeleteError(null);
     setPendingDelete([tag]);
@@ -487,5 +437,6 @@ export function useTagsPageState() {
     toggleSelected, toggleExpanded, startEdit, setAliasTag, requestDelete, gamesByTag, editName,
     setEditName, saveEdit, aliasTag, setError, toast, pendingDelete, listSeparator, moreNames,
     deleteError, remove,
+    unusedCandidates, batchMergeOpen, setBatchMergeOpen,
   } as const;
 }

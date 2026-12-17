@@ -8,12 +8,12 @@ import type { useScanImport } from "./useScanImport";
 
 type Props = Pick<ReturnType<typeof useScanImport>,
   "scanning" | "busy" | "pickExecutables" | "pickDirectory" | "defaultPath" | "rootPath" | "setRootPath"
-  | "maxDepth" | "setMaxDepth" | "runScan" | "roots"
+  | "maxDepth" | "setMaxDepth" | "runScan" | "roots" | "runScanAll" | "cancelScan"
 >;
 
 export function ScanSourceStep({
   scanning, busy, pickExecutables, pickDirectory, defaultPath, rootPath, setRootPath, maxDepth,
-  setMaxDepth, runScan, roots,
+  setMaxDepth, runScan, roots, runScanAll, cancelScan,
 }: Props) {
   return (
     <div className="space-y-4 p-5">
@@ -67,22 +67,32 @@ export function ScanSourceStep({
       </details>
       {roots.length > 0 ? (
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-xs text-muted-foreground">快速扫描</span>
+          <span className="text-xs text-muted-foreground">已启用的扫描根目录</span>
           {roots.map((root) => (
             <button
-              key={root}
+              key={root.path}
               type="button"
               className="rounded-md border border-border px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground disabled:opacity-50"
-              title={root}
+              title={`${root.path}（深度 ${root.maxDepth}）`}
               disabled={busy}
               onClick={() => {
-                setRootPath(root);
-                void runScan(root, maxDepth);
+                setRootPath(root.path);
+                setMaxDepth(root.maxDepth);
+                void runScan(root.path, root.maxDepth);
               }}
             >
-              {baseName(root)}
+              {baseName(root.path)}
             </button>
           ))}
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => void runScanAll()}>
+            一键扫描全部已启用根目录（{roots.length}）
+          </Button>
+        </div>
+      ) : null}
+      {scanning ? (
+        <div className="flex items-center gap-3 text-xs text-muted-foreground" role="status" aria-live="polite">
+          <span>正在扫描…</span>
+          <Button size="sm" variant="outline" onClick={cancelScan}>取消扫描</Button>
         </div>
       ) : null}
     </div>

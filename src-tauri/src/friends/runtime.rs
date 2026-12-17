@@ -28,6 +28,8 @@ pub struct SavedPreferences {
     pub share_library: bool,
     pub share_history: bool,
     pub invisible: bool,
+    #[serde(default = "super::model::default_true")]
+    pub receive_interactions: bool,
     pub hidden_game_ids: Vec<i64>,
 }
 #[derive(Default)]
@@ -89,6 +91,13 @@ impl Inner {
             "FRIENDS_REQUEST",
             "FRIENDS_INPUT",
             "FRIENDS_RATE",
+            "FRIENDS_GAME_BLOCKED",
+            "FRIENDS_CUSTOM_GAME",
+            "FRIENDS_INTERACT_DISABLED",
+            "FRIENDS_LIBRARY_BANNED",
+            "FRIENDS_LIBRARY_CLOSED",
+            "FRIENDS_INTERACT_",
+            "FRIENDS_GAME_HIDDEN",
         ]
         .iter()
         .any(|p| error.0.starts_with(p))

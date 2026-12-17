@@ -1,6 +1,6 @@
 import { formatDateTime } from "../../lib/date-format.ts";
 import { useTranslate } from "@/lib/i18n";
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
@@ -15,7 +15,9 @@ import { refreshLibraryData } from '@/features/library/data-store';
 import { coverSrc } from '@/lib/asset';
 import { initDatabase } from '@/lib/db';
 import { invoke } from '@/lib/logging';
+import { useAppStore } from '@/store/app';
 import { cn } from '@/lib/utils';
+import { galleryArrowDirection, isGalleryMetaDirty, stepGalleryIndex } from './gallery-nav';
 
 export interface GameScreenshot {
   id: number;
@@ -45,6 +47,7 @@ function formatShotTime(iso: string): string {
 export function ScreenshotGalleryPanel({ gameId }: ScreenshotGalleryPanelProps) {
   const t = useTranslate();
   const toast = useToast();
+  const safeScreenshots = useAppStore((state) => state.safeMode.enabled && state.safeMode.blurScreenshots);
   const [shots, setShots] = useState<GameScreenshot[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -53,6 +56,14 @@ export function ScreenshotGalleryPanel({ gameId }: ScreenshotGalleryPanelProps) 
   const [captionDraft, setCaptionDraft] = useState('');
   const [spoilerDraft, setSpoilerDraft] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<GameScreenshot | null>(null);
+  /** Latest drafts, so async switches/close always see current input. */
+  const drafts = useRef({ caption: '', spoiler: false });
+  drafts.current = { caption: captionDraft, spoiler: spoilerDraft };
+  const activeRef = useRef<GameScreenshot | null>(null);
+  activeRef.current = activeShot;
+  const shotsRef = useRef<GameScreenshot[]>([]);
+  shotsRef.current = shots;
+  const metaDirty = isGalleryMetaDirty(activeShot, captionDraft, spoilerDraft);
 
   const reload = useCallback(async () => {
     setLoading(true);
@@ -93,6 +104,7 @@ export function ScreenshotGalleryPanel({ gameId }: ScreenshotGalleryPanelProps) 
     setActiveShot(shot);
     setCaptionDraft(shot.caption);
     setSpoilerDraft(shot.spoiler);
+    drafts.current = { caption: shot.caption, spoiler: shot.spoiler };
   }
 
   async function importScreenshots() {
@@ -136,25 +148,99 @@ export function ScreenshotGalleryPanel({ gameId }: ScreenshotGalleryPanelProps) 
     }
   }
 
+  /**
+   * Persist caption/spoiler for `shot`. Returns the updated row, or `null`
+   * when the write failed (the error is shown in the panel).
+   */
+  async function persistMeta(shot: GameScreenshot, caption: string, spoiler: boolean): Promise<GameScreenshot | null> {
+    try {
+      const updated = await invoke<GameScreenshot>('screenshot_update', {
+        id: shot.id,
+        caption,
+        spoiler,
+      });
+      setShots((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      return updated;
+    } catch (cause) {
+      setError(errorMessage(cause));
+      return null;
+    }
+  }
+
   async function saveMeta() {
-    if (!activeShot || busy) return;
+    const shot = activeRef.current;
+    if (!shot || busy) return;
     setBusy(true);
     setError(null);
     try {
-      const updated = await invoke<GameScreenshot>('screenshot_update', {
-        id: activeShot.id,
-        caption: captionDraft,
-        spoiler: spoilerDraft,
-      });
-      setShots((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
-      setActiveShot(updated);
-      toast(t("screenshotGallery.captionSaved"));
-    } catch (cause) {
-      setError(errorMessage(cause));
+      const updated = await persistMeta(shot, drafts.current.caption, drafts.current.spoiler);
+      if (updated && activeRef.current?.id === updated.id) {
+        setActiveShot(updated);
+        setCaptionDraft(updated.caption);
+        setSpoilerDraft(updated.spoiler);
+        drafts.current = { caption: updated.caption, spoiler: updated.spoiler };
+        toast(t("screenshotGallery.captionSaved"));
+      }
     } finally {
       setBusy(false);
     }
   }
+
+  /**
+   * Autosave pending caption/spoiler edits before leaving the current shot
+   * (switching with prev/next or closing). A failed save keeps the lightbox
+   * open on the original shot so the user's text is not silently dropped.
+   */
+  async function flushBeforeLeave(): Promise<boolean> {
+    const shot = activeRef.current;
+    if (!shot) return true;
+    if (busy) return false;
+    if (!isGalleryMetaDirty(shot, drafts.current.caption, drafts.current.spoiler)) return true;
+    setBusy(true);
+    setError(null);
+    try {
+      const updated = await persistMeta(shot, drafts.current.caption, drafts.current.spoiler);
+      return updated !== null;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function stepShot(direction: -1 | 1) {
+    const current = activeRef.current;
+    if (!current || busy) return;
+    const nextId = stepGalleryIndex(shotsRef.current.map((item) => item.id), current.id, direction);
+    if (nextId === null) return;
+    const ok = await flushBeforeLeave();
+    if (!ok) return;
+    const next = shotsRef.current.find((item) => item.id === nextId);
+    if (next) openLightbox(next);
+  }
+
+  async function closeLightbox() {
+    if (busy) return;
+    const ok = await flushBeforeLeave();
+    if (!ok) return;
+    setActiveShot(null);
+  }
+
+  // Left/Right arrows move between screenshots while the lightbox is open.
+  // Ignored while typing in the caption field so caret movement still works.
+  const stepShotRef = useRef(stepShot);
+  stepShotRef.current = stepShot;
+  useEffect(() => {
+    if (!activeShot) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const direction = galleryArrowDirection(event.key);
+      if (direction === null || event.altKey || event.ctrlKey || event.metaKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+      event.preventDefault();
+      void stepShotRef.current(direction);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeShot]);
 
   async function setAsCover(shot: GameScreenshot) {
     if (busy) return;
@@ -214,6 +300,7 @@ export function ScreenshotGalleryPanel({ gameId }: ScreenshotGalleryPanelProps) 
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
             {shots.map((shot) => {
               const src = coverSrc(shot.filePath);
+              const blurred = shot.spoiler || safeScreenshots;
               return (
                 <button
                   key={shot.id}
@@ -229,11 +316,11 @@ export function ScreenshotGalleryPanel({ gameId }: ScreenshotGalleryPanelProps) 
                         loading="lazy"
                         className={cn(
                           'h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.02]',
-                          shot.spoiler && 'scale-110 blur-lg',
+                          blurred && 'scale-110 blur-lg',
                         )}
                       />
                     ) : null}
-                    {shot.spoiler ? (
+                    {blurred ? (
                       <span className="absolute inset-0 flex items-center justify-center bg-black/45 px-2 text-center text-[11px] font-medium text-white">{t("screenshotGallery.spoilerClickToReveal")} </span>
                     ) : null}
                   </div>
@@ -252,13 +339,34 @@ export function ScreenshotGalleryPanel({ gameId }: ScreenshotGalleryPanelProps) 
 
       <Dialog
         open={activeShot !== null}
-        onClose={() => setActiveShot(null)}
+        onClose={() => void closeLightbox()}
         className="max-w-3xl"
         title={activeShot?.caption || t("screenshotGallery.screenshotDetails")}
         description={activeShot ? formatShotTime(activeShot.createdAt) : undefined}
         footer={
           activeShot ? (
             <>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={busy || shots.length < 2}
+                aria-label={t("screenshotGallery.previousScreenshot")}
+                title={t("screenshotGallery.previousScreenshot")}
+                onClick={() => void stepShot(-1)}
+              >{t("screenshotGallery.previousScreenshot")} </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={busy || shots.length < 2}
+                aria-label={t("screenshotGallery.nextScreenshot")}
+                title={t("screenshotGallery.nextScreenshot")}
+                onClick={() => void stepShot(1)}
+              >{t("screenshotGallery.nextScreenshot")} </Button>
+              <span className="mr-auto text-xs text-muted-foreground tabular-nums" aria-live="polite">
+                {Math.max(0, shots.findIndex((item) => item.id === activeShot.id)) + 1} / {shots.length}
+              </span>
               <Button
                 type="button"
                 size="sm"
@@ -280,7 +388,7 @@ export function ScreenshotGalleryPanel({ gameId }: ScreenshotGalleryPanelProps) 
                 disabled={busy}
                 onClick={() => setDeleteTarget(activeShot)}
               >{t("common.delete")} </Button>
-              <Button type="button" size="sm" onClick={() => setActiveShot(null)}>{t("common.close")} </Button>
+              <Button type="button" size="sm" disabled={busy} onClick={() => void closeLightbox()}>{t("common.close")} </Button>
             </>
           ) : null
         }
@@ -291,7 +399,10 @@ export function ScreenshotGalleryPanel({ gameId }: ScreenshotGalleryPanelProps) 
               <img
                 src={coverSrc(activeShot.filePath)}
                 alt={activeShot.caption || t("screenshotGallery.gameScreenshot")}
-                className="mx-auto max-h-[55vh] w-auto object-contain"
+                className={cn(
+                  'mx-auto max-h-[55vh] w-auto object-contain',
+                  safeScreenshots && 'blur-lg',
+                )}
               />
             </div>
             <div className="flex flex-wrap items-end gap-3">
@@ -313,6 +424,7 @@ export function ScreenshotGalleryPanel({ gameId }: ScreenshotGalleryPanelProps) 
                   className="accent-primary"
                 />{t("screenshotGallery.hideSpoilers")} </label>
               <Button type="button" size="sm" disabled={busy} loading={busy} onClick={() => void saveMeta()}>{t("screenshotGallery.saveCaption")} </Button>
+              {metaDirty ? <span className="text-xs text-muted-foreground">{t("screenshotGallery.unsavedChangesAutoSave")}</span> : null}
             </div>
           </div>
         ) : null}

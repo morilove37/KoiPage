@@ -37,10 +37,10 @@ test('polling shares in-flight work across StrictMode remounts and cleans up all
     removeEventListener(name, fn) { if (listeners.get(name) === fn) listeners.delete(name); },
   };
   const run = () => { calls++; return new Promise(resolve => { release = resolve; }); };
-  const first = startSyncPolling(run, host); first();
-  const second = startSyncPolling(run, host);
+  const first = startSyncPolling(run, host, { active: true }); first();
+  const second = startSyncPolling(run, host, { active: true });
   await Promise.resolve();
-  timers.values().next().value(); listeners.get('focus')(); listeners.get('online')();
+  timers.values().next().value(); listeners.get('visibilitychange')();
   assert.equal(calls, 1);
   release(); await runExclusive(run);
   timers.values().next().value(); await Promise.resolve();

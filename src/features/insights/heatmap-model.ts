@@ -99,6 +99,82 @@ export function monthMarks(days: readonly { date: string }[]): { index: number; 
   return marks;
 }
 
+/** One game's share of a single calendar day. */
+export interface DayGameShare {
+  gameId: number;
+  seconds: number;
+}
+
+interface CompletedSessionLike {
+  gameId: number;
+  startedAt: string;
+  endedAt: string | null;
+  durationSeconds: number;
+}
+
+/**
+ * Attribute the completed play sessions that overlap one local calendar day
+ * (`YYYY-MM-DD`) to their games.
+ *
+ * Mirrors the home calendar's proration rules: only ended, positive-duration
+ * sessions count; a session crossing midnight contributes only the share of
+ * its duration that falls inside this day. The share is
+ * `durationSeconds * overlap / (endedAt - startedAt)`, so manual duration
+ * corrections keep the recorded total instead of the wall-clock span.
+ *
+ * The result is sorted by seconds descending, then by gameId ascending — the
+ * same stable order the home calendar uses. Pure and import-free for
+ * `node --test`; returns `[]` for invalid dates or malformed sessions.
+ */
+export function dayGameBreakdown(
+  sessions: readonly CompletedSessionLike[],
+  date: string,
+): DayGameShare[] {
+  const parts = parseDate(date);
+  if (!parts) return [];
+  // Local midnight, matching the backend's local-day grouping of the calendar.
+  const dayStart = new Date(parts.year, parts.month - 1, parts.day).getTime();
+  if (!Number.isFinite(dayStart)) return [];
+  const dayEnd = new Date(parts.year, parts.month - 1, parts.day + 1).getTime();
+  if (!Number.isFinite(dayEnd) || dayEnd <= dayStart) return [];
+
+  const totals = new Map<number, number>();
+  for (const session of sessions) {
+    if (!Number.isFinite(session.gameId)) continue;
+    if (!Number.isFinite(session.durationSeconds) || session.durationSeconds <= 0) continue;
+    if (!session.endedAt) continue;
+    const start = Date.parse(session.startedAt);
+    const end = Date.parse(session.endedAt);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+    const overlap = Math.min(end, dayEnd) - Math.max(start, dayStart);
+    if (overlap <= 0) continue;
+    const seconds = session.durationSeconds * overlap / (end - start);
+    if (!(seconds > 0)) continue;
+    totals.set(session.gameId, (totals.get(session.gameId) ?? 0) + seconds);
+  }
+  return [...totals]
+    .map(([gameId, seconds]) => ({ gameId, seconds }))
+    .sort((a, b) => b.seconds - a.seconds || a.gameId - b.gameId);
+}
+
+/** Whole-day session count for the drill-down header: distinct ended sessions touching the day. */
+export function daySessionCount(sessions: readonly CompletedSessionLike[], date: string): number {
+  const parts = parseDate(date);
+  if (!parts) return 0;
+  const dayStart = new Date(parts.year, parts.month - 1, parts.day).getTime();
+  const dayEnd = new Date(parts.year, parts.month - 1, parts.day + 1).getTime();
+  if (!Number.isFinite(dayStart) || !Number.isFinite(dayEnd) || dayEnd <= dayStart) return 0;
+  let count = 0;
+  for (const session of sessions) {
+    if (!Number.isFinite(session.durationSeconds) || session.durationSeconds <= 0 || !session.endedAt) continue;
+    const start = Date.parse(session.startedAt);
+    const end = Date.parse(session.endedAt);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+    if (Math.min(end, dayEnd) - Math.max(start, dayStart) > 0) count += 1;
+  }
+  return count;
+}
+
 /**
  * Place the tooltip above a cell, flipping below when the top edge would clip.
  *

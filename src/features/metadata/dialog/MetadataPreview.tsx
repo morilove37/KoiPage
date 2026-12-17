@@ -36,6 +36,7 @@ import {
   type MetadataTitlePreference,
 } from "../fields";
 import { TwoDfanVerification } from "../TwoDfanVerification";
+import type { MetadataIdLookup } from "../id-lookup";
 
 const TAG_MODE_OPTIONS: ReadonlyArray<{ value: MetadataTagMode; label: string }> = [
   { value: "merge", label: "合并到现有标签（推荐）" },
@@ -46,6 +47,7 @@ export interface MetadataPreviewProps {
   detailLoading: boolean;
   detailError: string | null;
   selected: MetadataCandidate | null;
+  idLookup?: MetadataIdLookup | null;
   detail: MetadataDetail | null;
   /** Detail after the description choice + title preference have been applied. */
   detailForWrite: MetadataDetail | null;
@@ -65,6 +67,10 @@ export interface MetadataPreviewProps {
   onCoverChecked: (value: boolean) => void;
   onToggleField: (field: MetadataField, value: boolean) => void;
   onSelectAllFields: (value: boolean) => void;
+  /** 「仅补全空字段」: tick only empty fields that upstream can fill. */
+  onSelectMissingOnly: () => void;
+  /** 「全选覆盖（含封面）」: tick every available field and the cover. */
+  onSelectOverwriteAll: () => void;
   tagMode: MetadataTagMode;
   onTagMode: (mode: MetadataTagMode) => void;
   /** Offline tag dictionary lookup. */
@@ -77,6 +83,7 @@ export function MetadataPreview({
   detailLoading,
   detailError,
   selected,
+  idLookup,
   detail,
   detailForWrite,
   displayDetail,
@@ -94,6 +101,8 @@ export function MetadataPreview({
   onCoverChecked,
   onToggleField,
   onSelectAllFields,
+  onSelectMissingOnly,
+  onSelectOverwriteAll,
   tagMode,
   onTagMode,
   translateTag,
@@ -117,20 +126,25 @@ export function MetadataPreview({
       {detailError ? (
         <div role="alert" className="flex flex-col items-start gap-2 rounded-xl border border-destructive/50 bg-destructive/10 px-3 py-2 text-xs text-destructive">
           <p>读取详情失败：{detailError}</p>
-          {selected?.provider === '2dfan' ? <TwoDfanVerification disabled={busy}
+          {selected?.provider === '2dfan' || Boolean(idLookup?.twodfanId) ? <TwoDfanVerification disabled={busy}
             onRetry={async () => { onRetryDetail(); }} /> : null}
-          {selected?.provider === '2dfan' && /^\d+$/.test(selected.externalId) ? (
-            <Button size="sm" variant="outline" onClick={() => void openUrl(`https://2dfan.com/subjects/${selected.externalId}`)
-              .catch(cause => onDetailError(`打开浏览器失败：${errorMessage(cause)}`))}>在浏览器查看原条目 ↗</Button>
-          ) : null}
-          {selected?.provider === 'dlsite' && /^[A-Z]{2}\d+$/.test(selected.externalId) ? (
-            <Button size="sm" variant="outline" onClick={() => void openUrl(`https://www.dlsite.com/maniax/work/=/product_id/${selected.externalId}.html`)
-              .catch(cause => onDetailError(`打开浏览器失败：${errorMessage(cause)}`))}>在浏览器查看原条目 ↗</Button>
-          ) : null}
-          {selected?.provider === 'getchu' && /^\d+$/.test(selected.externalId) ? (
-            <Button size="sm" variant="outline" onClick={() => void openUrl(`https://www.getchu.com/soft.phtml?id=${selected.externalId}`)
-              .catch(cause => onDetailError(`打开浏览器失败：${errorMessage(cause)}`))}>在浏览器查看原条目 ↗</Button>
-          ) : null}
+          <div className="flex flex-wrap items-center gap-2">
+            {(selected?.provider === '2dfan' && /^\d+$/.test(selected.externalId)) || (idLookup?.twodfanId && /^\d+$/.test(idLookup.twodfanId)) ? (
+              <Button size="sm" variant="outline" onClick={() => {
+                const id = selected?.provider === '2dfan' ? selected.externalId : idLookup!.twodfanId!;
+                void openUrl(`https://2dfan.com/subjects/${id}`)
+                  .catch(cause => onDetailError(`打开浏览器失败：${errorMessage(cause)}`));
+              }}>在浏览器查看 2DFan 条目 ↗</Button>
+            ) : null}
+            {idLookup?.vndbId && /^v\d+$/i.test(idLookup.vndbId) ? (
+              <Button size="sm" variant="outline" onClick={() => void openUrl(`https://vndb.org/${idLookup.vndbId}`)
+                .catch(cause => onDetailError(`打开浏览器失败：${errorMessage(cause)}`))}>在浏览器查看 VNDB 条目 ↗</Button>
+            ) : null}
+            {selected?.provider === 'dlsite' && /^[A-Z]{2}\d+$/.test(selected.externalId) ? (
+              <Button size="sm" variant="outline" onClick={() => void openUrl(`https://www.dlsite.com/maniax/work/=/product_id/${selected.externalId}.html`)
+                .catch(cause => onDetailError(`打开浏览器失败：${errorMessage(cause)}`))}>在浏览器查看原条目 ↗</Button>
+            ) : null}
+          </div>
         </div>
       ) : null}
 
@@ -215,6 +229,24 @@ export function MetadataPreview({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-medium">选择要写入的字段</span>
             <span className="flex items-center gap-2">
+              <button
+                type="button"
+                className="rounded border border-border px-2 py-0.5 text-xs hover:bg-accent disabled:opacity-50"
+                disabled={applying}
+                onClick={onSelectMissingOnly}
+                title="只勾选当前为空、且数据源有值的字段与封面"
+              >
+                仅补全空字段
+              </button>
+              <button
+                type="button"
+                className="rounded border border-border px-2 py-0.5 text-xs hover:bg-accent disabled:opacity-50"
+                disabled={applying}
+                onClick={onSelectOverwriteAll}
+                title="勾选数据源有值的全部字段，并用新封面替换已有封面"
+              >
+                全选覆盖（含封面）
+              </button>
               <button
                 type="button"
                 className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"

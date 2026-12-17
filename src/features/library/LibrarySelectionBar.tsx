@@ -4,7 +4,8 @@ import { LabeledSelect } from '@/components/ui/select';
 
 import { folderPath, getFolderMode } from './folders';
 import type { LibraryFolder } from './folders';
-import { STATUS_OPTIONS } from './library-sort';
+import { statusOptions } from './library-sort';
+import { useStatusLabel } from '@/features/i18n/status-label';
 import type { GameStatus, Tag } from '@/types/game';
 
 export interface LibrarySelectionBarProps {
@@ -71,6 +72,7 @@ export function LibrarySelectionBar({
   onRequestDelete,
 }: LibrarySelectionBarProps) {
   const t = useTranslate();
+  const statusLabelOf = useStatusLabel();
   // Only folders that hold games themselves accept a bulk drop; folder-only
   // containers would silently absorb the selection into a hidden child list.
   const assignable = folders.filter(
@@ -80,11 +82,13 @@ export function LibrarySelectionBar({
   const hasActiveFolder = folders.some((folder) => folder.id === activeFolder);
 
   return (
-    <div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-card px-3 py-2 motion-safe:animate-[fade-in_160ms_ease-out]">
+    <div className="sticky top-0 z-30 flex flex-wrap items-center gap-2 rounded-md border border-border bg-card px-3 py-2 shadow-sm motion-safe:animate-[fade-in_160ms_ease-out]">
       <span className="text-sm font-medium tabular-nums" aria-live="polite" aria-atomic="true">{t("collectionImport.selected")} {selectedCount} {t("friends.gamesUnit")} </span>
       <span className="text-xs text-muted-foreground">{t("librarySelectionBar.showing")} {visibleCount} {t("librarySelectionBar.label")}</span>
       <div className="ml-auto flex flex-wrap items-center gap-2" aria-busy={batchBusy}>
-        {folderPage ? (
+        {/* D4：只要存在可装入游戏的文件夹，在游戏库页也给出「加入文件夹」；
+            只有确实身处某个文件夹/状态/社团视图时才显示「移出当前文件夹」。 */}
+        {assignable.length > 0 ? (
           <>
             <LabeledSelect
               label={t("librarySelectionBar.bulkFolderActions")}
@@ -104,19 +108,24 @@ export function LibrarySelectionBar({
               disabled={!foldersLoaded || !selectedGameCount || !targetAssignable || folderBusy || batchBusy || loading}
               onClick={() => onAddToFolder(folderTarget)}
             >{t("librarySelectionBar.addToFolder")} </Button>
-            <Button
-              variant="outline"
-              disabled={!foldersLoaded || !selectedGameCount || !hasActiveFolder || folderBusy || batchBusy || loading}
-              onClick={onRemoveFromActiveFolder}
-            >{t("librarySelectionBar.removeFromCurrentFolder")} </Button>
           </>
+        ) : null}
+        {hasActiveFolder && (folderPage || assignable.length > 0) ? (
+          <Button
+            variant="outline"
+            disabled={!foldersLoaded || !selectedGameCount || folderBusy || batchBusy || loading}
+            onClick={onRemoveFromActiveFolder}
+          >{t("librarySelectionBar.removeFromCurrentFolder")} </Button>
         ) : null}
         <LabeledSelect
           label={t("librarySelectionBar.bulkStatusChange")}
           className="w-28"
           value={batchStatus}
           onValueChange={onBatchStatusChange}
-          options={[{ value: '', label: t("librarySelectionBar.chooseStatus") }, ...STATUS_OPTIONS.slice(1)]}
+          options={[
+            { value: '', label: t("librarySelectionBar.chooseStatus") },
+            ...statusOptions(t, statusLabelOf).filter((option) => option.value !== ''),
+          ]}
         />
         <Button variant="outline" disabled={!selectedGameCount || !batchStatus || batchBusy} onClick={() => onApplyStatus(batchStatus as GameStatus)}>{t("librarySelectionBar.setStatus")} </Button>
         <Button variant="outline" disabled={!selectedGameCount || batchBusy} onClick={() => onApplyFavorite(true)}>{t("detailHeader.favorite")} </Button>

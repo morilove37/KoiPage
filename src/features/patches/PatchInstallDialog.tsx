@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -8,6 +8,7 @@ import { Select } from '@/components/ui/select';
 import { errorMessage } from '@/features/io/io';
 import { launchPresetActivate, launchPresetsGet, launchPresetsSave } from '@/features/launch/preset-api';
 import { gameUpdate } from '@/lib/db';
+import { useTranslate } from '@/lib/i18n';
 import {
   patchApply,
   patchInspect,
@@ -15,10 +16,14 @@ import {
   patchStagingDiscard,
 } from './api';
 import {
+  filterPatchFiles,
+  PATCH_PREVIEW_LIMIT,
   PATCH_CATEGORIES,
-  PATCH_CATEGORY_LABELS,
-  PATCH_MODE_LABELS,
+  patchCategoryLabel,
+  patchInstallBlocker,
+  patchModeLabel,
   formatPatchBytes,
+  summarizePatchSelection,
 } from './model';
 import type {
   PatchApplyResult,
@@ -52,8 +57,15 @@ export function PatchInstallDialog({
   onClose,
   onInstalled,
 }: PatchInstallDialogProps) {
+  const t = useTranslate();
   const [inspecting, setInspecting] = useState(false);
   const [applying, setApplying] = useState(false);
+  // 应用/安装程序运行期间即使对话框被外力卸载，也绝不能把正在使用的暂存目录当垃圾清掉。
+  // 后端有超时清理兜底，这里仅在「未提交且非应用进行中」时主动丢弃。
+  const applyingRef = useRef(false);
+  // 首次解析/重新解析的并发保护：切换版本分支、勾选解压顶层目录、输入密码可能连发，
+  // 只有最后一次请求的结果可以落到表单上（否则旧结果会把模式/勾选覆盖回去）。
+  const inspectRequest = useRef(0);
   const [inspect, setInspect] = useState<PatchInspectResult | null>(null);
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -70,6 +82,7 @@ export function PatchInstallDialog({
   const [keepToggleCopy, setKeepToggleCopy] = useState(false);
   const [useLocaleEmulator, setUseLocaleEmulator] = useState(true);
   const [activeReadmeIdx, setActiveReadmeIdx] = useState(0);
+  const [fileQuery, setFileQuery] = useState('');
 
   const [doneResult, setDoneResult] = useState<{
     message: string;
@@ -80,6 +93,9 @@ export function PatchInstallDialog({
   useEffect(() => {
     if (!open || !seed || seed.paths.length === 0) return;
     let alive = true;
+    const request = ++inspectRequest.current;
+    applyingRef.current = false;
+    setApplying(false);
     setInspecting(true);
     setError(null);
     setInspect(null);
@@ -91,21 +107,24 @@ export function PatchInstallDialog({
     setKeepToggleCopy(false);
     setUseLocaleEmulator(true);
     setActiveReadmeIdx(0);
+    setFileQuery('');
 
     void patchInspect({ gameId, paths: seed.paths })
       .then((res) => {
-        if (!alive) return;
+        if (!alive || request !== inspectRequest.current) return;
         applyInspectToForm(res, seed);
       })
       .catch((cause) => {
-        if (alive) setError(errorMessage(cause));
+        if (alive && request === inspectRequest.current) setError(errorMessage(cause));
       })
       .finally(() => {
-        if (alive) setInspecting(false);
+        if (alive && request === inspectRequest.current) setInspecting(false);
       });
 
     return () => {
       alive = false;
+      // 让本次种子已发出的解析请求全部作废。
+      inspectRequest.current += 1;
     };
   }, [open, gameId, seed]);
 
@@ -129,7 +148,8 @@ export function PatchInstallDialog({
     subroot?: string | null;
     strip?: boolean;
   }) {
-    if (!seed) return;
+    if (!seed || applying) return;
+    const request = ++inspectRequest.current;
     setInspecting(true);
     setError(null);
     try {
@@ -141,6 +161,7 @@ export function PatchInstallDialog({
         subroot: opts.subroot !== undefined ? opts.subroot : selectedSubroot,
         stripRoot: opts.strip !== undefined ? opts.strip : stripRoot,
       });
+      if (request !== inspectRequest.current) return;
       setInspect(res);
       if (res.status === 'ok') {
         if (!name) setName(seed.suggestedTitle || res.suggestedName);
@@ -155,22 +176,27 @@ export function PatchInstallDialog({
         setDeltaTargets(map);
       }
     } catch (cause) {
-      setError(errorMessage(cause));
+      if (request === inspectRequest.current) setError(errorMessage(cause));
     } finally {
-      setInspecting(false);
+      if (request === inspectRequest.current) setInspecting(false);
     }
   }
 
   async function handleClose() {
+    // 应用补丁 / 运行安装程序期间，Esc、点遮罩或右上角关闭都不能销毁 staging，
+    // 否则后端正在读取的解包目录会被删掉，留下半套文件。
+    if (applying || applyingRef.current) return;
     if (inspect?.stagingId && !doneResult) {
       void patchStagingDiscard(inspect.stagingId).catch(() => {});
     }
+    // 丢弃旧种子的解析结果：种子关闭后任何在途解析都不能再写回。
+    inspectRequest.current += 1;
     onClose();
   }
 
   async function pickDeltaTarget(patchRelPath: string) {
     const picked = await openDialog({
-      title: '选择游戏目录中的目标原文件',
+      title: t('patches.pickDeltaTargetTitle'),
       multiple: false,
       directory: false,
       defaultPath: installPath,
@@ -182,29 +208,51 @@ export function PatchInstallDialog({
       const rel = normPicked.slice(normInstall.length + 1);
       setDeltaTargets((prev) => ({ ...prev, [patchRelPath]: rel }));
     } else {
-      setError('差分目标文件必须位于当前游戏安装目录内');
+      setError(t('patches.deltaTargetOutsideGame'));
     }
   }
 
   async function handleInstall() {
-    if (!inspect || inspect.status !== 'ok') return;
-    if (!name.trim()) {
-      setError('请填写补丁名称');
+    if (!inspect || inspect.status !== 'ok' || applying) return;
+    const blocker = patchInstallBlocker({
+      mode,
+      totalFiles: inspect.plannedFiles.length,
+      selectedFiles: selectedRelPaths.size,
+      name,
+    });
+    if (blocker === 'name') {
+      setError(t('patches.enterPatchName'));
       return;
     }
+    if (blocker === 'emptySelection') {
+      setError(t('patches.selectAtLeastOneFile'));
+      return;
+    }
+    if (mode === 'installer' && !inspect.installerExe) {
+      setError(t('patches.installerMissing'));
+      return;
+    }
+    const deltaMappings =
+      mode === 'delta'
+        ? inspect.deltaCandidates.map((d) => ({
+            patchRelPath: d.patchRelPath,
+            targetRelPath: (deltaTargets[d.patchRelPath] ?? '').trim(),
+          }))
+        : [];
+    if (mode === 'delta' && deltaMappings.some((m) => !m.targetRelPath)) {
+      setError(t('patches.enterDeltaTargets'));
+      return;
+    }
+    if (inspecting) return;
+    applyingRef.current = true;
     setApplying(true);
     setError(null);
     try {
       if (mode === 'installer') {
-        if (!inspect.installerExe) {
-          setError('未识别到可执行的补丁安装程序');
-          setApplying(false);
-          return;
-        }
         const res: PatchInstallerRunResult = await patchRunInstaller({
           gameId,
           stagingId: inspect.stagingId,
-          installerPath: inspect.installerExe,
+          installerPath: inspect.installerExe!,
           name: name.trim(),
           category,
           version: version.trim() || null,
@@ -214,24 +262,12 @@ export function PatchInstallDialog({
           useLocaleEmulator,
         });
         setDoneResult({
-          message: res.message ?? '补丁安装程序运行结束',
+          message: res.message ?? t('patches.installerFinished'),
           newLaunchers: res.newLaunchers,
           launcherBound: false,
         });
         onInstalled(false);
       } else {
-        const deltaMappings =
-          mode === 'delta'
-            ? inspect.deltaCandidates.map((d) => ({
-                patchRelPath: d.patchRelPath,
-                targetRelPath: (deltaTargets[d.patchRelPath] ?? '').trim(),
-              }))
-            : [];
-        if (mode === 'delta' && deltaMappings.some((m) => !m.targetRelPath)) {
-          setError('请为所有差分补丁指定游戏目录中的目标原文件');
-          setApplying(false);
-          return;
-        }
         const res: PatchApplyResult = await patchApply({
           gameId,
           stagingId: inspect.stagingId,
@@ -249,7 +285,10 @@ export function PatchInstallDialog({
           keepToggleCopy,
         });
         setDoneResult({
-          message: `安装完成：新增 ${res.patch.addedCount} 个文件，覆盖 ${res.patch.overwrittenCount} 个文件（已自动备份原文件）。`,
+          message: t('patches.installSuccess', {
+            added: res.patch.addedCount,
+            overwritten: res.patch.overwrittenCount,
+          }),
           newLaunchers: res.newLaunchers,
           launcherBound: false,
         });
@@ -258,6 +297,7 @@ export function PatchInstallDialog({
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
+      applyingRef.current = false;
       setApplying(false);
     }
   }
@@ -266,6 +306,7 @@ export function PatchInstallDialog({
     try {
       await gameUpdate(gameId, { exePath });
       setDoneResult((prev) => (prev ? { ...prev, launcherBound: true } : prev));
+      window.dispatchEvent(new CustomEvent('launch-presets-changed', { detail: gameId }));
       onInstalled(true);
     } catch (cause) {
       setError(errorMessage(cause));
@@ -275,7 +316,7 @@ export function PatchInstallDialog({
   async function addAsPreset(exePath: string) {
     try {
       const current = await launchPresetsGet(gameId);
-      const presetName = name.trim() || '汉化版启动';
+      const presetName = name.trim() || t('patches.presetDefaultName');
       const next = {
         ...current,
         presets: [
@@ -283,8 +324,10 @@ export function PatchInstallDialog({
           { name: presetName, exePath, launchArgs: '', workdir: '' },
         ],
       };
-      await launchPresetsSave(gameId, next);
-      await launchPresetActivate(gameId, next.presets.length - 1);
+      const saved = await launchPresetsSave(gameId, next);
+      await launchPresetActivate(gameId, saved.presets.length - 1);
+      // LaunchPresetPanel 监听此事件重新读取启动配置，否则详情页仍显示旧预设。
+      window.dispatchEvent(new CustomEvent('launch-presets-changed', { detail: gameId }));
       setDoneResult((prev) => (prev ? { ...prev, launcherBound: true } : prev));
       onInstalled(true);
     } catch (cause) {
@@ -292,50 +335,49 @@ export function PatchInstallDialog({
     }
   }
 
-  const overwrittenCount = useMemo(
-    () =>
-      inspect?.plannedFiles.filter(
-        (f) => selectedRelPaths.has(f.relPath) && f.action === 'overwritten',
-      ).length ?? 0,
+  const selection = useMemo(
+    () => summarizePatchSelection(inspect?.plannedFiles ?? [], selectedRelPaths),
     [inspect, selectedRelPaths],
   );
-  const addedCount = useMemo(
-    () =>
-      inspect?.plannedFiles.filter(
-        (f) => selectedRelPaths.has(f.relPath) && f.action === 'added',
-      ).length ?? 0,
-    [inspect, selectedRelPaths],
+  const overwrittenCount = selection.overwritten;
+  const addedCount = selection.added;
+  // 搜索针对完整清单；未搜索时也最多渲染 PATCH_PREVIEW_LIMIT 行，但计数与提示始终来自全量勾选状态。
+  const matchedFiles = useMemo(
+    () => filterPatchFiles(inspect?.plannedFiles ?? [], fileQuery),
+    [inspect, fileQuery],
   );
+  const visibleFiles = matchedFiles.slice(0, PATCH_PREVIEW_LIMIT);
+  const overlayBlocked = Boolean(inspect) && selection.selected === 0;
 
   return (
     <Dialog
       open={open}
       onClose={() => void handleClose()}
-      title="补丁安装向导"
+      title={t('patches.wizardTitle')}
       description={
         doneResult
-          ? '补丁应用完成，可继续设置启动入口或关闭窗口。'
-          : '先预览文件变更与说明，恋页会自动备份将被覆盖的原文件。'
+          ? t('patches.wizardDoneDescription')
+          : t('patches.wizardDescription')
       }
       className="max-w-2xl"
       footer={
         doneResult ? (
           <Button type="button" onClick={onClose}>
-            完成
+            {t('patches.done')}
           </Button>
         ) : (
           <>
             <Button type="button" variant="outline" onClick={() => void handleClose()} disabled={applying}>
-              取消
+              {t('common.cancel')}
             </Button>
             {inspect?.status === 'ok' ? (
               <Button
                 type="button"
                 onClick={() => void handleInstall()}
                 loading={applying}
-                disabled={inspecting}
+                disabled={inspecting || (mode === 'overlay' && overlayBlocked)}
               >
-                {mode === 'installer' ? '运行安装程序并追踪改动' : '确认备份并安装'}
+                {mode === 'installer' ? t('patches.runInstaller') : t('patches.installAndBackup')}
               </Button>
             ) : null}
           </>
@@ -343,7 +385,7 @@ export function PatchInstallDialog({
       }
     >
       {inspecting && !inspect ? (
-        <div className="py-8 text-center text-sm text-muted-foreground">正在解包并分析补丁内容…</div>
+        <div className="py-8 text-center text-sm text-muted-foreground">{t('patches.inspecting')}</div>
       ) : null}
 
       {doneResult ? (
@@ -353,9 +395,9 @@ export function PatchInstallDialog({
           </div>
           {doneResult.newLaunchers.length > 0 ? (
             <div className="space-y-2 rounded-lg border border-border p-3">
-              <div className="text-xs font-semibold">检测到补丁新增可执行文件</div>
+              <div className="text-xs font-semibold">{t('patches.newLaunchersFound')}</div>
               <p className="text-xs text-muted-foreground">
-                如果是汉化启动程序，可直接设为默认启动文件，或作为独立启动预设保存：
+                {t('patches.newLaunchersHint')}
               </p>
               <div className="space-y-2">
                 {doneResult.newLaunchers.map((exe) => (
@@ -374,7 +416,7 @@ export function PatchInstallDialog({
                         disabled={doneResult.launcherBound}
                         onClick={() => void setAsDefaultLauncher(exe)}
                       >
-                        设为默认启动
+                        {t('patches.setAsDefaultLauncher')}
                       </Button>
                       <Button
                         type="button"
@@ -383,14 +425,14 @@ export function PatchInstallDialog({
                         disabled={doneResult.launcherBound}
                         onClick={() => void addAsPreset(exe)}
                       >
-                        存为启动预设
+                        {t('patches.saveAsPreset')}
                       </Button>
                     </div>
                   </div>
                 ))}
               </div>
               {doneResult.launcherBound ? (
-                <p className="text-xs text-primary">已更新游戏启动配置。</p>
+                <p className="text-xs text-primary">{t('patches.launcherUpdated')}</p>
               ) : null}
             </div>
           ) : null}
@@ -403,15 +445,15 @@ export function PatchInstallDialog({
         <div className="space-y-3">
           <p className="text-sm text-muted-foreground">
             {inspect.status === 'wrongPassword'
-              ? '解压密码不正确，请重新输入密码：'
-              : '该补丁压缩包已加密，请输入解压密码：'}
+              ? t('patches.wrongPassword')
+              : t('patches.passwordRequired')}
           </p>
           <div className="flex gap-2">
             <Input
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="输入解压密码"
+              placeholder={t('patches.passwordPlaceholder')}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') void reinspect({ pw: password });
               }}
@@ -421,7 +463,7 @@ export function PatchInstallDialog({
               onClick={() => void reinspect({ pw: password })}
               loading={inspecting}
             >
-              解锁并预览
+              {t('patches.unlockAndPreview')}
             </Button>
           </div>
         </div>
@@ -429,48 +471,51 @@ export function PatchInstallDialog({
 
       {!doneResult && inspect && inspect.status === 'failed' ? (
         <p role="alert" className="text-sm text-destructive">
-          {inspect.message ?? '补丁解析失败'}
+          {inspect.message ?? t('patches.parseFailed')}
         </p>
       ) : null}
 
       {!doneResult && inspect && inspect.status === 'ok' ? (
         <div className="space-y-4">
           <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="补丁名称">
+            <Field label={t('patches.patchName')}>
               <Input value={name} onChange={(e) => setName(e.target.value)} />
             </Field>
             <div className="grid grid-cols-2 gap-2">
-              <Field label="分类">
+              <Field label={t('patches.category')}>
                 <Select
-                  aria-label="补丁分类"
+                  aria-label={t('patches.patchCategory')}
                   value={category}
                   onValueChange={(v) => setCategory(v as PatchCategory)}
                   options={PATCH_CATEGORIES.map((c) => ({
                     value: c,
-                    label: PATCH_CATEGORY_LABELS[c],
+                    label: patchCategoryLabel(c),
                   }))}
                 />
               </Field>
-              <Field label="版本（可选）">
+              <Field label={t('patches.versionOptional')}>
                 <Input
                   value={version}
                   onChange={(e) => setVersion(e.target.value)}
-                  placeholder="如 v1.2"
+                  placeholder={t('patches.versionPlaceholder')}
                 />
               </Field>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/20 px-3 py-2 text-xs">
-            <Badge variant="secondary">{PATCH_MODE_LABELS[mode]}</Badge>
+            <Badge variant="secondary">{patchModeLabel(mode)}</Badge>
             <span className="text-muted-foreground">
-              共 {inspect.plannedFiles.length} 个文件（{formatPatchBytes(inspect.totalBytes)}）
+              {t('patches.totalFilesSummary', {
+                count: inspect.plannedFiles.length,
+                size: formatPatchBytes(inspect.totalBytes),
+              })}
             </span>
             {inspect.subroots.length > 0 ? (
               <label className="ml-auto flex items-center gap-1.5">
-                <span>版本分支：</span>
+                <span>{t('patches.versionBranch')}</span>
                 <select
-                  aria-label="版本子目录"
+                  aria-label={t('patches.versionSubfolder')}
                   className="h-7 rounded border border-border bg-background px-2 text-xs"
                   value={selectedSubroot ?? ''}
                   onChange={(e) => void reinspect({ subroot: e.target.value })}
@@ -489,21 +534,21 @@ export function PatchInstallDialog({
                   checked={stripRoot}
                   onChange={(e) => void reinspect({ strip: e.target.checked })}
                 />
-                <span>剥离顶层包装目录</span>
+                <span>{t('patches.stripRoot')}</span>
               </label>
             )}
           </div>
 
           {inspect.conflicts.length > 0 ? (
             <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
-              注意：本次安装将覆盖已安装补丁（{inspect.conflicts.join('、')}）的部分文件。
+              {t('patches.conflictWarning', { names: inspect.conflicts.join(t('patches.listSeparator')) })}
             </div>
           ) : null}
 
           {inspect.readmes.length > 0 ? (
             <div className="rounded-lg border border-border">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/20 px-3 py-1.5 text-xs">
-                <span className="font-medium">内嵌说明文档</span>
+                <span className="font-medium">{t('patches.embeddedReadmes')}</span>
                 <div className="flex gap-1">
                   {inspect.readmes.map((r, idx) => (
                     <Button
@@ -527,7 +572,7 @@ export function PatchInstallDialog({
 
           {mode === 'installer' && inspect.installerExe ? (
             <div className="space-y-3 rounded-lg border border-border p-3 text-xs">
-              <div className="font-medium">检测到独立补丁安装程序</div>
+              <div className="font-medium">{t('patches.installerDetected')}</div>
               <div className="truncate font-mono text-muted-foreground" title={inspect.installerExe}>
                 {inspect.installerExe}
               </div>
@@ -537,17 +582,17 @@ export function PatchInstallDialog({
                   checked={useLocaleEmulator}
                   onChange={(e) => setUseLocaleEmulator(e.target.checked)}
                 />
-                <span>使用内置 Locale Emulator（日区转区）启动安装程序（推荐 32 位日文安装包）</span>
+                <span>{t('patches.useLocaleEmulator')}</span>
               </label>
               <p className="text-muted-foreground">
-                恋页会在安装程序运行前后自动对比游戏目录文件，记录新增与改动清单。
+                {t('patches.installerTrackNote')}
               </p>
             </div>
           ) : null}
 
           {mode === 'delta' ? (
             <div className="space-y-2">
-              <div className="text-xs font-semibold">差分补丁与目标原文件映射</div>
+              <div className="text-xs font-semibold">{t('patches.deltaMappingTitle')}</div>
               {inspect.deltaCandidates.map((d) => (
                 <div
                   key={d.patchRelPath}
@@ -561,7 +606,7 @@ export function PatchInstallDialog({
                       </Badge>
                     </div>
                     <div className="mt-1 flex items-center gap-1.5">
-                      <span className="text-muted-foreground">应用到：</span>
+                      <span className="text-muted-foreground">{t('patches.applyTo')}</span>
                       <Input
                         value={deltaTargets[d.patchRelPath] ?? ''}
                         onChange={(e) =>
@@ -570,7 +615,7 @@ export function PatchInstallDialog({
                             [d.patchRelPath]: e.target.value,
                           }))
                         }
-                        placeholder="游戏目录相对路径（如 data.xp3）"
+                        placeholder={t('patches.deltaTargetPlaceholder')}
                         className="h-7 flex-1 font-mono text-xs"
                       />
                       <Button
@@ -580,7 +625,7 @@ export function PatchInstallDialog({
                         className="h-7"
                         onClick={() => void pickDeltaTarget(d.patchRelPath)}
                       >
-                        浏览
+                        {t('patches.browse')}
                       </Button>
                     </div>
                   </div>
@@ -593,7 +638,7 @@ export function PatchInstallDialog({
             <div className="space-y-2">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-semibold">
-                  变更预览（新增 {addedCount} · 覆盖 {overwrittenCount}）
+                  {t('patches.previewTitle', { added: addedCount, overwritten: overwrittenCount })}
                 </span>
                 <div className="flex gap-2">
                   <button
@@ -603,19 +648,31 @@ export function PatchInstallDialog({
                       setSelectedRelPaths(new Set(inspect.plannedFiles.map((f) => f.relPath)))
                     }
                   >
-                    全选
+                    {t('patches.selectAll')}
                   </button>
                   <button
                     type="button"
                     className="text-muted-foreground hover:underline"
                     onClick={() => setSelectedRelPaths(new Set())}
                   >
-                    清空
+                    {t('patches.clearSelection')}
                   </button>
                 </div>
               </div>
+              <Input
+                aria-label={t('patches.searchFilesLabel')}
+                value={fileQuery}
+                onChange={(e) => setFileQuery(e.target.value)}
+                placeholder={t('patches.searchFilesPlaceholder')}
+                className="h-8 text-xs"
+              />
               <div className="max-h-44 overflow-y-auto rounded-md border border-border divide-y divide-border text-xs">
-                {inspect.plannedFiles.slice(0, 300).map((f) => {
+                {visibleFiles.length === 0 ? (
+                  <div className="px-2.5 py-3 text-center text-muted-foreground">
+                    {t('patches.noMatchingFiles')}
+                  </div>
+                ) : null}
+                {visibleFiles.map((f) => {
                   const checked = selectedRelPaths.has(f.relPath);
                   return (
                     <label
@@ -638,14 +695,14 @@ export function PatchInstallDialog({
                         variant={f.action === 'overwritten' ? 'secondary' : 'outline'}
                         className="shrink-0 text-[10px]"
                       >
-                        {f.action === 'overwritten' ? '覆盖' : '新增'}
+                        {f.action === 'overwritten' ? t('patches.actionOverwritten') : t('patches.actionAdded')}
                       </Badge>
                       <span className="min-w-0 flex-1 truncate font-mono" title={f.relPath}>
                         {f.relPath}
                       </span>
                       {f.conflictPatchName ? (
                         <span className="shrink-0 text-[11px] text-amber-600 dark:text-amber-400">
-                          冲突: {f.conflictPatchName}
+                          {t('patches.conflictPrefix', { name: f.conflictPatchName })}
                         </span>
                       ) : null}
                       <span className="shrink-0 text-muted-foreground">
@@ -654,12 +711,26 @@ export function PatchInstallDialog({
                     </label>
                   );
                 })}
-                {inspect.plannedFiles.length > 300 ? (
-                  <div className="px-2.5 py-1.5 text-center text-muted-foreground">
-                    仅展示前 300 项，其余 {inspect.plannedFiles.length - 300} 项将一并应用
-                  </div>
-                ) : null}
               </div>
+              {matchedFiles.length > PATCH_PREVIEW_LIMIT ? (
+                <p className="text-[11px] text-muted-foreground">
+                  {t('patches.previewTruncated', {
+                    shown: PATCH_PREVIEW_LIMIT,
+                    matched: matchedFiles.length,
+                    total: inspect.plannedFiles.length,
+                  })}
+                </p>
+              ) : null}
+              {inspect.plannedFiles.length > 0 ? (
+                <p className="text-[11px] text-muted-foreground">
+                  {selection.allSelected
+                    ? t('patches.previewAllSelected')
+                    : t('patches.previewNotAllSelected')}
+                </p>
+              ) : null}
+              {overlayBlocked ? (
+                <p className="text-[11px] text-destructive">{t('patches.noFilesSelectedHint')}</p>
+              ) : null}
             </div>
           ) : null}
 
@@ -670,15 +741,15 @@ export function PatchInstallDialog({
                 checked={keepToggleCopy}
                 onChange={(e) => setKeepToggleCopy(e.target.checked)}
               />
-              <span>保留补丁文件副本，支持日后一键「停用 / 重新启用」（会额外占用约 {formatPatchBytes(inspect.totalBytes)} 空间）</span>
+              <span>{t('patches.keepToggleCopy', { size: formatPatchBytes(inspect.totalBytes) })}</span>
             </label>
           ) : null}
 
-          <Field label="备注（可选）">
+          <Field label={t('patches.notesOptional')}>
             <Input
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              placeholder="记录汉化组、适用版本或注意事项"
+              placeholder={t('patches.notesPlaceholder')}
             />
           </Field>
         </div>

@@ -14,10 +14,12 @@ import {
   useLocalizationStore,
 } from '@/lib/localization';
 import { errorMessage } from '@/features/io/io';
+import { useTranslate } from '@/lib/i18n';
 
 import { Section, Status } from './SettingsPrimitives';
 
-export function LocalizationSection() {
+export function LocalizationControl() {
+  const t = useTranslate();
   const { enabled, loaded } = useLocalizationStore();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -32,10 +34,11 @@ export function LocalizationSection() {
     finally { setSaving(false); }
   }
   return (
-    <Section id="settings-localization" title="资料汉化">
+    <div className="space-y-2">
       <div className="flex items-center justify-between gap-4">
         <div>
-          <p id="localization-label" className="text-sm font-medium">标签离线汉化</p>
+          <p id="localization-label" className="text-sm font-medium">{t('settingsUi.localization.label')}</p>
+          <p className="mt-0.5 text-xs text-muted-foreground">{t('settingsUi.localization.description')}</p>
         </div>
         <button
           type="button" role="switch" aria-checked={enabled} aria-labelledby="localization-label"
@@ -46,6 +49,15 @@ export function LocalizationSection() {
         </button>
       </div>
       {error ? <Status tone="error">{error}</Status> : null}
+    </div>
+  );
+}
+
+export function LocalizationSection() {
+  const t = useTranslate();
+  return (
+    <Section id="settings-localization" title={t('settingsUi.localization.sectionTitle')}>
+      <LocalizationControl />
     </Section>
   );
 }

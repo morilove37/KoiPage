@@ -77,8 +77,7 @@ export function WebDavSyncPanel() {
   }
 
   const input = 'mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-sm';
-  return <section className="space-y-3 rounded-xl border border-border p-4 text-sm">
-    <h3 className="font-semibold">{t('webdav.title')}</h3>
+  return <div className="space-y-3 text-sm">
     <fieldset disabled={!!busy || prepared} className="space-y-3">
       <div className="grid gap-3 sm:grid-cols-2" onChange={() => {
         setDirty(true);
@@ -137,5 +136,5 @@ export function WebDavSyncPanel() {
     {busy && <div role="status">{busy}<progress className="block w-full" /></div>}
     {error && <p role="alert" className="break-words text-destructive">{error}</p>}
     {prepared && <p role="status">{t('webdav.restorePrepared')}</p>}
-  </section>;
+  </div>;
 }

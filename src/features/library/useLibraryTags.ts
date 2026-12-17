@@ -17,6 +17,7 @@ export interface LibraryTags {
 }
 
 export interface LibraryTagsOptions {
+  games: readonly Game[];
   tags: Tag[];
   links: ReadonlyArray<readonly [number, number]>;
   search: string;
@@ -35,6 +36,7 @@ export interface LibraryTagsOptions {
  * shows up when either side matches.
  */
 export function useLibraryTags({
+  games,
   tags,
   links,
   search,
@@ -90,10 +92,9 @@ export function useLibraryTags({
   const [searchHits, setSearchHits] = useState<{ needle: string; ids: Set<number>; rows: Game[] } | null>(null);
   useEffect(() => {
     const needle = search.trim();
-    if (!needle) {
-      setSearchHits(null);
-      return;
-    }
+    // Invalidate backend-only rows after edits, deletions and library reloads.
+    setSearchHits(null);
+    if (!needle) return;
     let cancelled = false;
     const timer = window.setTimeout(() => {
       void gamesList({ search: needle })
@@ -111,7 +112,7 @@ export function useLibraryTags({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [search]);
+  }, [search, games]);
 
   const pruneActiveTags = useCallback(() => {
     const ids = new Set(usedTags.map((tag) => tag.id));

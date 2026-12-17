@@ -1,12 +1,17 @@
+import { ToastNotice } from "@/components/Toast";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { Link } from "react-router-dom";
 
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { GeometryIcon } from "@/components/ui/geometry-icon";
 import { Field, Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
+import { ensureLibraryData, useLibraryDataStore } from "@/features/library/data-store";
+import { useTranslate } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { formatPlayTime } from "@/types/game";
+import { DayGamesPanel } from "./DayGamesPanel";
 import { HeatmapCalendar } from "./HeatmapCalendar";
 import { INSIGHTS_SECTIONS, InsightsSectionNav } from "./InsightsSectionNav";
 import { PeriodPanel } from "./PeriodPanel";
@@ -22,17 +27,23 @@ import {
   type Recap,
   type Streak,
 } from "./api";
-import { goalProgress, minutesLabel, streakSummary } from "./insights-model";
+import {
+  DEFAULT_HEATMAP_RANGE,
+  goalProgress,
+  heatmapWindow,
+  minutesLabel,
+  streakSummary,
+  type HeatmapRangeKey,
+} from "./insights-model";
 import { downloadBlob, recapFileName, renderRecapImage } from "./recap-image";
 import "./insights.css";
 
 /**
- * 日历窗口：热力图只画最近 119 天（17 周，一屏放得下），但环比要跟去年比，
- * 所以一次取 731 天（两年 + 1 天，够覆盖「今年 1 月 1 日」和「去年同期」）。
- * 两个用途共用同一次 IPC，比热力图取 119 天、环比再单独取 731 天少一次往返。
+ * 日历窗口：一次取 731 天（两年 + 1 天，够覆盖「今年 1 月 1 日」和「去年同期」）。
+ * 热力图的「近 17 周 / 近半年 / 近一年」都从这一份数据里切片（`heatmapWindow`），
+ * 环比与年度对比也共用同一次 IPC，切换周期不会多发请求。
  */
 const CALENDAR_DAYS = 731;
-const HEATMAP_DAYS = 119;
 
 /* ------------------------------------------------------------------ *
  * 模块级缓存
@@ -248,32 +259,81 @@ function Metric({ label, value, detail }: { label: string; value: string; detail
 }
 
 function RecapBody({ recap }: { recap: Recap }) {
+  const t = useTranslate();
+  const games = useLibraryDataStore((state) => state.games);
+
+  // Recap only carries titles; resolve them to library ids so the two names can
+  // open the game detail page. Titles that no longer exist stay plain text.
+  const idByTitle = useMemo(() => {
+    const map = new Map<string, number>();
+    games.forEach((game) => {
+      const title = game.title?.trim();
+      if (title && !map.has(title)) map.set(title, game.id);
+    });
+    return map;
+  }, [games]);
+  useEffect(() => { void ensureLibraryData().catch(() => undefined); }, []);
+
+  const gameLink = (title: string) => {
+    const id = idByTitle.get(title.trim());
+    if (id === undefined) return <span className="text-foreground">{title}</span>;
+    return (
+      <Link
+        to={`/library/${id}`}
+        title={t("insights.recap.openGame", { title })}
+        className="text-foreground underline decoration-border underline-offset-2 transition-colors hover:text-primary hover:decoration-primary focus-visible:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        {title}
+      </Link>
+    );
+  };
+
   const peak = Math.max(1, ...recap.months);
-  const facts: { label: string; value: string }[] = [
-    { label: "游玩时长", value: duration(recap.seconds) },
-    { label: "游玩次数", value: `${recap.sessions} 次` },
-    { label: "玩过的作品", value: `${recap.gamesPlayed} 部` },
-    { label: "新增收藏", value: `${recap.gamesAdded} 部` },
-    { label: "有游玩的天数", value: `${recap.activeDays} 天` },
-    { label: "最长一次", value: duration(recap.longestSessionSeconds) },
+  const facts: { key: string; label: string; value: string; hint?: string }[] = [
+    { key: "seconds", label: t("insights.recap.seconds"), value: duration(recap.seconds) },
+    { key: "sessions", label: t("insights.recap.sessions"), value: t("insights.recap.sessionsValue", { count: recap.sessions }) },
+    { key: "played", label: t("insights.recap.gamesPlayed"), value: t("insights.recap.gamesValue", { count: recap.gamesPlayed }) },
+    { key: "completed", label: t("insights.recap.gamesCompleted"), value: t("insights.recap.gamesValue", { count: recap.gamesCompleted }), hint: t("insights.recap.openCompleted") },
+    { key: "added", label: t("insights.recap.gamesAdded"), value: t("insights.recap.gamesValue", { count: recap.gamesAdded }) },
+    { key: "days", label: t("insights.recap.activeDays"), value: t("insights.recap.daysValue", { count: recap.activeDays }) },
+    { key: "longest", label: t("insights.recap.longest"), value: duration(recap.longestSessionSeconds) },
   ];
   return (
     <div className="space-y-4">
-      <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+      <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
         {facts.map((fact) => (
-          <div key={fact.label} className="stat-tile rounded-md border border-border/60 px-3 py-2">
+          <div key={fact.key} className="stat-tile rounded-md border border-border/60 px-3 py-2">
             <dt className="text-[11px] text-muted-foreground">{fact.label}</dt>
-            <dd className="mt-0.5 text-sm font-semibold tabular-nums">{fact.value}</dd>
+            <dd className="mt-0.5 flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-sm font-semibold tabular-nums">
+              {fact.key === "completed" ? (
+                <Link
+                  to="/folders?tab=status&status=completed"
+                  title={fact.hint}
+                  aria-label={`${fact.label} ${fact.value}，${fact.hint}`}
+                  className="rounded-sm text-primary underline decoration-primary/40 underline-offset-2 transition-colors hover:decoration-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {fact.value}
+                </Link>
+              ) : fact.value}
+              {fact.key === "completed" ? (
+                <Link
+                  to="/folders?tab=status&status=completed"
+                  className="text-[11px] font-normal text-muted-foreground underline-offset-2 hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {fact.hint}
+                </Link>
+              ) : null}
+            </dd>
           </div>
         ))}
       </dl>
-      <div className="flex h-24 items-end gap-1" aria-label="年度各月游玩时长">
+      <div className="flex h-24 items-end gap-1" role="img" aria-label={t("insights.recap.monthChartLabel")}>
         {recap.months.map((seconds, index) => {
           const busiest = recap.busiestMonth === index + 1;
           return (
             <div
               key={index}
-              title={`${index + 1} 月 · ${duration(seconds)}`}
+              title={t("insights.recap.monthBarTitle", { month: index + 1, time: duration(seconds) })}
               className="flex min-w-0 flex-1 flex-col items-center gap-1"
             >
               <div
@@ -288,11 +348,30 @@ function RecapBody({ recap }: { recap: Recap }) {
       </div>
       {recap.topGame ? (
         <p className="text-xs text-muted-foreground">
-          玩得最多：<span className="text-foreground">{recap.topGame}</span>（{duration(recap.topGameSeconds)}）
-          {recap.longestSessionGame ? ` · 最长一次是 ${recap.longestSessionGame}` : ""}
+          {t("insights.recap.topGame")}
+          {gameLink(recap.topGame)}
+          {t("insights.recap.parenDuration", { time: duration(recap.topGameSeconds) })}
+          {recap.longestSessionGame ? (
+            <>
+              {t("insights.recap.separator")}
+              {t("insights.recap.longestWas")}
+              {gameLink(recap.longestSessionGame)}
+            </>
+          ) : null}
+          {recap.gamesCompleted > 0 ? (
+            <>
+              {t("insights.recap.separator")}
+              <Link
+                to="/folders?tab=status&status=completed"
+                className="text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {t("insights.recap.completedSummaryLink", { count: recap.gamesCompleted })}
+              </Link>
+            </>
+          ) : null}
         </p>
       ) : (
-        <p className="text-xs text-muted-foreground">这一年还没有游玩记录。</p>
+        <p className="text-xs text-muted-foreground">{t("insights.recap.empty")}</p>
       )}
     </div>
   );
@@ -354,8 +433,28 @@ export default function InsightsPage() {
   /** 有数据但一天都没玩过：空态，不是错误。 */
   const streakEmpty = streak ? streak.best === 0 && streak.activeDays === 0 && streak.todaySeconds === 0 : false;
 
-  /** 热力图只画最近 119 天，环比用完整两年窗口。 */
-  const heatDays = useMemo(() => days?.slice(-HEATMAP_DAYS) ?? [], [days]);
+  /** 热力图窗口：全部从已拉取的 731 天日历里切片，切换周期不发请求。 */
+  const [heatRange, setHeatRange] = useState<HeatmapRangeKey>(DEFAULT_HEATMAP_RANGE);
+  const [selectedDate, setSelectedDate] = useState<string | null>(null);
+  const heatDays = useMemo(() => (days ? heatmapWindow(days, heatRange) : []), [days, heatRange]);
+  const changeHeatRange = (next: HeatmapRangeKey) => {
+    if (next === heatRange) return;
+    setHeatRange(next);
+    // 换周期后旧日期可能已不在可见窗口里；收起详情，避免显示格子之外的选中日。
+    setSelectedDate(null);
+  };
+  const calendar = (
+    <>
+      <HeatmapCalendar
+        days={heatDays}
+        range={heatRange}
+        onRangeChange={changeHeatRange}
+        selectedDate={selectedDate}
+        onSelectDate={setSelectedDate}
+      />
+      <DayGamesPanel date={selectedDate} onClose={() => setSelectedDate(null)} />
+    </>
+  );
 
   const exportImage = async () => {
     if (!recap || exporting) return;
@@ -525,10 +624,10 @@ export default function InsightsPage() {
         ) : calendarBlock.error ? (
           <div className="space-y-3">
             <BlockError label="游玩日历" message={calendarBlock.error} onRetry={calendarBlock.retry} stale={Boolean(days)} />
-            {days ? <HeatmapCalendar days={heatDays} /> : null}
+            {days ? calendar : null}
           </div>
         ) : (
-          <HeatmapCalendar days={heatDays} />
+          calendar
         )}
       </Panel>
 
@@ -564,9 +663,7 @@ export default function InsightsPage() {
         }
       >
         {exportError?.year === year ? (
-          <p role="alert" className="mb-3 break-words rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-            导出失败。{exportError.message}
-          </p>
+          <ToastNotice message={`导出失败。${exportError.message}`} />
         ) : null}
         {recapBlock.cold ? (
           <Skeleton variant="shimmer" className="h-40" />

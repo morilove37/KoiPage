@@ -4,18 +4,20 @@ import type { KeyboardEvent, MouseEvent } from 'react';
 import { useInstallationStore } from '@/features/installation/store';
 import { backlogAdd } from '@/features/backlog/api';
 import { applyQueuedGameIdsWrite, refreshQueuedGameIds, useQueuedGameIds } from '@/features/backlog/queue-store';
-import { gameUpdate, gamesStats, ready } from '@/lib/db';
+import { gameUpdate, ready } from '@/lib/db';
 import { openGameDetail } from '@/lib/game-detail-transition';
 import { invoke } from '@/lib/logging';
 import { useAppStore } from '@/store/app';
-import { GAME_STATUS_LABELS } from '@/types/game';
+import { useFriendsStore } from '@/features/friends/store';
+import { loadCoverPreferences, useCoverStore } from '@/features/covers/store';
+import { GAME_STATUS_I18N_KEYS } from '@/features/i18n/status-label';
+import { useTranslate } from '@/lib/i18n';
 import type { Game, GameStatus } from '@/types/game';
 
 import { gameContextActions, isContextMenuCurrent, contextMenuTargets } from './context-menu';
 import type { GameContextActionId, GameContextState } from './context-menu';
 import { canOpenLibraryContextMenu, focusLibraryModal, LIBRARY_MODAL_SELECTOR } from './modal-boundary';
 import type { LibraryModalState } from './modal-boundary';
-import { setLibraryGames, setLibraryStats } from './data-store';
 import type { LibraryBatchPatch } from './api';
 import type { LibraryContextMenuSnapshot } from './LibraryDialogs';
 
@@ -37,6 +39,18 @@ export interface LibraryContextMenuOptions {
   toggleFavorite: (game: Game) => Promise<void>;
   applyBatch: (patch: LibraryBatchPatch, requestedIds?: readonly number[]) => Promise<void>;
   launch: (game: Game) => Promise<void>;
+  /** B4：显式打开启动弹窗（临时切换预设 / 开关），对应菜单项 launchOptions。 */
+  openOptions: (game: Game) => void;
+  /** D4：整理类动作 —— 打开快速标签编辑 / 加入文件夹 / 删除确认弹窗。 */
+  onEditTags: (games: Game[]) => void;
+  onAddToFolder: (games: Game[]) => void;
+  onRemoveFromFolder: (games: Game[]) => void;
+  onRequestDelete: (games: Game[]) => void;
+  onShareToFriend?: (game: Game) => void;
+  /** 至少有一个能直接装游戏的文件夹。 */
+  hasFolders: boolean;
+  /** 当前视图位于某个文件夹 / 状态 / 社团之内，可以「移出当前文件夹」。 */
+  inFolder: boolean;
   openMetadataEditor: (game: Game) => void;
   setImportNotice: (message: string | null) => void;
   setError: (message: string | null) => void;
@@ -80,6 +94,14 @@ export function useLibraryContextMenu({
   toggleFavorite,
   applyBatch,
   launch,
+  openOptions,
+  onEditTags,
+  onAddToFolder,
+  onRemoveFromFolder,
+  onRequestDelete,
+  onShareToFriend,
+  hasFolders,
+  inFolder,
   openMetadataEditor,
   setImportNotice,
   setError,
@@ -91,11 +113,16 @@ export function useLibraryContextMenu({
   const contextTrigger = useRef<HTMLElement | null>(null);
   const [contextBusy, setContextBusy] = useState(false);
   const contextPending = useRef(false);
+  const t = useTranslate();
 
   const archived = useInstallationStore((state) => state.archived);
   const installationLoaded = useInstallationStore((state) => state.loaded);
   const processes = useAppStore((state) => state.gameProcesses);
   const launchingGames = useAppStore((state) => state.launching);
+  const friendsStatus = useFriendsStore((state) => state.status);
+  const coverPreferences = useCoverStore((state) => state.preferences);
+  const coverLoaded = useCoverStore((state) => state.loaded);
+  const friendsSignedIn = Boolean(friendsStatus?.account && friendsStatus.config.enabled);
 
   const contextScope = JSON.stringify([renderScope, viewMode, selectMode, [...selectedIds]]);
   const contextMenuCurrent = Boolean(contextMenu && !pendingLibraryModal && isContextMenuCurrent(contextMenu, contextScope, visibleGames));
@@ -165,7 +192,8 @@ export function useLibraryContextMenu({
   // 而这份快照只由「加入待玩」的写入回包更新，不刷新就会给出过期的「已在队列中」。
   useEffect(() => {
     if (contextMenu) void refreshQueuedGameIds();
-  }, [contextMenu]);
+    if (contextMenu && friendsSignedIn && !coverLoaded) void loadCoverPreferences().catch(() => {});
+  }, [contextMenu, friendsSignedIn, coverLoaded]);
 
   const contextState: GameContextState = {
     loaded: installationLoaded,
@@ -174,6 +202,11 @@ export function useLibraryContextMenu({
     backupBlocked: Object.values(processes).some((process) => process.status !== 'idle') || Object.values(launchingGames).some(Boolean),
     busy: contextBusy || batchBusy || deleting || loading,
     queuedIds,
+    hasFolders,
+    inFolder,
+    friendsSignedIn,
+    customCoverPath: contextGame ? coverPreferences[contextGame.id]?.customPath ?? null : null,
+    hiddenFromFriends: Boolean(contextGame && friendsStatus?.config.hiddenGameIds.includes(contextGame.id)),
   };
   const contextActions = gameContextActions(contextGames, contextState);
 
@@ -182,6 +215,8 @@ export function useLibraryContextMenu({
     // Re-read shared stores at activation so a process started from another entry
     // cannot be launched again or backed up through an already open menu.
     const latestProcess = useAppStore.getState().gameProcesses[contextGame.id]?.status;
+    const latestFriends = useFriendsStore.getState().status;
+    const latestCovers = useCoverStore.getState().preferences;
     const latestState: GameContextState = {
       ...contextState,
       loaded: useInstallationStore.getState().loaded,
@@ -191,6 +226,9 @@ export function useLibraryContextMenu({
         Object.values(useAppStore.getState().launching).some(Boolean),
       process: latestProcess ?? (useAppStore.getState().launching[contextGame.id] ? 'starting' : 'idle'),
       queuedIds,
+      friendsSignedIn: Boolean(latestFriends?.account && latestFriends.config.enabled),
+      customCoverPath: latestCovers[contextGame.id]?.customPath ?? null,
+      hiddenFromFriends: Boolean(latestFriends?.config.hiddenGameIds.includes(contextGame.id)),
     };
     const action = gameContextActions(contextGames, latestState).find((entry) => entry.id === id);
     if (!action || action.disabled) return;
@@ -205,12 +243,15 @@ export function useLibraryContextMenu({
         const status = id.slice(7) as GameStatus;
         if (contextGames.length > 1) await applyBatch({ status }, contextGames.map((game) => game.id));
         else if (contextGame.status !== status) {
-          const updated = await gameUpdate(contextGame.id, { status });
-          setLibraryGames((current) => current.map((game) => (game.id === updated.id ? updated : game)));
-          setLibraryStats(await gamesStats());
-          setImportNotice(`状态已更新为「${GAME_STATUS_LABELS[status]}」。`);
+          await gameUpdate(contextGame.id, { status });
+          setImportNotice(t('library.statusUpdated', { status: t(GAME_STATUS_I18N_KEYS[status]) }));
         }
       } else if (id === 'launch') await launch(contextGame);
+      else if (id === 'launchOptions') openOptions(contextGame);
+      else if (id === 'tags:edit') { closeContextMenu(false); onEditTags(contextGames); }
+      else if (id === 'folder:add') { closeContextMenu(false); onAddToFolder(contextGames); }
+      else if (id === 'folder:remove') { closeContextMenu(false); onRemoveFromFolder(contextGames); }
+      else if (id === 'delete') { closeContextMenu(false); onRequestDelete(contextGames); }
       else if (id === 'backlog:add') {
         // 逐个加而不是并发：后端每次写都在一个事务里重排 position，并发请求
         // 的插入顺序不定，队列末尾的先后会跟用户选中的顺序对不上。
@@ -218,17 +259,18 @@ export function useLibraryContextMenu({
         for (const game of contextGames) queue = await backlogAdd(game.id);
         applyQueuedGameIdsWrite(queue);
         setImportNotice(contextGames.length === 1
-          ? `已把「${contextGame.title}」加入待玩队列。`
-          : `已把 ${contextGames.length} 部游戏加入待玩队列。`);
+          ? t('library.addedToBacklogSingle', { title: contextGame.title })
+          : t('library.addedToBacklogMany', { count: contextGames.length }));
       } else if (id === 'detail') openGameDetail(contextGame.id, navigate);
       else if (id === 'files') navigate(`/library/${contextGame.id}?tab=files`);
       else if (id === 'metadata') openMetadataEditor(contextGame);
+      else if (id === 'share-to-friend') { closeContextMenu(false); onShareToFriend?.(contextGame); }
       else if (id === 'backup') {
         if (action.destination === 'saves') navigate(`/library/${contextGame.id}?tab=saves`);
         else {
           await ready;
           await invoke('save_backup_create', { gameId: contextGame.id });
-          setImportNotice(`已创建「${contextGame.title}」的存档备份。`);
+          setImportNotice(t('library.backupCreated', { title: contextGame.title }));
         }
       }
     } catch (cause) {

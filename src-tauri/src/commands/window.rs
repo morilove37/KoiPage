@@ -158,3 +158,23 @@ pub fn app_set_fullscreen(app: AppHandle, fullscreen: bool) -> CmdResult<bool> {
         .map_err(|error| CmdError(format!("无法切换全屏：{error}")))?;
     Ok(window.is_fullscreen().unwrap_or(fullscreen))
 }
+
+#[tauri::command]
+pub fn app_set_window_title(app: AppHandle, title: Option<String>) -> CmdResult<()> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| CmdError("主窗口不存在".into()))?;
+    let next = title
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(if cfg!(debug_assertions) {
+            "恋页 KoiPage（开发版）· Galgame 管理器"
+        } else {
+            "恋页 KoiPage · Galgame 管理器"
+        });
+    window
+        .set_title(next)
+        .map_err(|error| CmdError(format!("无法设置窗口标题：{error}")))?;
+    Ok(())
+}

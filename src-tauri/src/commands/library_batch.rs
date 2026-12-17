@@ -55,48 +55,85 @@ async fn apply_batch(
     if status.is_none() && patch.favorite.is_none() && add.is_empty() && remove.is_empty() {
         return Err(CmdError("请选择修改内容".into()));
     }
+    let mut tx = pool.begin().await?;
     // Validate all references in the transaction; never apply a stale selection
     // to a subset. Any SQL failure rolls back every preceding change.
-    let mut tx = pool.begin().await?;
-    for id in &ids {
-        if sqlx::query_scalar::<_, i64>("SELECT id FROM games WHERE id = ?")
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await?
-            .is_none()
-        {
-            return Err(CmdError(format!("游戏 {id} 已不存在，请刷新后重试")));
-        }
+    //
+    // G3: this used to issue up to four statements per id inside the loop
+    // (2 + |add| + |remove| round trips, thousands for a large batch). The set
+    // operations are now four bulk statements over `json_each(?)`, which is
+    // compiled into SQLite (JSON1) and takes the id list as one JSON array
+    // parameter. `ids_json` is a `BTreeSet` serialised to an array, so it is
+    // already deduplicated and sorted. Validation still happens BEFORE any
+    // write, and the missing-id error message matches the old one.
+    let ids_json = serde_json::to_string(&ids)
+        .map_err(|e| CmdError(format!("ID 列表序列化失败：{e}")))?;
+    let tag_ids_json = serde_json::to_string(&add.union(&remove).collect::<Vec<_>>())
+        .map_err(|e| CmdError(format!("标签列表序列化失败：{e}")))?;
+    let add_json =
+        serde_json::to_string(&add).map_err(|e| CmdError(format!("标签列表序列化失败：{e}")))?;
+    let remove_json =
+        serde_json::to_string(&remove).map_err(|e| CmdError(format!("标签列表序列化失败：{e}")))?;
+    let missing_game: Option<i64> = sqlx::query_scalar(
+        "SELECT CAST(j.value AS INTEGER) FROM json_each(?) j \
+         WHERE NOT EXISTS (SELECT 1 FROM games g WHERE g.id = CAST(j.value AS INTEGER)) \
+         ORDER BY CAST(j.value AS INTEGER) LIMIT 1",
+    )
+    .bind(&ids_json)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(id) = missing_game {
+        return Err(CmdError(format!("游戏 {id} 已不存在，请刷新后重试")));
     }
-    for id in add.union(&remove) {
-        if sqlx::query_scalar::<_, i64>("SELECT id FROM tags WHERE id = ?")
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await?
-            .is_none()
-        {
-            return Err(CmdError(format!("标签 {id} 已不存在，请刷新后重试")));
-        }
+    let missing_tag: Option<i64> = sqlx::query_scalar(
+        "SELECT CAST(j.value AS INTEGER) FROM json_each(?) j \
+         WHERE NOT EXISTS (SELECT 1 FROM tags t WHERE t.id = CAST(j.value AS INTEGER)) \
+         ORDER BY CAST(j.value AS INTEGER) LIMIT 1",
+    )
+    .bind(&tag_ids_json)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(id) = missing_tag {
+        return Err(CmdError(format!("标签 {id} 已不存在，请刷新后重试")));
     }
     let now = super::util::now_iso8601();
-    for id in &ids {
-        sqlx::query("UPDATE games SET status = COALESCE(?, status), favorite = COALESCE(?, favorite), updated_at = ? WHERE id = ?")
-            .bind(status.as_deref()).bind(patch.favorite.map(i64::from)).bind(&now).bind(id)
-            .execute(&mut *tx).await?;
-        for tag_id in &add {
-            sqlx::query("INSERT OR IGNORE INTO game_tags(game_id, tag_id) VALUES(?, ?)")
-                .bind(id)
-                .bind(tag_id)
-                .execute(&mut *tx)
-                .await?;
-        }
-        for tag_id in &remove {
-            sqlx::query("DELETE FROM game_tags WHERE game_id = ? AND tag_id = ?")
-                .bind(id)
-                .bind(tag_id)
-                .execute(&mut *tx)
-                .await?;
-        }
+    // A trigger on `games` still fires once per matched row (see the rollback
+    // test), so the single UPDATE preserves the old per-row `updated_at` and
+    // rollback semantics.
+    sqlx::query(
+        "UPDATE games SET status = COALESCE(?, status), favorite = COALESCE(?, favorite), updated_at = ? \
+         WHERE id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))",
+    )
+    .bind(status.as_deref())
+    .bind(patch.favorite.map(i64::from))
+    .bind(&now)
+    .bind(&ids_json)
+    .execute(&mut *tx)
+    .await?;
+    if !add.is_empty() {
+        // Cartesian product of the selected game ids and ONLY the added tag
+        // ids (`add_json`, not the add∪remove union used for validation).
+        // Existing pairs are ignored, matching `INSERT OR IGNORE` per pair.
+        sqlx::query(
+            "INSERT OR IGNORE INTO game_tags(game_id, tag_id) \
+             SELECT g.value, t.value FROM json_each(?) g, json_each(?) t",
+        )
+        .bind(&ids_json)
+        .bind(&add_json)
+        .execute(&mut *tx)
+        .await?;
+    }
+    if !remove.is_empty() {
+        // Only the removed tag ids (`remove_json`).
+        sqlx::query(
+            "DELETE FROM game_tags \
+             WHERE game_id IN (SELECT CAST(value AS INTEGER) FROM json_each(?)) \
+               AND tag_id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))",
+        )
+        .bind(&ids_json)
+        .bind(&remove_json)
+        .execute(&mut *tx)
+        .await?;
     }
     tx.commit().await?;
     Ok(ids.len())

@@ -56,7 +56,7 @@ pub(crate) async fn source_preference(pool: &sqlx::SqlitePool) -> CmdResult<Prov
 }
 
 const ENABLED_SOURCES_KEY: &str = "metadata_enabled_sources";
-const ALL_SOURCES: [Sources; 6] = [Sources::Nextmoe, Sources::Vndb, Sources::Bangumi, Sources::TwoDfan, Sources::Dlsite, Sources::Getchu];
+const ALL_SOURCES: [Sources; 5] = [Sources::Nextmoe, Sources::Vndb, Sources::Bangumi, Sources::TwoDfan, Sources::Dlsite];
 
 pub(crate) async fn enabled_sources(pool: &sqlx::SqlitePool) -> CmdResult<Vec<Sources>> {
     let Some(stored) = settings_get_impl(pool, ENABLED_SOURCES_KEY).await? else {
@@ -101,7 +101,6 @@ pub enum Sources {
     Bangumi,
     TwoDfan,
     Dlsite,
-    Getchu,
 }
 
 impl Sources {
@@ -112,7 +111,6 @@ impl Sources {
             Self::Bangumi => Provider::Bangumi,
             Self::TwoDfan => Provider::TwoDfan,
             Self::Dlsite => Provider::Dlsite,
-            Self::Getchu => Provider::Getchu,
         }
     }
     fn parse(value: &str) -> Option<Self> {
@@ -122,7 +120,6 @@ impl Sources {
             "bangumi" => Some(Self::Bangumi),
             "2dfan" => Some(Self::TwoDfan),
             "dlsite" => Some(Self::Dlsite),
-            "getchu" => Some(Self::Getchu),
             _ => None,
         }
     }
@@ -194,6 +191,29 @@ pub async fn metadata_detail(
     }
     let key = nextmoe_key(&app).await;
     resolve_detail_with_choices(provider, &external_id, key.as_deref(), &enabled, include_description_choices.unwrap_or(false)).await
+}
+
+/// `metadata_detail_by_ids` — resolve metadata directly from explicit VNDB and/or 2DFan IDs.
+#[tauri::command]
+pub async fn metadata_detail_by_ids(
+    app: AppHandle,
+    vndb_id: Option<String>,
+    twodfan_id: Option<String>,
+    include_description_choices: Option<bool>,
+) -> CmdResult<MetadataDetail> {
+    let db = pool(&app).await?;
+    let enabled = enabled_sources(&db).await?;
+    let preferred = source_preference(&db).await?;
+    let key = nextmoe_key(&app).await;
+    resolve_detail_by_ids(
+        vndb_id.as_deref(),
+        twodfan_id.as_deref(),
+        preferred,
+        key.as_deref(),
+        &enabled,
+        include_description_choices.unwrap_or(false),
+    )
+    .await
 }
 
 #[tauri::command]

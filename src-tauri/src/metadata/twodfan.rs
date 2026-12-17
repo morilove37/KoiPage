@@ -132,6 +132,7 @@ fn parse_detail(html: &str, id: &str) -> CmdResult<MetadataDetail> {
         developer, release_date, cover_url, description,
         description_lang: Some("zh".into()), description_source: Some(Provider::TwoDfan), tags, rating,
         ratings: rating.map(|score| vec![SourceRating { source: "2dfan".into(), score, vote_count }]).unwrap_or_default(),
+        twodfan_id: Some(id.into()),
         attribution: Some("2DFan".into()),
         ..Default::default()
     })
@@ -143,13 +144,9 @@ pub(crate) async fn fetch(url: reqwest::Url) -> CmdResult<String> {
 }
 
 pub(super) async fn fetch_page(mut url: reqwest::Url) -> CmdResult<String> {
-    let client = crate::net::proxy::apply(
-        reqwest::Client::builder()
-            .user_agent(super::verification::user_agent())
-            .timeout(REQUEST_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none()),
-    )
-    .build()
+    let client = crate::net::proxy::shared(crate::net::proxy::Profile::Browser(
+        super::verification::user_agent(),
+    ))
     .map_err(|_| CmdError("无法创建 2DFan 网络客户端".into()))?;
     let mut followed = 0;
     let mut response = loop {
@@ -237,11 +234,66 @@ pub async fn search(query: &str, limit: u32) -> CmdResult<Vec<MetadataCandidate>
         Ok(results)
     }).await.map_err(|_| CmdError(TIMEOUT_MESSAGE.into()))?
 }
+/// Normalise user-entered 2DFan IDs or URLs (`21`, `2dfan:21`, `https://2dfan.com/subjects/21`) into `21`.
+pub fn normalize_id(raw: &str) -> CmdResult<String> {
+    let err = || CmdError("2DFan 条目 ID 必须为正整数（如 21 或 https://2dfan.com/subjects/21）".into());
+    let mut trimmed = raw.trim();
+    for prefix in ["2dfan:", "twodfan:"] {
+        if trimmed.len() >= prefix.len() && trimmed[..prefix.len()].eq_ignore_ascii_case(prefix) {
+            trimmed = trimmed[prefix.len()..].trim();
+            break;
+        }
+    }
+    if trimmed.is_empty() {
+        return Err(err());
+    }
+
+    if trimmed.contains("2dfan.com/") {
+        let candidate = if trimmed.contains("://") {
+            trimmed.to_string()
+        } else {
+            format!("https://{trimmed}")
+        };
+        let url = reqwest::Url::parse(&candidate).map_err(|_| err())?;
+        if !matches!(url.scheme(), "http" | "https")
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || !url
+                .host_str()
+                .is_some_and(|h| matches!(h.to_ascii_lowercase().as_str(), "2dfan.com" | "www.2dfan.com"))
+        {
+            return Err(err());
+        }
+        let mut segs = url.path_segments().ok_or_else(err)?;
+        if segs.next() != Some("subjects") {
+            return Err(err());
+        }
+        let digits = segs.next().ok_or_else(err)?;
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(err());
+        }
+        let n: u64 = digits.parse().map_err(|_| err())?;
+        if n == 0 {
+            return Err(err());
+        }
+        return Ok(n.to_string());
+    }
+
+    if !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(err());
+    }
+    let n: u64 = trimmed.parse().map_err(|_| err())?;
+    if n == 0 {
+        return Err(err());
+    }
+    Ok(n.to_string())
+}
+
 pub async fn detail(id: &str) -> CmdResult<MetadataDetail> {
-    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) { return Err(CmdError("2DFan 条目 ID 必须为数字".into())); }
+    let id = normalize_id(id)?;
     let url = reqwest::Url::parse(&format!("{BASE}/subjects/{id}"))
         .map_err(|_| CmdError("2DFan 条目地址无效".into()))?;
-    parse_detail(&fetch(url).await?, id)
+    parse_detail(&fetch(url).await?, &id)
 }
 
 #[cfg(test)]
@@ -384,8 +436,24 @@ mod tests {
         }
     }
     #[test]
+    fn normalize_id_accepts_ids_prefixes_and_urls_and_rejects_invalid() {
+        assert_eq!(normalize_id("21").unwrap(), "21");
+        assert_eq!(normalize_id("  0021  ").unwrap(), "21");
+        assert_eq!(normalize_id("2dfan:2588").unwrap(), "2588");
+        assert_eq!(normalize_id("TWODFAN: 2588").unwrap(), "2588");
+        assert_eq!(normalize_id("https://2dfan.com/subjects/21").unwrap(), "21");
+        assert_eq!(normalize_id("https://www.2dfan.com/subjects/21/topics?page=2").unwrap(), "21");
+        assert_eq!(normalize_id("2dfan.com/subjects/2449").unwrap(), "2449");
+
+        for bad in ["", "   ", "0", "v21", "https://2dfan.com/subjects/0", "https://2dfan.com/topics/123", "https://vndb.org/v21", "https://evil.test/subjects/21", "abc"] {
+            assert!(normalize_id(bad).is_err(), "expected error for {bad:?}");
+        }
+    }
+
+    #[test]
     fn detail_extracts_fields_and_keeps_paragraphs_without_html() {
         let detail = parse_detail(DETAIL, "21").unwrap();
+        assert_eq!(detail.twodfan_id.as_deref(), Some("21"));
         assert_eq!(detail.title, "Test & Story");
         assert_eq!(detail.developer.as_deref(), Some("Studio"));
         assert_eq!(detail.release_date.as_deref(), Some("2004-04-28"));

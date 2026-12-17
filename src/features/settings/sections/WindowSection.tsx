@@ -9,6 +9,7 @@ import { useEffect, useState } from 'react';
 
 import { settingsGet, settingsSet } from '@/lib/db';
 import { Select } from '@/components/ui/select';
+import { useTranslate } from '@/lib/i18n';
 import {
   CLOSE_BEHAVIOR_KEY,
   CLOSE_BEHAVIOR_OPTIONS,
@@ -19,7 +20,8 @@ import { errorMessage } from '@/features/io/io';
 
 import { Section, Status } from './SettingsPrimitives';
 
-export function WindowSection() {
+export function WindowCloseBehaviorControl() {
+  const t = useTranslate();
   const [behavior, setBehavior] = useState<CloseBehavior>('ask');
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -55,23 +57,37 @@ export function WindowSection() {
     }
   }
 
+  const options = CLOSE_BEHAVIOR_OPTIONS.map(option => ({
+    value: option.value,
+    label: t(`settingsUi.windowClose.option.${option.value}`),
+  }));
+
   return (
-    <Section
-      id="settings-window"
-      title="窗口"
-    >
+    <div className="space-y-2">
       <div className="max-w-sm space-y-1.5">
-        <label htmlFor="close-behavior" className="text-xs font-medium text-muted-foreground">关闭按钮行为</label>
+        <label htmlFor="close-behavior" className="text-sm font-medium">{t('settingsUi.windowClose.label')}</label>
         <Select<CloseBehavior>
           id="close-behavior"
-          aria-label="关闭按钮行为"
+          aria-label={t('settingsUi.windowClose.aria')}
           value={behavior}
           disabled={!loaded || saving}
-          options={[...CLOSE_BEHAVIOR_OPTIONS]}
+          options={options}
           onValueChange={(value) => void change(value)}
         />
       </div>
       {error ? <Status tone="error">{error}</Status> : null}
+    </div>
+  );
+}
+
+export function WindowSection() {
+  const t = useTranslate();
+  return (
+    <Section
+      id="settings-window"
+      title={t('settingsUi.windowClose.sectionTitle')}
+    >
+      <WindowCloseBehaviorControl />
     </Section>
   );
 }

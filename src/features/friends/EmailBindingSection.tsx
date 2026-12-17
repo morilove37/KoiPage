@@ -84,6 +84,7 @@ export function EmailBindingSection({
             ? t('friends.emailBoundStatus',{email:account.emailMasked||'***'})
             : t('friends.emailUnboundStatus')}
         </p>
+        {!bound?<p role="alert" className="mt-1 text-xs font-medium leading-relaxed text-amber-600 dark:text-amber-400">{t('friends.emailUnboundWarning')}</p>:null}
       </div>
       <Button type="button" size="sm" variant="outline" disabled={disabled||saving} onClick={()=>{setOpen(value=>!value);setLocalError('');}}>
         {open?t('common.cancel'):bound?t('friends.changeEmailAction'):t('friends.bindEmailAction')}

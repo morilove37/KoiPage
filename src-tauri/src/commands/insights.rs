@@ -157,18 +157,48 @@ fn shift_date(date: &str, days: i64) -> Option<String> {
 ///
 /// `date(started_at, 'localtime')` uses the same local zone the UI renders in,
 /// which is what keeps the calendar from disagreeing with the session list.
-async fn daily_totals(db: &Pool<Sqlite>) -> CmdResult<Vec<(String, i64, i64)>> {
-    let rows: Vec<(String, i64, i64)> = sqlx::query_as(
-        "SELECT date(started_at, 'localtime') AS day, \
-                CAST(COALESCE(SUM(duration_seconds), 0) AS INTEGER), \
-                COUNT(*) \
-         FROM play_sessions \
-         WHERE started_at IS NOT NULL \
-         GROUP BY day \
-         ORDER BY day DESC",
-    )
-    .fetch_all(db)
-    .await?;
+///
+/// `since_utc` optionally bounds the scan so the calendar only reads the days
+/// it can actually show. `started_at` is UTC, so the caller passes a UTC lower
+/// bound a little *earlier* than the first local day it needs; rows are still
+/// bucketed by their local date here. When `None` (streaks and recaps that look
+/// at all history) the whole table is scanned. Values SQLite cannot parse as a
+/// date sort before any bound; those rows have always produced a `NULL` day and
+/// were grouped into one bucket the callers never displayed, so excluding them
+/// from a bounded scan does not change any visible number.
+async fn daily_totals(
+    db: &Pool<Sqlite>,
+    since_utc: Option<&str>,
+) -> CmdResult<Vec<(String, i64, i64)>> {
+    let rows: Vec<(String, i64, i64)> = match since_utc {
+        Some(since) => {
+            sqlx::query_as(
+                "SELECT date(started_at, 'localtime') AS day, \
+                        CAST(COALESCE(SUM(duration_seconds), 0) AS INTEGER), \
+                        COUNT(*) \
+                 FROM play_sessions \
+                 WHERE started_at IS NOT NULL AND started_at >= ? \
+                 GROUP BY day \
+                 ORDER BY day DESC",
+            )
+            .bind(since)
+            .fetch_all(db)
+            .await?
+        }
+        None => {
+            sqlx::query_as(
+                "SELECT date(started_at, 'localtime') AS day, \
+                        CAST(COALESCE(SUM(duration_seconds), 0) AS INTEGER), \
+                        COUNT(*) \
+                 FROM play_sessions \
+                 WHERE started_at IS NOT NULL \
+                 GROUP BY day \
+                 ORDER BY day DESC",
+            )
+            .fetch_all(db)
+            .await?
+        }
+    };
     Ok(rows)
 }
 
@@ -236,7 +266,7 @@ async fn setting_i64(db: &Pool<Sqlite>, key: &str, fallback: i64) -> i64 {
 #[tauri::command]
 pub async fn library_streak(app: AppHandle) -> CmdResult<Streak> {
     let db = pool(&app).await?;
-    let rows = daily_totals(&db).await?;
+    let rows = daily_totals(&db, None).await?;
     let today = local_today(&db).await?;
     let days: Vec<String> = rows.iter().map(|(day, _, _)| day.clone()).collect();
     let (current, since) = streak_from(&days, &today);
@@ -261,13 +291,31 @@ pub async fn library_calendar(app: AppHandle, days: Option<i64>) -> CmdResult<Ve
     let db = pool(&app).await?;
     let days = days.unwrap_or(120).clamp(7, 731);
     let today = local_today(&db).await?;
-    let rows = daily_totals(&db).await?;
+    // Layout: the window is the `days` local dates ending at `today` (inclusive),
+    // i.e. [today - (days - 1), today]. A session belongs to its local day, so
+    // its UTC timestamp is at most the zone offset away from local midnight.
+    // Take the global UTC offset range [-14h, +14h] into account and pull the
+    // lower bound one more day back: any session that can fall on or after
+    // `today - (days - 1)` locally has `started_at >= first_day - 2 days (UTC)`,
+    // and rows slightly newer than needed are dropped by the HashMap lookup
+    // below. The index on (started_at, duration_seconds) turns this into a
+    // range scan instead of reading every session ever recorded.
+    let first_local_day = shift_date(&today, -(days - 1));
+    let since_utc: Option<String> = first_local_day
+        .as_deref()
+        .and_then(|first| shift_date(first, -2));
+    let rows = daily_totals(&db, since_utc.as_deref()).await?;
+    // HashMap lookup instead of a linear scan over every active day.
+    let totals: std::collections::HashMap<&str, &(String, i64, i64)> = rows
+        .iter()
+        .map(|row| (row.0.as_str(), row))
+        .collect();
     let mut out = Vec::with_capacity(days as usize);
     for offset in (0..days).rev() {
         let Some(date) = shift_date(&today, -offset) else {
             continue;
         };
-        let found = rows.iter().find(|(day, _, _)| day == &date);
+        let found = totals.get(date.as_str()).copied();
         out.push(CalendarDay {
             seconds: found.map(|(_, seconds, _)| *seconds).unwrap_or(0),
             sessions: found.map(|(_, _, sessions)| *sessions).unwrap_or(0),
@@ -316,21 +364,40 @@ pub async fn library_recap(app: AppHandle, year: Option<i64>) -> CmdResult<Recap
     // 01:00 on January 1st into the previous year, and would bucket the monthly
     // bars by UTC months while the calendar shows local days. One year boundary
     // and one month expression keep the page internally consistent.
+    //
+    // G3: the year is matched on the *local* year, but the range predicate is
+    // on the raw UTC column so SQLite can use `idx_play_sessions_started_at`.
+    // Wrapping `started_at` in `strftime(..., 'localtime')` in the WHERE clause
+    // forced a full table scan for every one of the five recap queries. Local
+    // time can be up to 14h ahead of or behind UTC, so the UTC window is widened
+    // by one full day on each side; the exact local-year check is then applied
+    // row-by-row via the same `strftime` expression as before, so the numbers
+    // are identical to the old query.
     let year_text = format!("{year:04}");
-    let year_filter = "strftime('%Y', started_at, 'localtime') = ?";
     let month_expr = "strftime('%m', started_at, 'localtime')";
+    let start_utc = format!("{:04}-12-30T00:00:00", year - 1);
+    let end_utc = format!("{:04}-01-03T00:00:00", year + 1);
+    // Same widened UTC window for the `created_at` side of `games_added`.
+    let range_filter =
+        "started_at >= ? AND started_at < ? AND strftime('%Y', started_at, 'localtime') = ?";
+    let created_filter =
+        "created_at >= ? AND created_at < ? AND strftime('%Y', created_at, 'localtime') = ?";
 
     let (sessions, seconds): (i64, i64) = sqlx::query_as(&format!(
         "SELECT COUNT(*), CAST(COALESCE(SUM(duration_seconds), 0) AS INTEGER) \
-         FROM play_sessions WHERE {year_filter}"
+         FROM play_sessions WHERE {range_filter}"
     ))
+    .bind(&start_utc)
+    .bind(&end_utc)
     .bind(&year_text)
     .fetch_one(&db)
     .await?;
 
     let games_played: i64 = sqlx::query_scalar(&format!(
-        "SELECT COUNT(DISTINCT game_id) FROM play_sessions WHERE {year_filter}"
+        "SELECT COUNT(DISTINCT game_id) FROM play_sessions WHERE {range_filter}"
     ))
+    .bind(&start_utc)
+    .bind(&end_utc)
     .bind(&year_text)
     .fetch_one(&db)
     .await?;
@@ -342,17 +409,24 @@ pub async fn library_recap(app: AppHandle, year: Option<i64>) -> CmdResult<Recap
             .fetch_one(&db)
             .await?;
     // `created_at` is written by the same UTC clock, so it needs the same
-    // treatment as `started_at`.
-    let games_added: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM games WHERE strftime('%Y', created_at, 'localtime') = ?")
-            .bind(&year_text)
-            .fetch_one(&db)
-            .await?;
+    // treatment as `started_at` (same widened UTC window + exact local check).
+    let games_added: i64 = sqlx::query_scalar(&format!(
+        "SELECT COUNT(*) FROM games WHERE {created_filter}"
+    ))
+    .bind(&start_utc)
+    .bind(&end_utc)
+    .bind(&year_text)
+    .fetch_one(&db)
+    .await?;
 
+    // Fully bounded by the UTC range AND the exact local-year check; no
+    // `IS NOT NULL` relaxation on the raw column any more.
     let active_days: i64 = sqlx::query_scalar(&format!(
         "SELECT COUNT(DISTINCT date(started_at, 'localtime')) \
-         FROM play_sessions WHERE {year_filter} AND date(started_at, 'localtime') IS NOT NULL"
+         FROM play_sessions WHERE {range_filter} AND date(started_at, 'localtime') IS NOT NULL"
     ))
+    .bind(&start_utc)
+    .bind(&end_utc)
     .bind(&year_text)
     .fetch_one(&db)
     .await?;
@@ -362,9 +436,11 @@ pub async fn library_recap(app: AppHandle, year: Option<i64>) -> CmdResult<Recap
     let longest: Option<(i64, String)> = sqlx::query_as(&format!(
         "SELECT s.duration_seconds, g.title FROM play_sessions s \
          JOIN games g ON g.id = s.game_id \
-         WHERE {year_filter} AND s.duration_seconds > 0 \
+         WHERE {range_filter} AND s.duration_seconds > 0 \
          ORDER BY s.duration_seconds DESC LIMIT 1"
     ))
+    .bind(&start_utc)
+    .bind(&end_utc)
     .bind(&year_text)
     .fetch_optional(&db)
     .await?;
@@ -372,8 +448,10 @@ pub async fn library_recap(app: AppHandle, year: Option<i64>) -> CmdResult<Recap
     let top: Option<(String, i64)> = sqlx::query_as(&format!(
         "SELECT g.title, CAST(COALESCE(SUM(s.duration_seconds), 0) AS INTEGER) AS total \
          FROM play_sessions s JOIN games g ON g.id = s.game_id \
-         WHERE {year_filter} GROUP BY g.id ORDER BY total DESC LIMIT 1"
+         WHERE {range_filter} GROUP BY g.id ORDER BY total DESC LIMIT 1"
     ))
+    .bind(&start_utc)
+    .bind(&end_utc)
     .bind(&year_text)
     .fetch_optional(&db)
     .await?;
@@ -382,8 +460,10 @@ pub async fn library_recap(app: AppHandle, year: Option<i64>) -> CmdResult<Recap
         let rows: Vec<(String, i64)> = sqlx::query_as(&format!(
             "SELECT {month_expr} AS month, \
                     CAST(COALESCE(SUM(duration_seconds), 0) AS INTEGER) \
-             FROM play_sessions WHERE {year_filter} GROUP BY month"
+             FROM play_sessions WHERE {range_filter} GROUP BY month"
         ))
+        .bind(&start_utc)
+        .bind(&end_utc)
         .bind(&year_text)
         .fetch_all(&db)
         .await?;
@@ -425,37 +505,62 @@ pub async fn library_recap(app: AppHandle, year: Option<i64>) -> CmdResult<Recap
 ///
 /// Blank developers are skipped: a single "unknown" bucket with half the library
 /// in it is noise, not a group.
+///
+/// G3: the header cover used to be a per-group query (one extra round trip per
+/// developer — N+1). It is now picked inside the same statement with
+/// `ROW_NUMBER() OVER (PARTITION BY developer COLLATE NOCASE ORDER BY rating IS
+/// NULL, rating DESC, id ASC)`, restricted to rows that actually have a cover;
+/// the aggregate groups are LEFT JOINed to the rank-1 row of their partition so
+/// a group without any cover still appears with `cover_path = NULL`, exactly
+/// like the old `fetch_optional` returning nothing.
 #[tauri::command]
 pub async fn library_groups(app: AppHandle) -> CmdResult<Vec<GroupSummary>> {
     let db = pool(&app).await?;
-    let rows: Vec<(String, i64, i64, i64, i64, Option<f64>, Option<String>, Option<String>)> =
-        sqlx::query_as(
-            "SELECT developer AS name, COUNT(*) AS games, \
-                    SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END), \
-                    SUM(CASE WHEN favorite = 1 THEN 1 ELSE 0 END), \
-                    CAST(COALESCE(SUM(play_time_seconds), 0) AS INTEGER), \
-                    AVG(rating), MIN(release_date), MAX(release_date) \
+    #[allow(clippy::type_complexity)]
+    let rows: Vec<(
+        String,
+        i64,
+        i64,
+        i64,
+        i64,
+        Option<f64>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    )> = sqlx::query_as(
+        "WITH filtered AS ( \
+             SELECT id, developer, status, favorite, play_time_seconds, rating, release_date, cover_path \
              FROM games \
              WHERE developer IS NOT NULL AND TRIM(developer) <> '' \
+         ), \
+         grouped AS ( \
+             SELECT developer AS name, COUNT(*) AS games, \
+                    SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed, \
+                    SUM(CASE WHEN favorite = 1 THEN 1 ELSE 0 END) AS favorite, \
+                    CAST(COALESCE(SUM(play_time_seconds), 0) AS INTEGER) AS seconds, \
+                    AVG(rating) AS average, MIN(release_date) AS first_release, MAX(release_date) AS last_release \
+             FROM filtered \
              GROUP BY developer COLLATE NOCASE \
-             ORDER BY games DESC, name COLLATE NOCASE ASC",
-        )
-        .fetch_all(&db)
-        .await?;
+         ), \
+         ranked AS ( \
+             SELECT developer, cover_path, \
+                    ROW_NUMBER() OVER ( \
+                        PARTITION BY developer COLLATE NOCASE \
+                        ORDER BY rating IS NULL, rating DESC, id ASC \
+                    ) AS rn \
+             FROM filtered \
+             WHERE cover_path IS NOT NULL AND cover_path <> '' \
+         ) \
+         SELECT g.name, g.games, g.completed, g.favorite, g.seconds, g.average, g.first_release, g.last_release, r.cover_path \
+         FROM grouped g \
+         LEFT JOIN ranked r ON r.rn = 1 AND r.developer = g.name COLLATE NOCASE \
+         ORDER BY g.games DESC, g.name COLLATE NOCASE ASC",
+    )
+    .fetch_all(&db)
+    .await?;
 
     let mut out = Vec::with_capacity(rows.len());
-    for (name, games, completed, favorite, seconds, average, first, last) in rows {
-        // The header cover is the best-rated game in the group that actually has
-        // one; falling back to any cover would show a placeholder-quality image.
-        let cover: Option<String> = sqlx::query_scalar(
-            "SELECT cover_path FROM games \
-             WHERE developer = ? COLLATE NOCASE AND cover_path IS NOT NULL AND cover_path <> '' \
-             ORDER BY rating IS NULL, rating DESC, id ASC LIMIT 1",
-        )
-        .bind(&name)
-        .fetch_optional(&db)
-        .await?
-        .flatten();
+    for (name, games, completed, favorite, seconds, average, first, last, cover) in rows {
         out.push(GroupSummary {
             name,
             games,
@@ -470,7 +575,6 @@ pub async fn library_groups(app: AppHandle) -> CmdResult<Vec<GroupSummary>> {
     }
     Ok(out)
 }
-
 /// Normalise a title for overlap matching: lowercase, strip punctuation and
 /// spaces, so `CLANNAD` and `Clannad!` collapse to the same key.
 fn title_key(value: &str) -> String {

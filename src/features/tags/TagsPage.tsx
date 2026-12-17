@@ -1,3 +1,4 @@
+import { PersistentToast, ToastNotice } from "@/components/Toast";
 /**
  * i18n 状态：页面标题、统计摘要、搜索区（含 placeholder / aria-label / 模式切换）、
  * 多选工具条、新建与空态、表头与行内按钮、展开面板说明、删除确认框、以及所有
@@ -13,11 +14,12 @@ import { ConfirmDialog } from "@/components/ui/dialog";
 import { EmptyState } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 
-import { removeCachedTags } from "@/features/library/data-store";
+import { refreshLibraryData, useLibraryDataStore } from "@/features/library/data-store";
 import { writeTagSearchMode } from "@/features/tags/tag-search";
 import type { TagSearchMode } from "@/features/tags/tag-search";
 import { BackToTop } from "@/components/ui/back-to-top";
 import TagAliasDialog from "./TagAliasDialog";
+import TagBatchMergeDialog from "./TagBatchMergeDialog";
 import "./tag-games-disclosure.css";
 import { TagEntry } from "./TagEntry";
 import { TagSelectionBar } from "./TagSelectionBar";
@@ -37,7 +39,7 @@ export default function TagsPage() {
     viewMode, gameTags, highlightTagIds, toggleFavorite, sortedTags, maxUsage, selectedIds,
     toggleSelected, toggleExpanded, startEdit, setAliasTag, requestDelete, gamesByTag, editName,
     setEditName, saveEdit, aliasTag, setError, toast, pendingDelete, listSeparator, moreNames,
-    deleteError, remove,
+    deleteError, remove, unusedCandidates, batchMergeOpen, setBatchMergeOpen,
   } = useTagsPageState();
 
   return (
@@ -51,7 +53,7 @@ export default function TagsPage() {
             {loading
               ? t("common.loading")
               : gameMode
-                ? t("tags.summaryMatched", { tags: tags.length, games: matchedGames.length })
+                ? t(searchMode === "any" ? "tags.summaryMatchedAny" : "tags.summaryMatched", { tags: tags.length, games: matchedGames.length })
                 // `tagSearchSummary()` 里是写死的中文，而那个文件不在本次改动范围，
                 // 所以这里用同样的判定条件就地取字典。
                 : searching
@@ -114,20 +116,31 @@ export default function TagsPage() {
               creating={creating} savingEdit={savingEdit} setSelecting={setSelecting}
               setSelectedIds={setSelectedIds} setEditingId={setEditingId} selectedTags={selectedTags}
               visibleTags={visibleTags} searching={searching} setDeleteError={setDeleteError}
-              setPendingDelete={setPendingDelete} />
+              setPendingDelete={setPendingDelete} setBatchMergeOpen={setBatchMergeOpen} />
           ) : null}
         </div>
       </header>
 
       {error ? (
-        <div className="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-          {error}
-        </div>
+        <ToastNotice message={error} />
+      ) : null}
+      {!loading && unusedCandidates.length > 0 ? (
+        <PersistentToast
+          key={unusedCandidates.length}
+          message={t("tags.unusedNotice", { count: unusedCandidates.length })}
+        >
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={deleting}
+            onClick={() => { setDeleteError(null); setPendingDelete(unusedCandidates); }}
+          >
+            {t("tags.unusedCleanAction")}
+          </Button>
+        </PersistentToast>
       ) : null}
       {!loading && !error && targetTagId !== null && !tags.some(tag => tag.id === targetTagId) ? (
-        <p role="status" className="rounded-md border border-border bg-accent px-3 py-2 text-xs">
-          {t("tags.missing")}
-        </p>
+        <ToastNotice key={targetTagId} message={t("tags.missing")} />
       ) : null}
 
       {/* Create ---------------------------------------------------------- */}
@@ -216,14 +229,52 @@ export default function TagsPage() {
       <TagAliasDialog
         tag={aliasTag}
         tags={tags}
+        tagLabel={tagLabel}
         onClose={() => setAliasTag(null)}
         onAliasesChanged={() => setError(null)}
         onMerged={(removedId, targetId) => {
-          removeCachedTags(new Set([removedId]));
+          // G1：把被合并标签的游戏关联原地迁移给目标标签；缓存不认识这对 id 时
+          // 才回退到全量刷新，避免目标标签计数与展开列表立刻偏少。
+          if (!useLibraryDataStore.getState().mergeCachedTag(removedId, targetId)) {
+            void refreshLibraryData();
+          }
           setSelectedIds((current) => new Set([...current].filter((id) => id !== removedId)));
           setExpandedTagIds((current) => new Set([...current].filter((id) => id !== removedId)));
           const name = tags.find((tag) => tag.id === targetId)?.name;
           toast(name ? t("tags.merged", { name: tagLabel(name) }) : t("tags.mergedGeneric"));
+        }}
+      />
+
+      <TagBatchMergeDialog
+        open={batchMergeOpen}
+        tags={selectedTags}
+        usageCount={usageCount}
+        tagLabel={tagLabel}
+        onClose={() => setBatchMergeOpen(false)}
+        onMerged={(removedId, targetId) =>
+          useLibraryDataStore.getState().mergeCachedTag(removedId, targetId)
+        }
+        onStale={() => { void refreshLibraryData(); }}
+        onFinished={(outcome, targetId) => {
+          const merged = new Set(outcome.merged);
+          if (merged.size > 0) {
+            setSelectedIds((current) => new Set([...current].filter((id) => !merged.has(id))));
+            setExpandedTagIds((current) => new Set([...current].filter((id) => !merged.has(id))));
+            const name = tags.find((tag) => tag.id === targetId)?.name;
+            toast(name
+              ? t("tags.batchMerged", { count: merged.size, name: tagLabel(name) })
+              : t("tags.batchMergedGeneric", { count: merged.size }));
+          }
+          if (outcome.failed.length > 0) {
+            setError(t("tags.batchMergeFailed", {
+              count: outcome.failed.length,
+              names: outcome.failed.map((item) => {
+                const tag = tags.find((candidate) => candidate.id === item.id);
+                return tag ? tagLabel(tag.name) : String(item.id);
+              }).join(listSeparator),
+            }));
+          }
+          if (merged.size > 0 && outcome.failed.length === 0) setSelecting(false);
         }}
       />
 

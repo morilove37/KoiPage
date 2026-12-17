@@ -7,6 +7,7 @@
  */
 
 import { cn } from '@/lib/utils';
+import { useTranslate } from '@/lib/i18n';
 import { Skeleton } from '@/components/ui/skeleton';
 
 import type { SettingsSectionId } from '../SettingsSectionNav';
@@ -28,7 +29,7 @@ export function Section({
       id={id}
       aria-labelledby={`${id}-heading`}
       className={cn(
-        'rounded-lg border border-border bg-card p-5',
+        'rounded-2xl border border-border bg-card p-5',
         // Glass theme: the whole settings card is a frosted pane. The ancestor
         // rule in index.css already handles `bg-card`; these add the heavier
         // frost, the specular top edge and the roomier radius.
@@ -40,7 +41,7 @@ export function Section({
       <header className="mb-4">
         <h2 id={`${id}-heading`} className="text-base font-semibold">{title}</h2>
         {description ? (
-          <p className="mt-1 text-sm text-muted-foreground">{description}</p>
+          <p data-setting-tip={id === 'settings-account' ? undefined : ''} className="mt-1 text-sm text-muted-foreground">{description}</p>
         ) : null}
       </header>
       {children}
@@ -111,9 +112,10 @@ export function Button({
 
 /** Placeholder rows shown while the scan-root list is loading. */
 export function SkeletonScanRoots() {
+  const t = useTranslate();
   return (
     <div className="space-y-2" aria-busy="true">
-      <span className="sr-only">正在加载扫描根…</span>
+      <span className="sr-only">{t('settingsUi.scan.loadingRoots')}</span>
       {[0, 1].map((index) => (
         <div
           key={index}

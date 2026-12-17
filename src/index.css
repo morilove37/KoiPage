@@ -59,9 +59,13 @@
     --glass: 0 0% 100% / 0.55;
     --glass-strong: 0 0% 100% / 0.72;
     --glass-soft: 0 0% 100% / 0.3;
+    /* Dense small cards: translucent fill + hairline highlight, never a
+       per-card backdrop-filter pass. */
+    --glass-tile-bg: 0 0% 100% / 0.42;
     --glass-border: 255 100% 100% / 0.5;
     --glass-highlight: 0 0 100% / 0.9;
-    --glass-blur: 18px;
+    --glass-blur: 24px;
+    --glass-blur-strong: 28px;
     --glass-saturate: 170%;
     /* Coloured (never pure-black) float shadow. */
     --glass-shadow: hsl(258 55% 30% / 0.34);
@@ -97,6 +101,7 @@
     --glass: 240 30% 12% / 0.55;
     --glass-strong: 240 28% 16% / 0.68;
     --glass-soft: 240 30% 12% / 0.3;
+    --glass-tile-bg: 240 30% 12% / 0.42;
     --glass-border: 240 100% 95% / 0.16;
     --glass-highlight: 240 100% 98% / 0.16;
     --glass-shadow: hsl(260 70% 4% / 0.5);
@@ -113,6 +118,7 @@
      light so text stays readable over the blobs. */
   .glass {
     --glass-blur: var(--lg-pane-blur, 24px);
+    --glass-blur-strong: calc(var(--glass-blur) + 6px);
     --glass-saturate: 130%;
     --background: 250 42% 9%;
     --foreground: 240 100% 98%;
@@ -137,6 +143,7 @@
     --glass: 250 30% 15% / var(--lg-pane-alpha, 0.72);
     --glass-strong: 250 30% 15% / clamp(0.88, calc(var(--lg-pane-alpha, 0.72) + 0.18), 1);
     --glass-soft: 250 30% 15% / max(0.18, calc(var(--lg-pane-alpha, 0.72) - 0.22));
+    --glass-tile-bg: 250 30% 18% / 0.42;
     --glass-border: 250 100% 100% / 0.28;
     --glass-highlight: 0 0% 100% / 0.21;
     --glass-shadow: hsl(266 80% 5% / 0.55);
@@ -158,6 +165,7 @@
     --glass: 250 30% 10% / var(--lg-pane-alpha, 0.72);
     --glass-strong: 250 30% 10% / clamp(0.88, calc(var(--lg-pane-alpha, 0.72) + 0.18), 1);
     --glass-soft: 250 30% 10% / max(0.18, calc(var(--lg-pane-alpha, 0.72) - 0.22));
+    --glass-tile-bg: 250 30% 12% / 0.46;
     --glass-border: 250 100% 100% / 0.2;
     --glass-highlight: 0 0% 100% / 0.16;
     --glass-shadow: hsl(266 80% 2% / 0.6);
@@ -308,55 +316,61 @@ html.dark.wallpaper-active:not(.glass) #root > .bg-background {
   inset: -25%;
   background:
     radial-gradient(
-      38% 38% at 22% 28%,
+      52% 52% at 22% 28%,
       hsl(268 92% 62% / 0.85) 0%,
-      hsl(268 92% 62% / 0.42) 42%,
-      transparent 72%
+      hsl(268 92% 62% / 0.42) 34%,
+      hsl(268 92% 62% / 0.16) 56%,
+      transparent 84%
     ),
     radial-gradient(
-      34% 34% at 78% 22%,
+      48% 48% at 78% 22%,
       hsl(196 94% 56% / 0.78) 0%,
-      hsl(196 94% 56% / 0.36) 44%,
-      transparent 74%
+      hsl(196 94% 56% / 0.36) 36%,
+      hsl(196 94% 56% / 0.13) 58%,
+      transparent 86%
     ),
     radial-gradient(
-      40% 40% at 68% 78%,
+      54% 54% at 68% 78%,
       hsl(330 92% 62% / 0.72) 0%,
-      hsl(330 92% 62% / 0.32) 46%,
-      transparent 76%
+      hsl(330 92% 62% / 0.32) 38%,
+      hsl(330 92% 62% / 0.11) 60%,
+      transparent 86%
     ),
     radial-gradient(
-      30% 30% at 12% 82%,
+      44% 44% at 12% 82%,
       hsl(160 88% 54% / 0.6) 0%,
-      hsl(160 88% 54% / 0.26) 48%,
-      transparent 78%
+      hsl(160 88% 54% / 0.26) 38%,
+      transparent 84%
     );
-  filter: blur(60px) saturate(120%);
+  /* F3: no filter: blur() on a full-viewport animated layer. Softness comes
+     from the multi-stop radial gradients themselves, which rasterise once. */
+  filter: none;
+  opacity: 0.92;
   @apply animate-blob-a;
 }
 
 /* Two extra orbs, each on its own clock so the motion never looks looped. */
 .lg-blobs::before {
-  inset: 10%;
+  inset: 4%;
   background: radial-gradient(
-    42% 42% at 50% 50%,
+    58% 58% at 50% 50%,
     hsl(248 96% 68% / 0.55) 0%,
-    hsl(248 96% 68% / 0.22) 50%,
-    transparent 76%
+    hsl(248 96% 68% / 0.3) 38%,
+    hsl(248 96% 68% / 0.1) 60%,
+    transparent 84%
   );
-  filter: blur(52px);
   @apply animate-blob-b;
 }
 
 .lg-blobs::after {
-  inset: 4%;
+  inset: 0%;
   background: radial-gradient(
-    34% 34% at 40% 60%,
+    50% 50% at 40% 60%,
     hsl(42 96% 62% / 0.42) 0%,
-    hsl(42 96% 62% / 0.16) 52%,
-    transparent 78%
+    hsl(42 96% 62% / 0.24) 38%,
+    hsl(42 96% 62% / 0.08) 60%,
+    transparent 86%
   );
-  filter: blur(46px);
   @apply animate-blob-c;
 }
 
@@ -385,7 +399,11 @@ html.glass.wallpaper-active .lg-veil { background-color: hsl(var(--glass-scrim) 
 :is(.glass, .glass.dark) .lg-hue {
   position: absolute;
   inset: 0;
-  @apply animate-hue-drift;
+  /* F3: a full-viewport `filter: hue-rotate()` animation forces the whole
+     backdrop to re-filter every frame. The tint is static now; only the
+     gradient blobs drift. */
+  filter: none;
+  animation: none;
 }
 
 /* ==========================================================================
@@ -504,31 +522,47 @@ html.glass.wallpaper-active .lg-veil { background-color: hsl(var(--glass-scrim) 
    none of these rules match, so those themes stay pixel-identical.
    ========================================================================== */
 
+/* F3：默认 `.bg-card` 是列表/统计/表单里的密集小卡片。给每张卡各挂一次
+   backdrop-filter 会强制每个元素单独合成；改成半透明填充 + 细边框高光，
+   没有模糊也保留玻璃质感。只有侧边栏、吸顶页头、弹窗、浮层菜单继续模糊。 */
 :is(.glass, .glass.dark) .bg-card {
-  background-color: hsl(var(--glass));
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
-  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  background-color: hsl(var(--glass-tile-bg));
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border-color: hsl(var(--glass-border));
   box-shadow:
     inset 0 1px 0 0 hsl(var(--glass-highlight)),
-    0 10px 30px -14px var(--glass-shadow);
+    0 6px 18px -14px var(--glass-shadow);
 }
 
 :is(.glass, .glass.dark) aside.bg-card,
 :is(.glass, .glass.dark) [role="dialog"],
 :is(.glass, .glass.dark) .lg-panel {
   background-color: hsl(var(--glass-strong));
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(180%);
-  backdrop-filter: blur(var(--glass-blur)) saturate(180%);
+  -webkit-backdrop-filter: blur(var(--glass-blur-strong)) saturate(150%);
+  backdrop-filter: blur(var(--glass-blur-strong)) saturate(150%);
   box-shadow:
     inset 0 1px 0 0 hsl(var(--glass-highlight)),
     0 20px 50px -20px var(--glass-shadow);
 }
 
+/* 明确标注为玻璃小卡的元素（好友卡、首页统计格、列表内嵌卡）：半透明底 +
+   细边框高光，禁止模糊。`!important` 是为了压过 `.bg-card` 等 Tailwind 工具类。 */
+:is(.glass, .glass.dark) .glass-tile {
+  background-color: hsl(var(--glass-tile-bg)) !important;
+  border: 1px solid hsl(var(--glass-border)) !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  box-shadow:
+    inset 0 1px 0 0 hsl(var(--glass-highlight)),
+    0 6px 18px -14px var(--glass-shadow) !important;
+}
+
 /* Modal scrim: darker + slightly blurred so the panel reads as lifted. */
 :is(.glass, .glass.dark) [role="presentation"]:has(> [role="dialog"]) {
   background-color: hsl(var(--glass-scrim) / 0.55);
-  -webkit-backdrop-filter: blur(6px);
-  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 /* Forms inside glass panes: translucent wells instead of opaque slabs. */
@@ -541,7 +575,29 @@ html.glass.wallpaper-active .lg-veil { background-color: hsl(var(--glass-scrim) 
 html.glass select option { background-color: hsl(var(--background)); color: hsl(var(--foreground)); }
 html:is(.glass, .glass.dark) :is([role="menu"], .detail-navigation) {
   background-color: hsl(var(--glass-strong));
-  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  -webkit-backdrop-filter: blur(var(--glass-blur-strong)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur-strong)) saturate(var(--glass-saturate));
+}
+
+/* Portal 浮层（SearchSuggestions、LibraryHeader 更多菜单、Select/MultiSelect）：
+   挂在 document.body 下，不在 `.glass` 祖先里，但变量由 <html class="glass"> 继承。 */
+.lg-popover {
+  background-color: hsl(var(--glass-strong));
+  border: 1px solid hsl(var(--glass-border));
+  color: hsl(var(--foreground) / 0.92);
+  -webkit-backdrop-filter: blur(var(--glass-blur-strong)) saturate(150%);
+  backdrop-filter: blur(var(--glass-blur-strong)) saturate(150%);
+  box-shadow:
+    inset 0 1px 0 0 hsl(var(--glass-highlight)),
+    0 18px 48px -12px var(--glass-shadow);
+}
+html:not(.glass) .lg-popover {
+  background-color: hsl(var(--popover, var(--card)));
+  border-color: hsl(var(--border));
+  color: hsl(var(--popover-foreground, var(--foreground)));
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: 0 18px 48px -12px rgb(0 0 0 / 0.25);
 }
 
 /* On a glass page the muted strip behind segmented controls must stay
@@ -590,8 +646,30 @@ html:is(.glass, .glass.dark) :is([role="menu"], .detail-navigation) {
   }
 }
 
-/* One persistent selection surface travels between the sidebar rows. */
+.settings-section-nav .section-nav {
+  --section-row: 1.875rem;
+  --section-gap: 0.125rem;
+}
+
+.settings-section-nav .section-nav::after {
+  top: calc((var(--section-row) - 0.875rem) / 2);
+  height: 0.875rem;
+}
+
+.settings-section-nav .section-nav > a {
+  padding-inline: 0.875rem 0.625rem;
+  font-size: 0.8125rem;
+  border-radius: 0.4375rem;
+}
+
+/* One persistent selection surface travels between the sidebar rows.
+   Position is driven by --nav-index (set on .app-sidebar-nav from the active
+   route) times --nav-row-h, so row height/gap live in CSS instead of a
+   hard-coded 40px. Hidden entirely when no nav item matches. */
+.app-sidebar[data-collapsed="true"] { overflow: visible; }
+.app-sidebar[data-collapsed="true"] .app-sidebar-nav { overflow: visible; }
 .sidebar-slider {
+  transform: translateY(calc(var(--nav-index, 0) * var(--nav-row-h, 2.5rem)));
   border: 1px solid transparent;
   border-radius: calc(var(--radius) - 2px);
   background-color: hsl(var(--primary));
@@ -611,7 +689,6 @@ html:is(.glass, .glass.dark) :is([role="menu"], .detail-navigation) {
   background-color: hsl(var(--primary) / 0.5);
   background-image: linear-gradient(120deg, hsl(var(--ring) / 0.45), hsl(var(--primary) / 0.12));
   border-color: hsl(var(--glass-border));
-  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
   box-shadow: inset 0 1px 0 hsl(var(--glass-highlight)), 0 4px 14px hsl(var(--primary) / 0.25);
 }
 
@@ -1174,6 +1251,7 @@ main:has(.section-page-header) {
 }
 
 .toast-text {
+  overflow-wrap: anywhere;
   flex: 1;
   min-width: 0;
 }
@@ -1201,6 +1279,41 @@ main:has(.section-page-header) {
   outline: 2px solid hsl(var(--ring));
   outline-offset: 2px;
 }
+
+.toast[data-tone="success"] {
+  --toast-tint: 152 62% 42%;
+  border-color: hsl(var(--toast-tint) / 0.42);
+  background:
+    linear-gradient(hsl(var(--toast-tint) / 0.09), hsl(var(--toast-tint) / 0.09)),
+    var(--toast-fill, hsl(var(--card) / 0.96));
+}
+
+.toast[data-tone="error"] {
+  --toast-tint: 0 72% 54%;
+  border-color: hsl(var(--toast-tint) / 0.5);
+  background:
+    linear-gradient(hsl(var(--toast-tint) / 0.1), hsl(var(--toast-tint) / 0.1)),
+    var(--toast-fill, hsl(var(--card) / 0.96));
+  box-shadow:
+    0 18px 40px -22px hsl(var(--toast-tint) / 0.6),
+    0 2px 8px hsl(var(--foreground) / 0.06);
+}
+
+.toast-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 1.15rem;
+  height: 1.15rem;
+  margin-top: 0.12rem;
+  color: hsl(var(--muted-foreground));
+}
+
+.toast[data-tone="success"] .toast-icon { color: hsl(152 62% 42%); }
+.toast[data-tone="error"] .toast-icon { color: hsl(0 72% 56%); }
+.dark .toast[data-tone="success"] .toast-icon { color: hsl(152 62% 58%); }
+.dark .toast[data-tone="error"] .toast-icon { color: hsl(0 78% 68%); }
 
 .toast.is-leaving {
   animation: toast-out 220ms cubic-bezier(0.4, 0, 1, 1) both;
@@ -1660,6 +1773,30 @@ input:focus-visible, textarea:focus-visible {
   background: transparent;
 }
 
+/* Friends unread count: stays visible without hovering; the shortcut hint
+   shares the same row and keeps its reserved width. */
+.nav-unread {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background-color: hsl(var(--destructive));
+  color: hsl(var(--destructive-foreground));
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 0 0 2px hsl(var(--card));
+}
+.app-sidebar nav a[aria-current="page"] .nav-unread {
+  box-shadow: 0 0 0 2px hsl(var(--primary));
+}
+
 /* ---- 9d. Game card & list-row star feedback ------------------------ */
 .game-card-star:active { transform: scale(0.85); }
 @media (prefers-reduced-motion: no-preference) {
@@ -1744,4 +1881,45 @@ input:focus-visible, textarea:focus-visible {
     animation: none !important;
     transform: none !important;
   }
+}
+
+
+/* A5 折叠侧边栏的悬停提示 */
+.sidebar-tooltip {
+  position: absolute;
+  left: calc(100% + 0.6rem);
+  top: 50%;
+  z-index: 80;
+  transform: translateY(-50%);
+  white-space: nowrap;
+  border-radius: 0.6rem;
+  border: 1px solid hsl(var(--glass-border, var(--border)));
+  background-color: hsl(var(--popover, var(--card)));
+  color: hsl(var(--popover-foreground, var(--foreground)));
+  padding: 0.3rem 0.55rem;
+  font-size: 0.75rem;
+  font-weight: 500;
+  font-style: normal;
+  line-height: 1.3;
+  box-shadow: 0 10px 24px -12px hsl(0 0% 0% / 0.45);
+  pointer-events: none;
+}
+
+/* ── F3 环境动效暂停：标签页隐藏或窗口失焦时由 JS 设置 data-motion-paused ── */
+html[data-motion-paused="true"] .lg-blobs,
+html[data-motion-paused="true"] .lg-blobs::before,
+html[data-motion-paused="true"] .lg-blobs::after,
+html[data-motion-paused="true"] .app-sidebar .nav-unread,
+html[data-motion-paused="true"] .home-waves {
+  animation-play-state: paused !important;
+}
+html[data-motion-paused="true"] .lg-blobs { opacity: 0.86; }
+
+/* Only optional guidance opts in. Status, warnings and confirmation copy stay visible. */
+[data-settings-help="false"] [data-setting-tip]:not([data-tip-editor]:has(input:focus) [data-setting-tip=""]) {
+  display: none;
+}
+[data-settings-help] [data-setting-tip] {
+  font-size: 0.875rem;
+  line-height: 1.55;
 }

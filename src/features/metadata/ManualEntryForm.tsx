@@ -128,22 +128,47 @@ export function ManualEntryForm({ gameId, draft, onCreated, onSavingChange, onSa
     };
   }, []);
 
+  // The manual form stays mounted (hidden) while the user is on the search
+  // step, so its host re-renders on every keystroke there. `draft` is a fresh
+  // object on each of those renders; reloading on its identity would wipe
+  // what the user already typed here. Only a different game or draft content
+  // (resolved title / archive status) should reload the form.
+  const draftKey = draft
+    ? JSON.stringify([
+        draft.title,
+        draft.originalTitle ?? "",
+        draft.developer ?? "",
+        draft.releaseDate ?? "",
+        draft.status ?? (draft.archived ? "completed" : "unplayed"),
+        draft.rating ?? null,
+        draft.description ?? "",
+        draft.coverPath ?? "",
+        draft.tagNames?.join("，") ?? "",
+      ])
+    : "";
+  const latestDraft = useRef(draft);
+  latestDraft.current = draft;
+
   const load = useCallback(async () => {
+    // `draftKey` is the reload key; the object itself is read through the ref
+    // so a same-content re-render keeps the current form state.
+    void draftKey;
+    const source = latestDraft.current;
     setLoading(true);
     setLoadError(null);
-    if (draft) {
+    if (source) {
       setBaseline(null);
       setForm({
         ...EMPTY_FORM,
-        title: draft.title,
-        originalTitle: draft.originalTitle ?? "",
-        developer: draft.developer ?? "",
-        releaseDate: draft.releaseDate ?? "",
-        status: draft.status ?? (draft.archived ? "completed" : "unplayed"),
-        rating: draft.rating == null ? "" : formatRating(draft.rating),
-        description: draft.description ?? "",
-        coverPath: draft.coverPath ?? "",
-        tags: draft.tagNames?.join("，") ?? "",
+        title: source.title,
+        originalTitle: source.originalTitle ?? "",
+        developer: source.developer ?? "",
+        releaseDate: source.releaseDate ?? "",
+        status: source.status ?? (source.archived ? "completed" : "unplayed"),
+        rating: source.rating == null ? "" : formatRating(source.rating),
+        description: source.description ?? "",
+        coverPath: source.coverPath ?? "",
+        tags: source.tagNames?.join("，") ?? "",
       });
       setLoading(false);
       return;
@@ -167,7 +192,7 @@ export function ManualEntryForm({ gameId, draft, onCreated, onSavingChange, onSa
     } finally {
       if (aliveRef.current) setLoading(false);
     }
-  }, [gameId, draft]);
+  }, [gameId, draftKey]);
 
   useEffect(() => {
     void load();

@@ -15,6 +15,6 @@ test('circular and oversized console values cannot break log capture', () => {
   assert.ok(logValue('x'.repeat(20000)).length <= 8192);
 });
 test('record operation summaries while excluding polling and logging IPC', () => {
-  for (const command of ['metadata_search','metadata_detail','scan_directory','launch_game','stop_game','import_games','export_games','backup_database','archive_extract']) assert.equal(trackedCommand(command),true);
+  for (const command of ['metadata_search','metadata_detail','metadata_detail_by_ids','scan_directory','launch_game','stop_game','import_games','export_games','backup_database','archive_extract']) assert.equal(trackedCommand(command),true);
   for (const command of ['settings_get','game_running','games_list','logs_write','logs_info','logs_export']) assert.equal(trackedCommand(command),false);
 });

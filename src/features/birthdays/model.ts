@@ -1,4 +1,4 @@
-import type { BirthdayCharacter } from './types';
+import type { BirthdayCharacter, BirthdaySyncState } from './types';
 
 export interface BirthdayOccurrence { days: number; date: string; observed: boolean }
 export interface BirthdayEntry extends BirthdayOccurrence { character: BirthdayCharacter }
@@ -69,4 +69,84 @@ export function planBirthdayCelebration(
   if (!preferences.enabled || preferences.lastShownDate === date) return null;
   const entries = buildBirthdayEntries(characters.filter(c => c.games.length > 0), now, 0);
   return entries.length > 0 ? { date, entries } : null;
+}
+
+/**
+ * Window focus and visibilitychange often fire together (alt-tab back, unlocking
+ * the screen). A failed sync must not hammer the metadata services on every
+ * focus change, so the hook limits the background sync to one per window.
+ */
+export const FOCUS_SYNC_COOLDOWN_MS = 60_000;
+
+/** `lastAtMs <= 0` means this mount has not synced yet; clock skew counts as cooling down. */
+export function canFocusSync(lastAtMs: number, nowMs: number, cooldownMs = FOCUS_SYNC_COOLDOWN_MS): boolean {
+  if (!Number.isFinite(nowMs) || !Number.isFinite(lastAtMs)) return true;
+  if (!Number.isFinite(cooldownMs) || cooldownMs <= 0) return true;
+  if (lastAtMs <= 0) return true;
+  return nowMs - lastAtMs >= cooldownMs;
+}
+
+/**
+ * The dialog observer only needs to run while a greeting could still be pending
+ * or is on screen: reminders enabled, someone has a birthday today, and today
+ * has not been dismissed (or is being presented right now).
+ */
+export function shouldObserveBirthdayDialogs(input: {
+  loading: boolean; enabled: boolean; hasToday: boolean; lastShownDate: string | null; activeDate: string | null; day: string;
+}): boolean {
+  if (input.loading || !input.enabled || !input.hasToday) return false;
+  return input.lastShownDate !== input.day || input.activeDate === input.day;
+}
+
+export type BirthdayListScope = 'all' | 'favorite' | 'incomplete' | 'hidden';
+export const BIRTHDAY_LIST_SCOPES: readonly BirthdayListScope[] = ['all', 'favorite', 'incomplete', 'hidden'];
+
+const hasFavoriteWork = (c: BirthdayCharacter) => c.games.some(g => g.favorite > 0);
+const hasKnownBirthday = (c: BirthdayCharacter) => {
+  const month = c.birthdayMonth, day = c.birthdayDay;
+  return month !== null && day !== null && Number.isInteger(month) && Number.isInteger(day)
+    && month >= 1 && month <= 12 && day >= 1 && day <= new Date(2000, month, 0).getDate();
+};
+
+/**
+ * Filter the birthday directory. `all` keeps the original ordering (next
+ * birthday first, then missing birthdays); `favorite` narrows that list to
+ * characters with a favorited work; `incomplete` lists characters whose
+ * birthday still needs to be filled in; `hidden` only shows hidden characters.
+ */
+export function filterBirthdayList(
+  characters: readonly BirthdayCharacter[], now: Date, options: { scope?: BirthdayListScope; search?: string } = {},
+): BirthdayCharacter[] {
+  const scope = options.scope ?? 'all';
+  let candidates: BirthdayCharacter[];
+  if (scope === 'hidden') {
+    candidates = characters.filter(c => c.hidden);
+  } else {
+    const visible = characters.filter(c => !c.hidden);
+    const known = buildBirthdayEntries(visible, now, Infinity).map(e => e.character);
+    const unknown = visible.filter(c => !hasKnownBirthday(c));
+    candidates = scope === 'incomplete' ? unknown
+      : scope === 'favorite' ? [...known, ...unknown].filter(hasFavoriteWork)
+        : [...known, ...unknown];
+  }
+  const needle = (options.search ?? '').trim().toLocaleLowerCase();
+  if (!needle) return candidates;
+  return candidates.filter(c => [c.name, c.originalName, ...c.games.map(g => g.title)]
+    .some(v => v?.toLocaleLowerCase().includes(needle)));
+}
+
+export function birthdayListCounts(characters: readonly BirthdayCharacter[]): Record<BirthdayListScope, number> {
+  let hidden = 0, favorite = 0, incomplete = 0, all = 0;
+  for (const c of characters) {
+    if (c.hidden) { hidden++; continue; }
+    all++;
+    if (hasFavoriteWork(c)) favorite++;
+    if (!hasKnownBirthday(c)) incomplete++;
+  }
+  return { all, favorite, incomplete, hidden };
+}
+
+/** Works whose last sync failed; retrying them re-runs the forced sync pass. */
+export function failedBirthdaySync(sync: readonly BirthdaySyncState[]): BirthdaySyncState[] {
+  return sync.filter(s => s.status === 'error');
 }

@@ -1,6 +1,6 @@
 import { currentTranslate } from "../../lib/i18n-runtime.ts";
 /**
- * 命令面板（Ctrl+K）的数据模型，纯函数零 React。
+ * 命令面板（Alt+K）的数据模型，纯函数零 React。
  *
  * 为什么把排序算法单独拆出来：面板里既混着游戏、页面，也混着一次性动作，
  * 排序规则（前缀优先 → 包含 → 拼音）值得单独测，不必启动整个 UI。
@@ -93,15 +93,22 @@ export function moveSelection(index: number, delta: number, total: number): numb
 
 /** 把游戏转成面板条目。取前 50 条由调用方决定，这里只管形状。 */
 export function gameToPaletteItem(
-  game: { id: number; title: string; developer: string },
+  game: { id: number; title: string; developer: string; originalTitle?: string | null },
   onOpenGame: (id: number) => void,
   onLaunchGame?: (id: number) => void,
   translate = currentTranslate,
 ): PaletteItem {
+  const developer = game.developer?.trim() || undefined;
+  const original = game.originalTitle?.trim();
+  // 原名与标题不同（通常标题被译成中文）时，把原名放进关键词参与匹配，
+  // 并在副标题里显示出来，用户能分清是哪一个版本。
+  const originalTitle = original && original.toLowerCase() !== game.title.trim().toLowerCase() ? original : undefined;
+  const hint = originalTitle ? (developer ? `${originalTitle} · ${developer}` : originalTitle) : developer;
   return {
     id: `game:${game.id}`,
     label: game.title,
-    hint: game.developer || undefined,
+    hint,
+    keywords: originalTitle,
     kind: 'game',
     run: () => onOpenGame(game.id),
     secondaryRun: onLaunchGame ? () => onLaunchGame(game.id) : undefined,
@@ -133,10 +140,11 @@ export interface PalettePage {
   label: string;
 }
 
-/** 侧边栏的八个一级页面，与 routes/pages.tsx 保持一致。 */
+/** 侧边栏的九个一级页面，与 routes/pages.tsx 保持一致。 */
 export const PALETTE_PAGES: readonly PalettePage[] = [
   { path: '/home', get label() { return currentTranslate("nav.home"); } },
   { path: '/library', get label() { return currentTranslate("nav.library"); } },
+  { path: '/folders', get label() { return currentTranslate("nav.folders"); } },
   { path: '/insights', get label() { return currentTranslate("paletteModel.insights"); } },
   { path: '/player', get label() { return currentTranslate("nav.player"); } },
   { path: '/tools', get label() { return currentTranslate("paletteModel.tools"); } },

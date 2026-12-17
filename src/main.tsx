@@ -1,6 +1,6 @@
-import React from 'react';
+import React, { lazy, Suspense } from 'react';
 import ReactDOM from 'react-dom/client';
-import { BrowserRouter } from 'react-router-dom';
+import { BrowserRouter, Route, Routes } from 'react-router-dom';
 import App from './App';
 import { ToastProvider } from './components/Toast';
 import { loadCoverPreferences, seedCoverPreferences } from './features/covers/store';
@@ -8,18 +8,23 @@ import { seedInstallationState } from './features/installation/store';
 import { ensureLibraryData, seedLibraryFolders } from './features/library/data-store';
 import { initGlassAppearance } from './features/settings/GlassAppearanceSettings';
 import { initBackdrop } from './lib/backdrop';
-import { migrateCovers, scanRootsList, seedLaunchSettings, settingsGetAll } from './lib/db';
+import { migrateCovers, scanRootsList, seedLaunchSettings, settingsGetAll, syncAssetScope } from './lib/db';
 import { listenForLibraryHistoryTransitions } from './lib/game-detail-transition';
 import { initLogging } from './lib/logging';
 import { toSettingsSnapshot } from './lib/settings-snapshot';
 import type { SettingsSnapshot } from './lib/settings-snapshot';
 import { runStartup, warmPages } from './lib/startup';
 import { startStartupTheater } from './lib/startup-theater';
+import { startupPreferencesFromSnapshot } from './lib/startup-preferences';
 import { markAppearanceApplied } from './lib/startup-appearance';
 import { initTheme } from './lib/theme';
-import { backgroundPages, home, pageForPath } from './routes/pages';
+import { home, library, pageForPath } from './routes/pages';
+import { loadLocale } from './lib/i18n';
 import type { Setting } from './types/game';
 import './index.css';
+
+const OverlayPage = lazy(() => import('./features/detail/OverlayPage'));
+const isOverlayRoute = location.pathname.startsWith('/overlay/');
 
 const disposeLogging = initLogging();
 const disposeLibraryHistory = listenForLibraryHistoryTransitions();
@@ -63,8 +68,16 @@ async function prepare() {
   const settings = settingsGetAll().then(rows => {
     const snapshot = toSettingsSnapshot(rows);
     seedCoverPreferences(snapshot);
+    // F1：设置项「跳过开场动画 / 极速启动」——挂载前就让剧场直接完成，
+    // reveal() 看到 isComplete() 后立即移除 splash，不再等待翻页动画。
+    if (isOverlayRoute || startupPreferencesFromSnapshot(snapshot).skipTheater) theater.finishNow();
     return { rows, snapshot };
   });
+  if (isOverlayRoute) {
+    theater.finishNow();
+    await Promise.allSettled([prepareAppearance(settings), loadLocale().catch(() => {})]);
+    return;
+  }
   // The cover store owns the asset grants and defers image requests until they finish.
   const covers = settings.then(loadCoverPreferences, loadCoverPreferences)
     .catch(cause => console.warn('[cover-preferences] startup preload failed:', cause));
@@ -76,6 +89,23 @@ async function prepare() {
 
 function mount(): Promise<void> {
   return new Promise(resolve => {
+    if (isOverlayRoute) {
+      ReactDOM.createRoot(root).render(
+        <React.StrictMode>
+          <ToastProvider>
+            <BrowserRouter>
+              <Suspense fallback={null}>
+                <Routes>
+                  <Route path="/overlay/:id" element={<OverlayPage />} />
+                </Routes>
+              </Suspense>
+            </BrowserRouter>
+          </ToastProvider>
+        </React.StrictMode>,
+      );
+      resolve();
+      return;
+    }
     ReactDOM.createRoot(root).render(
       <React.StrictMode>
         <ToastProvider>
@@ -109,10 +139,19 @@ function reveal() {
     }
   }
 
+  if (isOverlayRoute) return;
   window.setTimeout(() => {
-    void warmPages(backgroundPages.filter(page => page !== initialPage).map(page => page.preload), idleTurn);
+    // F2：只预热最高频的游戏库路由，其余页面在首次访问时按需加载。
+    void warmPages([library].filter(page => page !== initialPage).map(page => page.preload), idleTurn);
     void idleTurn().then(scanRootsList).catch(() => {});
-    void idleTurn().then(migrateCovers).catch(error => console.warn('[covers] could not preserve existing covers:', error));
+    // G4：封面迁移报告 skipped（没有需要迁移的内容/已迁移）时不再触发资源范围同步。
+    void idleTurn()
+      .then(migrateCovers)
+      .then(report => {
+        if (report?.skipped === true) return;
+        return syncAssetScope();
+      })
+      .catch(error => console.warn('[covers] could not preserve existing covers:', error));
   }, fadeMs);
 }
 

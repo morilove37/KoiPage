@@ -1,3 +1,4 @@
+import { useToast } from "@/components/Toast";
 import { useTranslate } from "@/lib/i18n";
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
@@ -55,13 +56,18 @@ export function GameMediaPanel({ game, player }: { game: Pick<Game, "id" | "titl
   /** A failed *read* is its own state: the play area must not offer "add media"
    *  as if the list were merely empty, and an action error must not blank it. */
   const [listError, setListError] = useState("");
-  const [notice, setNotice] = useState("");
+  const toast = useToast();
   const [preview, setPreview] = useState<GameMedia | null>(null);
   const [linkDraft, setLinkDraft] = useState<{ url: string; title: string } | null>(null);
   const previewArea = useRef<HTMLDivElement>(null);
   const previewVersion = useSoundtrack((state) => state.videoVersion);
-  const activeTrack = useSoundtrack((state) => player ? state.tracks[state.index] : undefined);
-  const activelyPlaying = useSoundtrack((state) => !!player && state.playing);
+  /**
+   * Always subscribed: the bottom soundtrack bar is global, so the detail
+   * page's media tab must highlight the track that is actually playing and
+   * offer pause/resume on its row just like the full player page does.
+   */
+  const activeTrack = useSoundtrack((state) => state.tracks[state.index]);
+  const activelyPlaying = useSoundtrack((state) => state.playing);
   const searchId = useRef(0);
 
   useEffect(() => onMediaListChanged(game.id, () => setLoadRevision((value) => value + 1)), [game.id]);
@@ -98,13 +104,12 @@ export function GameMediaPanel({ game, player }: { game: Pick<Game, "id" | "titl
   async function update(operation: () => Promise<string | null>) {
     if (busy) return;
     setError("");
-    setNotice("");
     setBusy(true);
     try {
       const message = await operation();
       if (message === null) return;
       notifyMediaListChanged(game.id);
-      setNotice(message);
+      toast(message);
     } catch (cause) {
       setError(mediaError(cause));
     } finally {
@@ -184,10 +189,10 @@ export function GameMediaPanel({ game, player }: { game: Pick<Game, "id" | "titl
           <p className="text-xs text-muted-foreground">{t(sourceName[item.source])}</p>
         </div>
         <Button size="sm" variant="secondary" onClick={() => {
-          if (player && nativeAudio(item) && item.id === activeTrack?.id) useSoundtrack.getState().togglePlayback();
+          if (nativeAudio(item) && item.id === activeTrack?.id) useSoundtrack.getState().togglePlayback();
           else play(item, album);
         }}>
-          {player && item.source !== "link" ? <GeometryIcon className="size-4" name={playingThis ? "pause" : "play"} /> : null}
+          {item.source !== "link" ? <GeometryIcon className="size-4" name={playingThis ? "pause" : "play"} /> : null}
           {item.source === "link" ? t("gameMedia.openLink") : playingThis ? t("player.pause") : t("player.play")}
         </Button>
         {item.source === "file" ? (
@@ -241,10 +246,15 @@ export function GameMediaPanel({ game, player }: { game: Pick<Game, "id" | "titl
     ostTotal: items.filter((item) => item.kind === "ost").length,
     ostPlayable: items.filter(nativeAudio).length,
   });
-  const primaryLabel = playAreaActionLabel(mode, player?.kind ?? "pv", {
-    soundtrackActive: !!selectedSoundtrack,
-    playing: activelyPlaying,
-  });
+  const primaryLabel = playAreaActionLabel(
+    mode,
+    player?.kind ?? "pv",
+    {
+      soundtrackActive: !!selectedSoundtrack,
+      playing: activelyPlaying,
+    },
+    t,
+  );
   const showMediaList = !player || mode === "local" || mode === "external";
 
   function retryMediaList() {
@@ -426,7 +436,6 @@ export function GameMediaPanel({ game, player }: { game: Pick<Game, "id" | "titl
       {listError && !player ? <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-destructive">{listError}
         <Button variant="ghost" size="sm" onClick={retryMediaList}>{t("gameMedia.retry")}</Button>
       </div> : null}
-      {notice ? <p role="status" className="text-sm text-muted-foreground">{notice}</p> : null}
 
       {!player ? <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-4 py-2">
         <p className="mr-auto text-sm text-muted-foreground">{t("gameMedia.playVideosAndMusicFromThe")}</p>
@@ -533,4 +542,3 @@ export function GameMediaPanel({ game, player }: { game: Pick<Game, "id" | "titl
     </div>
   );
 }
-

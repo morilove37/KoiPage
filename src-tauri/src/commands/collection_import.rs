@@ -5,9 +5,8 @@
 //! `game_archived:<id> = 'true'` so path health checks do not flag them.
 
 use std::collections::HashSet;
-use std::time::Duration;
 
-use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
+use reqwest::header::{AUTHORIZATION, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::{Pool, Sqlite};
@@ -231,23 +230,18 @@ pub async fn collection_import_vndb_preview(
     let uid = normalize_vndb_user_id(&user_id)?;
     let db = pool(&app).await?;
 
-    let mut headers = HeaderMap::new();
-    if let Some(raw_token) = token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let authorization = if let Some(raw_token) = token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         let mut auth = HeaderValue::from_str(&format!("Token {raw_token}"))
             .map_err(|_| CmdError("VNDB 令牌格式无效".into()))?;
         auth.set_sensitive(true);
-        headers.insert(AUTHORIZATION, auth);
-    }
+        Some(auth)
+    } else {
+        None
+    };
 
-    let client = crate::net::proxy::apply(
-        reqwest::Client::builder()
-            .default_headers(headers)
-            .user_agent(concat!("KoiPage/", env!("CARGO_PKG_VERSION")))
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(30)),
-    )
-    .build()
-    .map_err(|e| CmdError(format!("无法创建 VNDB 客户端：{e}")))?;
+    // Shared pooled client; the per-user authorization header is attached per request.
+    let client = crate::net::proxy::shared(crate::net::proxy::Profile::CollectionImport)
+        .map_err(|e| CmdError(format!("无法创建 VNDB 客户端：{}", e.0)))?;
 
     let existing_rows: Vec<(Option<String>,)> = sqlx::query_as(
         "SELECT vndb_id FROM games WHERE vndb_id IS NOT NULL AND trim(vndb_id) <> ''",
@@ -270,9 +264,11 @@ pub async fn collection_import_vndb_preview(
             "page": page
         });
 
-        let response = client
-            .post("https://api.vndb.org/kana/ulist")
-            .json(&body)
+        let mut request = client.post("https://api.vndb.org/kana/ulist").json(&body);
+        if let Some(auth) = authorization.clone() {
+            request = request.header(AUTHORIZATION, auth);
+        }
+        let response = request
             .send()
             .await
             .map_err(|e| CmdError(format!("连接 VNDB 失败：{e}")))?;

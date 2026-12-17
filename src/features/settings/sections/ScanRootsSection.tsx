@@ -20,10 +20,12 @@ import {
 import type { ScanRoot } from '@/types/game';
 import { useScanFolderTip } from '@/features/scan/ScanFolderTip';
 import { baseName, errorMessage } from '@/features/io/io';
+import { useTranslate } from '@/lib/i18n';
 
 import { Button, Section, SkeletonScanRoots, Status } from './SettingsPrimitives';
 
 export function ScanRootsSection() {
+  const t = useTranslate();
   const [roots, setRoots] = useState<ScanRoot[]>(() => preloadedScanRoots() ?? []);
   const [loading, setLoading] = useState(() => preloadedScanRoots() === undefined);
   const [busy, setBusy] = useState(false);
@@ -55,14 +57,14 @@ export function ScanRootsSection() {
   }, [reload]);
 
   async function addRoot() {
-    const picked = await open({ directory: true, multiple: false, title: '选择扫描根目录' });
+    const picked = await open({ directory: true, multiple: false, title: t('settingsUi.scan.pickRootTitle') });
     if (typeof picked !== 'string') return; // cancelled
     setBusy(true);
     setError(null);
     setInfo(null);
     try {
       await scanRootCreate(picked);
-      setInfo(`已添加扫描根：${baseName(picked)}`);
+      setInfo(t('settingsUi.scan.added', { name: baseName(picked) }));
       await reload();
     } catch (e) {
       // `path` is UNIQUE, so re-adding the same directory rejects.
@@ -88,7 +90,7 @@ export function ScanRootsSection() {
   async function changeDepth(root: ScanRoot, raw: string) {
     const depth = Number.parseInt(raw, 10);
     if (!Number.isFinite(depth) || depth < 1) {
-      setError('最大深度必须是不小于 1 的整数');
+      setError(t('settingsUi.scan.depthInvalid'));
       return;
     }
     setBusy(true);
@@ -119,13 +121,14 @@ export function ScanRootsSection() {
   return (
     <Section
       id="settings-scan"
-      title="扫描根管理"
+      title={t('settingsUi.scan.title')}
+      description={t('settingsUi.scan.description')}
     >
       <div className="space-y-3">
         {loading ? (
           <SkeletonScanRoots />
         ) : roots.length === 0 ? (
-          <p className="text-sm text-muted-foreground">还没有扫描根目录。</p>
+          <p className="text-sm text-muted-foreground">{t('settingsUi.scan.empty')}</p>
         ) : (
           <ul className="space-y-2">
             {roots.map((root) => (
@@ -141,7 +144,7 @@ export function ScanRootsSection() {
                 </span>
 
                 <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                  启用
+                  {t('settingsUi.scan.enabled')}
                   <input
                     type="checkbox"
                     checked={root.enabled === 1}
@@ -152,7 +155,7 @@ export function ScanRootsSection() {
                 </label>
 
                 <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                  深度
+                  {t('settingsUi.scan.depth')}
                   <input
                     type="number"
                     min={1}
@@ -176,7 +179,7 @@ export function ScanRootsSection() {
                   disabled={busy}
                   onClick={() => void removeRoot(root)}
                 >
-                  删除
+                  {t('settingsUi.scan.remove')}
                 </Button>
               </li>
             ))}
@@ -189,7 +192,7 @@ export function ScanRootsSection() {
             disabled={busy}
             onClick={() => scanFolderTip.guard(() => void addRoot())}
           >
-            添加扫描根
+            {t('settingsUi.scan.addRoot')}
           </Button>
           {info ? <Status tone="ok">{info}</Status> : null}
         </div>

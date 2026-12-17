@@ -9,7 +9,7 @@ export function profilePlaying(view:FriendProfile|null):CurrentGame|null{
 
 export function normalizePrivacy(value:unknown):Privacy{
   const v=value&&typeof value==='object'?value as Record<string,unknown>:{};
-  return{shareGame:v.shareGame===true,shareLibrary:v.shareLibrary===true,shareHistory:v.shareHistory===true,invisible:v.invisible===true,hiddenGameIds:Array.isArray(v.hiddenGameIds)?[...new Set(v.hiddenGameIds.filter((n):n is number=>typeof n==='number'&&Number.isSafeInteger(n)&&n>0))]:[]};
+  return{shareGame:v.shareGame===true,shareLibrary:v.shareLibrary===true,shareHistory:v.shareHistory===true,invisible:v.invisible===true,hiddenGameIds:Array.isArray(v.hiddenGameIds)?[...new Set(v.hiddenGameIds.filter((n):n is number=>typeof n==='number'&&Number.isSafeInteger(n)&&n>0))]:[],receiveInteractions:v.receiveInteractions!==false};
 }
 
 export interface HistoryGroup {title:string;vndbId:string|null;bangumiId:string|null;sessions:HistorySession[]}
@@ -100,24 +100,49 @@ export function clearSnapshotCache(accountId?:string){
   else{snapshotCache.clear();snapshotPreloads.clear();}
 }
 
-/** Each page/filter request owns its result; stale requests cannot restore a revoked library. */
+/**
+ * Authentication failures, revoked/unavailable access and dropped network
+ * reads must drop the cached library instead of presenting it as current.
+ */
+function dropsView(error:unknown):boolean{
+  const message=String(error);
+  return message.includes('FRIENDS_SESSION')||message.includes('FRIENDS_UNAVAILABLE')||message.includes('FRIENDS_NETWORK');
+}
+
+/**
+ * Each page/filter request owns its result; stale requests cannot restore a
+ * revoked library. Changing target/filter/page clears the previous page
+ * synchronously before loading. A same-filter background poll or manual retry
+ * that fails transiently keeps the last successful view marked `stale` (the
+ * caller renders a stale banner with retry); identity/session/access/network
+ * failures and `reset()` drop it.
+ */
 export function createProfileController(deps:{load:(input:ProfileFilters)=>Promise<FriendProfile>;onChange:(value:FriendProfileView|null)=>void;onError:(error:unknown)=>void;onLoading?:(loading:boolean)=>void;now?:()=>number}){
-  let sequence=0,lastInput='';
-  function reset(){sequence++;lastInput='';deps.onChange(null);deps.onLoading?.(false);}
+  let sequence=0,current:ViewForProfile|null=null;
+  function reset(){sequence++;current=null;deps.onChange(null);deps.onLoading?.(false);}
   async function refresh(input:ProfileFilters):Promise<void>{
-    const request=++sequence,key=JSON.stringify(input);
-    if(lastInput!==key){lastInput=key;deps.onChange(null);}
+    const request=++sequence,identity=input.target,key=JSON.stringify(input);
+    // A different target or filter/page is a different result: never leave the
+    // previous page on screen while its replacement is loading.
+    if(current&&(current.identity!==identity||current.key!==key)){current=null;deps.onChange(null);}
     deps.onLoading?.(true);
     try{
       const next=await deps.load(input);if(request!==sequence)return;
       const publicView=next.libraryShared?next:{...next,games:[],total:0,stats:null,syncedAt:null};
-      deps.onChange({...publicView,receivedAt:deps.now?.()??Date.now()});
+      current={identity,key,view:{...publicView,receivedAt:deps.now?.()??Date.now(),stale:false}};
+      deps.onChange(current.view);
     }catch(error){
-      if(request!==sequence)return;deps.onChange(null);deps.onError(error);
+      if(request!==sequence)return;
+      if(dropsView(error)){current=null;deps.onChange(null);deps.onError(error);return;}
+      const previous=current&&current.identity===identity&&current.key===key?current.view:null;
+      if(previous){current={identity,key,view:{...previous,stale:true}};deps.onChange(current.view);}
+      else deps.onChange(null);
+      deps.onError(error);
     }finally{if(request===sequence)deps.onLoading?.(false);}
   }
   return{refresh,reset};
 }
+interface ViewForProfile {identity:string;key:string;view:FriendProfileView}
 
 /** A friend's cover must not make requests to arbitrary servers or open local paths. */
 export function libraryCoverSource(value:unknown):string|null{

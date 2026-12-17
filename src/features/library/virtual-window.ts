@@ -127,3 +127,20 @@ export function estimateGridRowHeight(input: {
 
 /** 列表模式的固定行高（`GameRow` 是单行表格行，高度稳定）。 */
 export const LIST_ROW_HEIGHT = 64;
+
+/**
+ * D2：列表模式三档密度对应的行高估算。
+ *
+ * 宽栏（标准）所有字段摊成独立列，单行 `LIST_ROW_HEIGHT`；中等与窄栏把开发商、
+ * 评分、时长等折进标题下方的次要信息行，行高相应增加。这里只用于虚拟窗口的
+ * 占位估算，真实高度仍由 `GameRow` 的布局决定。
+ */
+export const LIST_ROW_HEIGHTS: Record<'narrow' | 'medium' | 'wide', number> = {
+  narrow: 76,
+  medium: 76,
+  wide: LIST_ROW_HEIGHT,
+};
+
+export function listRowHeight(density: 'narrow' | 'medium' | 'wide'): number {
+  return LIST_ROW_HEIGHTS[density] ?? LIST_ROW_HEIGHT;
+}

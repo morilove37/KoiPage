@@ -380,7 +380,7 @@ async fn confirmed_manual_match(
 ) -> CmdResult<Option<bool>> {
     if !fields
         .iter()
-        .any(|f| matches!(f.as_str(), "vndb_id" | "bangumi_id"))
+        .any(|f| matches!(f.as_str(), "vndb_id" | "bangumi_id" | "twodfan_id"))
     {
         return Ok(None);
     }
@@ -390,6 +390,7 @@ async fn confirmed_manual_match(
     let confirmed = [
         ("vndb_id", &detail.vndb_id),
         ("bangumi_id", &detail.bangumi_id),
+        ("twodfan_id", &detail.twodfan_id),
     ]
     .into_iter()
     .any(|(column, id)| {
@@ -427,7 +428,7 @@ pub(crate) async fn resolve_manual_match(
     Ok(())
 }
 
-const COLUMNS: [&str; 7] = [
+const COLUMNS: [&str; 8] = [
     "title",
     "original_title",
     "developer",
@@ -435,6 +436,7 @@ const COLUMNS: [&str; 7] = [
     "description",
     "vndb_id",
     "bangumi_id",
+    "twodfan_id",
 ];
 #[derive(Debug, Clone, PartialEq)]
 struct Snapshot {
@@ -480,6 +482,7 @@ impl Snapshot {
             release_date: self.get("release_date").map(str::to_owned),
             vndb_id: self.get("vndb_id").map(str::to_owned),
             bangumi_id: self.get("bangumi_id").map(str::to_owned),
+            twodfan_id: self.get("twodfan_id").map(str::to_owned),
             ..Default::default()
         }
     }
@@ -503,6 +506,7 @@ async fn lookup(
         let id = match source {
             Sources::Vndb => identity.vndb_id.as_deref(),
             Sources::Bangumi => identity.bangumi_id.as_deref(),
+            Sources::TwoDfan => identity.twodfan_id.as_deref(),
             _ => None,
         };
         if let Some(id) = id {
@@ -566,6 +570,7 @@ async fn lookup(
         let id = match source {
             Sources::Vndb => identity.vndb_id.as_deref(),
             Sources::Bangumi => identity.bangumi_id.as_deref(),
+            Sources::TwoDfan => identity.twodfan_id.as_deref(),
             _ => None,
         };
         if let Some(id) = id {
@@ -585,12 +590,16 @@ async fn lookup(
 }
 
 fn compatible_ids(a: &MetadataDetail, b: &MetadataDetail) -> bool {
-    [(&a.vndb_id, &b.vndb_id), (&a.bangumi_id, &b.bangumi_id)]
-        .into_iter()
-        .all(|(a, b)| match (a, b) {
-            (Some(a), Some(b)) => a == b,
-            _ => true,
-        })
+    [
+        (&a.vndb_id, &b.vndb_id),
+        (&a.bangumi_id, &b.bangumi_id),
+        (&a.twodfan_id, &b.twodfan_id),
+    ]
+    .into_iter()
+    .all(|(a, b)| match (a, b) {
+        (Some(a), Some(b)) => a == b,
+        _ => true,
+    })
 }
 
 fn chinese(language: Option<&str>) -> bool {
@@ -627,7 +636,7 @@ fn updates(
             if before.get(column) == Some(value.as_str()) {
                 return false;
             }
-            if matches!(*column, "vndb_id" | "bangumi_id") && before.get(column).is_some() {
+            if matches!(*column, "vndb_id" | "bangumi_id" | "twodfan_id") && before.get(column).is_some() {
                 return false;
             }
             if *column == "description"
@@ -935,6 +944,10 @@ mod tests {
             .await
             .unwrap();
         sqlx::raw_sql(include_str!("../../migrations/0001_init.sql"))
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::raw_sql(include_str!("../../migrations/0005_twodfan_topics.sql"))
             .execute(&db)
             .await
             .unwrap();

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { pinyinReadyVersion, subscribePinyinReady } from '@/lib/pinyin-search';
 import { useAppStore } from '@/store/app';
 import type { LibraryFilters } from './preferences';
 import { buildSuggestions } from '@/features/search/suggestions';
@@ -34,13 +35,17 @@ export function useLibrarySearchHistory({
    * 于是打字永远只有标签和历史的建议，厂商一条也出不来。这里直接用
    * `societyFolders`，它才是 `groupBySociety(games)` 的全量分组。
    */
-  const searchSuggestions = useMemo(() => buildSuggestions(
-    {
-      developers: societyFolders.map(folder => folder.name),
-      tagNames: [...tagById.values()].map(tag => tag.name),
-    },
-    search,
-  ), [societyFolders, search, tagById]);
+  const pinyinReady = useSyncExternalStore(subscribePinyinReady, pinyinReadyVersion, () => 0);
+  const searchSuggestions = useMemo(() => {
+    void pinyinReady;
+    return buildSuggestions(
+      {
+        developers: societyFolders.map(folder => folder.name),
+        tagNames: [...tagById.values()].map(tag => tag.name),
+      },
+      search,
+    );
+  }, [societyFolders, search, tagById, pinyinReady]);
   const pickSuggestion = useCallback((value: string) => {
     // 直接读 store 而不是复用 `setSearch`：后者是每次渲染新建的闭包，列进
     // 依赖会让这个回调跟着每次渲染失效，下拉的键盘处理也就跟着重建。

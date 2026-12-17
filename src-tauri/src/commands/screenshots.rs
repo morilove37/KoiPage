@@ -21,7 +21,7 @@ use super::util::now_iso8601;
 
 pub const SCREENSHOT_HOTKEY_ENABLED_KEY: &str = "screenshot_hotkey_enabled";
 pub const SCREENSHOT_HOTKEY_SPEC_KEY: &str = "screenshot_hotkey_spec";
-pub const DEFAULT_SCREENSHOT_SPEC: &str = "Ctrl+Alt+S";
+pub const DEFAULT_SCREENSHOT_SPEC: &str = "Alt+Shift+S";
 
 static NEXT_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -88,8 +88,67 @@ pub fn bgra_to_rgba(buf: &mut [u8]) {
     }
 }
 
+struct CapturedFrame {
+    thumbnail: image::RgbaImage,
+    monitor_work: super::screenshot_toast::ScreenRect,
+    dpi: u32,
+}
+
+struct CapturedScreenshot {
+    shot: GameScreenshot,
+    toast: super::screenshot_toast::ToastPayload,
+}
+
 #[cfg(windows)]
-fn capture_foreground_png(dest: &Path) -> CmdResult<()> {
+fn query_monitor_metrics(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+) -> (super::screenshot_toast::ScreenRect, u32) {
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    };
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+
+    let hmon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    let mut work = None;
+    if !hmon.is_null() {
+        let mut mi: MONITORINFO = unsafe { std::mem::zeroed() };
+        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if unsafe { GetMonitorInfoW(hmon, &mut mi) } != 0 {
+            work = Some(super::screenshot_toast::ScreenRect {
+                left: mi.rcWork.left,
+                top: mi.rcWork.top,
+                right: mi.rcWork.right,
+                bottom: mi.rcWork.bottom,
+            });
+        }
+    }
+    let monitor_work = work.unwrap_or_else(|| {
+        let w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(640);
+        let h = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(480);
+        super::screenshot_toast::ScreenRect {
+            left: 0,
+            top: 0,
+            right: w,
+            bottom: h,
+        }
+    });
+
+    let mut dpi = 96u32;
+    if !hmon.is_null() {
+        let mut dpi_x = 0u32;
+        let mut dpi_y = 0u32;
+        if unsafe { GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) } == 0
+            && (96..=480).contains(&dpi_x)
+        {
+            dpi = dpi_x;
+        }
+    }
+    (monitor_work, dpi)
+}
+
+#[cfg(windows)]
+fn capture_foreground_png(dest: &Path) -> CmdResult<CapturedFrame> {
     use windows_sys::Win32::Foundation::{HWND, RECT};
     use windows_sys::Win32::Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CAPTUREBLT, CreateCompatibleBitmap,
@@ -97,6 +156,8 @@ fn capture_foreground_png(dest: &Path) -> CmdResult<()> {
         ReleaseDC, SRCCOPY, SelectObject, BitBlt,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect};
+
+    super::screenshot_toast::prepare_for_capture();
 
     struct ScreenDc(HDC);
     impl Drop for ScreenDc {
@@ -128,6 +189,7 @@ fn capture_foreground_png(dest: &Path) -> CmdResult<()> {
     if hwnd.is_null() {
         return Err(CmdError("未找到当前前台窗口".into()));
     }
+    let (monitor_work, dpi) = query_monitor_metrics(hwnd);
     let mut rect: RECT = unsafe { std::mem::zeroed() };
     if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
         return Err(CmdError("无法读取前台窗口区域".into()));
@@ -216,11 +278,17 @@ fn capture_foreground_png(dest: &Path) -> CmdResult<()> {
         .save_with_format(dest, image::ImageFormat::Png)
         .map_err(|e| CmdError(format!("保存截图失败：{e}")))?;
 
-    Ok(())
+    let layout = super::screenshot_toast::ToastLayout::for_dpi(dpi);
+    let thumbnail = super::screenshot_toast::make_thumbnail(&image, layout.thumb_w, layout.thumb_h);
+    Ok(CapturedFrame {
+        thumbnail,
+        monitor_work,
+        dpi,
+    })
 }
 
 #[cfg(not(windows))]
-fn capture_foreground_png(_dest: &Path) -> CmdResult<()> {
+fn capture_foreground_png(_dest: &Path) -> CmdResult<CapturedFrame> {
     Err(CmdError("窗口截图目前仅支持 Windows 平台".into()))
 }
 
@@ -255,13 +323,14 @@ fn start_hotkey_thread(app: AppHandle, hotkey: Hotkey) -> CmdResult<Registration
                     let handle = app.clone();
                     tauri::async_runtime::spawn(async move {
                         match capture_into_game(&handle, None).await {
-                            Ok(shot) => {
+                            Ok(captured) => {
+                                super::screenshot_toast::show_saved(captured.toast);
                                 let _ = handle.emit(
                                     "screenshot-captured",
                                     ScreenshotCapturedEvent {
-                                        game_id: shot.game_id,
-                                        id: shot.id,
-                                        file_path: shot.file_path,
+                                        game_id: captured.shot.game_id,
+                                        id: captured.shot.id,
+                                        file_path: captured.shot.file_path,
                                     },
                                 );
                             }
@@ -348,6 +417,7 @@ pub fn spawn_startup(app: AppHandle) {
             .ok()
             .flatten()
             .filter(|v| !v.trim().is_empty())
+            .map(super::hotkey::migrate_spec)
             .unwrap_or_else(|| DEFAULT_SCREENSHOT_SPEC.to_string());
         let state = app.state::<ScreenshotHotkeyState>();
         if let Err(err) = apply(&app, &state, true, &spec) {
@@ -403,29 +473,47 @@ pub(crate) async fn insert_screenshot_row(
 async fn capture_into_game(
     app: &AppHandle,
     requested_game_id: Option<i64>,
-) -> CmdResult<GameScreenshot> {
+) -> CmdResult<CapturedScreenshot> {
     let _resources = super::resource_storage::operation_guard()?;
     let game_id = resolve_target_game_id(app, requested_game_id)?;
     let db = pool(app).await?;
-    let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM games WHERE id = ?")
+    let game_title: Option<String> = sqlx::query_scalar("SELECT title FROM games WHERE id = ?")
         .bind(game_id)
-        .fetch_one(&db)
+        .fetch_optional(&db)
         .await?;
-    if exists == 0 {
+    let Some(game_title) = game_title else {
         return Err(CmdError("游戏不存在".into()));
-    }
+    };
+    let is_english = super::settings::settings_get_impl(&db, "ui_locale")
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|v| v.trim() == "en");
 
     let dir = game_screenshots_dir(app, game_id)?;
     let dest = unique_png_path(&dir);
     let dest_for_thread = dest.clone();
 
-    tauri::async_runtime::spawn_blocking(move || capture_foreground_png(&dest_for_thread))
-        .await
-        .map_err(|e| CmdError(format!("截图线程异常：{e}")))??;
+    let frame = tauri::async_runtime::spawn_blocking(move || {
+        capture_foreground_png(&dest_for_thread)
+    })
+    .await
+    .map_err(|e| CmdError(format!("截图线程异常：{e}")))??;
 
     let path_str = dest.to_string_lossy().into_owned();
     crate::allow_asset_file(app, &path_str);
-    insert_screenshot_row(&db, game_id, &path_str, "", false).await
+    let shot = insert_screenshot_row(&db, game_id, &path_str, "", false).await?;
+    Ok(CapturedScreenshot {
+        toast: super::screenshot_toast::ToastPayload {
+            game_id,
+            game_title,
+            is_english,
+            thumbnail: Some(frame.thumbnail),
+            monitor_work: frame.monitor_work,
+            dpi: frame.dpi,
+        },
+        shot,
+    })
 }
 
 #[tauri::command]
@@ -441,6 +529,7 @@ pub async fn screenshot_hotkey_get(
     let spec = super::settings::settings_get_impl(&db, SCREENSHOT_HOTKEY_SPEC_KEY)
         .await?
         .filter(|v| !v.trim().is_empty())
+        .map(super::hotkey::migrate_spec)
         .unwrap_or_else(|| DEFAULT_SCREENSHOT_SPEC.to_string());
     let error = state.0.lock().ok().and_then(|slot| slot.1.clone());
     Ok(HotkeySettings {
@@ -504,7 +593,7 @@ pub async fn screenshot_capture_now(
     app: AppHandle,
     game_id: Option<i64>,
 ) -> CmdResult<GameScreenshot> {
-    let shot = capture_into_game(&app, game_id).await?;
+    let shot = capture_into_game(&app, game_id).await?.shot;
     let _ = app.emit(
         "screenshot-captured",
         ScreenshotCapturedEvent {

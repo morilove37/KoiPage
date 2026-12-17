@@ -24,6 +24,7 @@ export function GuideTab({ game, onBindSubject, onOpenUrl, onOpenGame }: GuideTa
         key={`guide:${game.id}`}
         gameId={game.id}
         twodfanId={game.twodfanId}
+        gameTitle={game.title}
         onBindSubject={onBindSubject}
         onOpenUrl={onOpenUrl}
       />

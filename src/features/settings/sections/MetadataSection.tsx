@@ -20,11 +20,15 @@ import {
 import { DEFAULT_SOURCE_KEY, normalizeDefaultSource } from '@/features/metadata/preferences';
 import { SearchSourcesSettings } from '@/features/metadata/SearchSourcesSettings';
 import { MetadataRefreshPanel } from '@/features/metadata/MetadataRefreshPanel';
+import { CreditsSyncPanel } from '@/features/library/CreditsSyncBadge';
 import { errorMessage } from '@/features/io/io';
+import { useTranslate } from '@/lib/i18n';
 
+import { LocalizationControl } from './LocalizationSection';
 import { Section, Status } from './SettingsPrimitives';
 
 export function MetadataSection() {
+  const t = useTranslate();
   const [preference, setPreference] = useState<MetadataTitlePreference>('zh');
   const [defaultSource, setDefaultSource] = useState<MetadataProvider>('vndb');
   const [enabledSources, setEnabledSources] = useState<MetadataProvider[]>([...ALL_PROVIDERS]);
@@ -78,14 +82,15 @@ export function MetadataSection() {
   return (
     <Section
       id="settings-metadata"
-      title="资料匹配"
+      title={t('settingsUi.metadata.title')}
+      description={t('settingsUi.metadata.description')}
     >
       <div className="mb-4 max-w-sm space-y-1.5">
         <SearchSourcesSettings onChange={setEnabledSources} />
-        <label htmlFor="metadata-default-source" className="text-xs font-medium text-muted-foreground">默认数据源</label>
+        <label htmlFor="metadata-default-source" className="text-xs font-medium text-muted-foreground">{t('settingsUi.metadata.defaultSource')}</label>
         <Select<MetadataProvider>
           id="metadata-default-source"
-          aria-label="默认数据源"
+          aria-label={t('settingsUi.metadata.defaultSource')}
           value={normalizeDefaultSource(defaultSource, enabledSources)}
           disabled={!loaded || saving || !enabledSources.length}
           options={enabledSources.map(value => ({ value, label: PROVIDER_LABELS[value] }))}
@@ -93,21 +98,25 @@ export function MetadataSection() {
         />
       </div>
       <div className="max-w-sm space-y-1.5">
-        <label htmlFor="metadata-title-language" className="text-xs font-medium text-muted-foreground">标题语言</label>
+        <label htmlFor="metadata-title-language" className="text-xs font-medium text-muted-foreground">{t('settingsUi.metadata.titleLanguage')}</label>
         <Select<MetadataTitlePreference>
           id="metadata-title-language"
-          aria-label="标题语言"
+          aria-label={t('settingsUi.metadata.titleLanguage')}
           value={preference}
           disabled={!loaded || saving}
           options={[
-            { value: 'zh', label: '中文名优先（推荐）' },
-            { value: 'ja', label: '日文原名优先' },
-            { value: 'source', label: '数据源标题（可能是英文）' },
+            { value: 'zh', label: t('settingsUi.metadata.titleLang.zh') },
+            { value: 'ja', label: t('settingsUi.metadata.titleLang.ja') },
+            { value: 'source', label: t('settingsUi.metadata.titleLang.source') },
           ]}
           onValueChange={(value) => void change(value)}
         />
       </div>
       {error ? <Status tone="error">{error}</Status> : null}
+      <div id="settings-localization" className="mt-5 border-t border-border pt-4">
+        <LocalizationControl />
+      </div>
+      <CreditsSyncPanel />
       <MetadataRefreshPanel />
     </Section>
   );

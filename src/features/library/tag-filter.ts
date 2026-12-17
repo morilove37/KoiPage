@@ -12,6 +12,8 @@
 
 export type TagMatchMode = "any" | "all";
 
+import { matchesPinyinSearch, needsSearchIndex } from '../../lib/pinyin-search.ts';
+
 export const TAG_MATCH_MODES: readonly TagMatchMode[] = ["any", "all"];
 
 /**
@@ -46,4 +48,28 @@ export function toggleTagId(activeTagIds: ReadonlyArray<number>, tagId: number):
   return activeTagIds.includes(tagId)
     ? activeTagIds.filter((id) => id !== tagId)
     : [...activeTagIds, tagId];
+}
+
+/**
+ * D3：卡片上要强调的标签 chip —— 当前筛选中的标签，加上名字命中搜索词的标签。
+ *
+ * 搜索「纯爱」或拼音「chunai」时，命中游戏的标签行里对应的 chip 会被点亮，
+ * 用户一眼能看出是哪个标签把这部游戏带进了结果。`tags` 传入本地化后的名字
+ * （`tagById.values()`），中文/英文标签都按当前语言匹配。
+ */
+export function highlightedTagIds(
+  tags: ReadonlyArray<{ id: number; name: string }>,
+  activeTagIds: ReadonlyArray<number>,
+  needle: string,
+): number[] {
+  const ids = new Set<number>(activeTagIds);
+  const lowered = needle.trim().toLowerCase();
+  if (lowered) {
+    const indexed = needsSearchIndex(lowered);
+    for (const tag of tags) {
+      const name = tag.name.toLowerCase();
+      if (name.includes(lowered) || (indexed && matchesPinyinSearch(tag.name, lowered))) ids.add(tag.id);
+    }
+  }
+  return [...ids];
 }

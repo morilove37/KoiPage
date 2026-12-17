@@ -7,7 +7,7 @@ import { useTranslate } from "@/lib/i18n";
  * 数据加载、启动器、删除确认没有任何耦合。
  */
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReactNode, RefObject } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -26,6 +26,11 @@ export interface InfoTabProps {
   game: GameDetail;
   form: FormState;
   onFormChange: (next: FormState) => void;
+  /**
+   * 行内快速笔记：直接写入数据库（不经过整页表单草稿），返回是否成功。
+   * 由详情页 hook 提供，成功后会把已保存的值同步回表单的 notes 基线。
+   */
+  onQuickSaveNote: (notes: string) => Promise<boolean>;
   error: string | null;
   saving: boolean;
   editingInfo: boolean;
@@ -59,6 +64,33 @@ export function InfoTab(props: InfoTabProps) {
   } = props;
   const [notesPreview, setNotesPreview] = useState(false);
   const notesRef = useRef<HTMLTextAreaElement>(null);
+  // 只读视图里的「添加笔记 / 编辑笔记」行内编辑器。草稿是本地状态，
+  // 点保存才落库；切换游戏由 key={game.id} 重新挂载重置。
+  const [noteEditing, setNoteEditing] = useState(false);
+  const [noteDraft, setNoteDraft] = useState("");
+  const [noteSaving, setNoteSaving] = useState(false);
+  const [noteError, setNoteError] = useState("");
+  const quickNoteRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    if (noteEditing) quickNoteRef.current?.focus();
+  }, [noteEditing]);
+
+  const startNoteEditing = () => {
+    setNoteDraft(form.notes);
+    setNoteError("");
+    setNoteEditing(true);
+  };
+
+  const saveNote = async () => {
+    if (noteSaving) return;
+    setNoteSaving(true);
+    setNoteError("");
+    const ok = await props.onQuickSaveNote(noteDraft.trim());
+    setNoteSaving(false);
+    if (ok) setNoteEditing(false);
+    else setNoteError(t("info.quickNoteSaveFailed"));
+  };
 
   const insertSpoiler = () => {
     const el = notesRef.current;
@@ -79,8 +111,8 @@ export function InfoTab(props: InfoTabProps) {
   };
 
   return (
-    <>
-      <div className="detail-info-layout" data-editing={editingInfo}>
+    <div className="detail-info-layout" data-editing={editingInfo}>
+      <div className="detail-info-main">
       <Card className="detail-info min-w-0 rounded-xl">
         <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 sm:px-5">
           <CardTitle className="text-base">{editingInfo ? t("info.editDetails") : t("info.synopsis")}</CardTitle>
@@ -180,6 +212,56 @@ export function InfoTab(props: InfoTabProps) {
           )}
         </CardContent>
       </Card>
+      {!editingInfo ? (
+        <Card className="detail-notes">
+          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+            <CardTitle>{t("route.notes")}</CardTitle>
+            {!noteEditing && game.notes ? (
+              <Button size="sm" variant="ghost" onClick={startNoteEditing}>{t("info.editNote")}</Button>
+            ) : null}
+          </CardHeader>
+          <CardContent className="space-y-2">
+            {noteEditing ? (
+              <>
+                <Textarea
+                  ref={quickNoteRef}
+                  aria-label={t("route.notes")}
+                  className="min-h-24 text-sm"
+                  maxLength={5000}
+                  value={noteDraft}
+                  placeholder={t("info.routeImpressionsChoicesOrSpoilers")}
+                  disabled={noteSaving}
+                  onChange={event => setNoteDraft(event.target.value)}
+                  onKeyDown={event => {
+                    if (event.key === "Escape" && !noteSaving) {
+                      event.stopPropagation();
+                      setNoteEditing(false);
+                      setNoteError("");
+                    } else if (event.key === "Enter" && !event.ctrlKey && !event.shiftKey && (event.altKey || event.metaKey) && !event.nativeEvent.isComposing) {
+                      event.preventDefault();
+                      void saveNote();
+                    }
+                  }}
+                />
+                {noteError ? <p role="alert" className="text-xs text-destructive">{noteError}</p> : null}
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button size="sm" loading={noteSaving} onClick={() => void saveNote()}>{t("common.save")}</Button>
+                  <Button size="sm" variant="outline" disabled={noteSaving} onClick={() => { setNoteEditing(false); setNoteError(""); }}>{t("common.cancel")}</Button>
+                  <span className="text-[11px] text-muted-foreground">{t("info.quickNoteHint")}</span>
+                </div>
+              </>
+            ) : game.notes ? (
+              <NotesViewer content={game.notes} />
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="text-sm text-muted-foreground">{t("info.noNotesYet")}</p>
+                <Button size="sm" variant="outline" onClick={startNoteEditing}>{t("info.addNote")}</Button>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      ) : null}
+      </div>
       {!editingInfo && <aside className="detail-extras">
         <Card className="detail-catalog">
           <CardHeader><CardTitle>{t("info.gameDetails")}</CardTitle></CardHeader>
@@ -216,15 +298,10 @@ export function InfoTab(props: InfoTabProps) {
           </CardContent>
         </Card>
       </aside>}
-      {game.notes && !editingInfo ? (
-        <Card className="detail-notes">
-          <CardHeader><CardTitle>{t("route.notes")}</CardTitle></CardHeader>
-          <CardContent><NotesViewer content={game.notes} /></CardContent>
-        </Card>
-      ) : null}
+      <div className="detail-info-bottom">
+        <CreditsPanel key={JSON.stringify([game.id, game.vndbId, game.bangumiId])} gameId={game.id} bound={Boolean(game.vndbId || game.bangumiId)} />
+        <BangumiSyncProfilePanel key={game.id} gameId={game.id} />
       </div>
-      <CreditsPanel key={JSON.stringify([game.id, game.vndbId, game.bangumiId])} gameId={game.id} bound={Boolean(game.vndbId || game.bangumiId)} />
-      <BangumiSyncProfilePanel key={game.id} gameId={game.id} />
-    </>
+    </div>
   );
 }

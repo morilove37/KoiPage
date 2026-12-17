@@ -17,6 +17,7 @@ import { Button, buttonClassName } from '@/components/ui/button';
 import { BackButton } from '@/components/ui/back-button';
 import { Select } from '@/components/ui/select';
 import { Tabs } from '@/components/ui/tabs';
+import { invoke } from '@/lib/logging';
 import { GAME_STATUSES } from '@/types/game';
 import type { GameDetail, GameStatus } from '@/types/game';
 
@@ -47,13 +48,23 @@ export interface DetailHeaderProps {
   /** 已在待玩队列里时这一项置灰，避免用户点了没有反应。 */
   inBacklog: boolean;
   onRequestDelete: () => void;
+  shareToFriend?: { visible: boolean; disabled?: boolean; hint?: string };
+  onShareToFriend?: () => void;
   onLaunch: () => void;
+  /** 「带选项启动」：打开启动弹窗调整预设/环境后再启动。 */
+  onLaunchOptions: () => void;
   onSelectTab: (value: string) => void;
+  /** 有未保存草稿的分区名；对应 Tab 上显示小圆点。 */
+  dirtyTabs?: readonly string[];
+  /** 各分区的轻量计数角标（路线 / 存档 / 补丁 / 媒体）。 */
+  tabCounts?: Partial<Record<string, number>>;
 }
 
 
 export function DetailHeader(props: DetailHeaderProps): ReactNode {
   const t = useTranslate();
+  const dirtyTabs = props.dirtyTabs ?? [];
+  const tabCounts = props.tabCounts ?? {};
   const TAB_ITEMS = ([
     ['info', 'library', t("detailHeader.basicInfo")],
     ['guide', 'bookmark', t("detailHeader.guidesAndRelatedGames")],
@@ -64,9 +75,33 @@ export function DetailHeader(props: DetailHeaderProps): ReactNode {
     ['saves', 'clock', t("detailHeader.saveBackups")],
     ['tags', 'tags', t("nav.tags")],
     ['media', 'music', t("detailHeader.media")],
-  ] as const).map(([value, icon, text]) => ({
-    value, label: <><GeometryIcon name={icon} className="size-4" />{text}</>,
-  }));
+  ] as const).map(([value, icon, text]) => {
+    const count = tabCounts[value];
+    const dirty = dirtyTabs.includes(value);
+    return {
+      value,
+      label: (
+        <span className="inline-flex items-center gap-1">
+          <GeometryIcon name={icon} className="size-4" />{text}
+          {typeof count === "number" && count > 0 ? (
+            <span
+              className="inline-flex min-w-4 items-center justify-center rounded-full bg-muted px-1 text-[10px] font-medium leading-4 text-muted-foreground tabular-nums"
+              data-tab-count={value}
+              aria-label={t("detailHeader.tabCount", { count })}
+            >{count}</span>
+          ) : null}
+          {dirty ? (
+            <span
+              className="inline-block size-1.5 rounded-full bg-amber-500"
+              data-tab-draft-dot={value}
+              title={t("gameDetail.unsavedChanges")}
+              aria-label={t("gameDetail.unsavedChanges")}
+            />
+          ) : null}
+        </span>
+      ),
+    };
+  });
   const {
     game, favorite, statusSaving, saving, deleting, launching, choosingLauncher,
     running, needsLauncher, archived, installationLoaded, tab,
@@ -132,6 +167,17 @@ export function DetailHeader(props: DetailHeaderProps): ReactNode {
           <button type="button" className="detail-reading" aria-pressed={props.reading} onClick={props.onToggleReading}>
             <GeometryIcon name="library" className="size-4" />{props.reading ? t("detailHeader.showCoverAndStats") : t("detailHeader.readingMode")}
           </button>
+          <button
+            type="button"
+            className="detail-reading"
+            onClick={() => {
+              const overlayTab = tab === 'routes' ? 'routes' : tab === 'info' ? 'notes' : 'guide';
+              void invoke('overlay_open', { gameId: game.id, tab: overlayTab }).catch(() => {});
+            }}
+            title={t("overlay.openHint")}
+          >
+            <GeometryIcon name="bookmark" className="size-4" />{t("overlay.openButton")}
+          </button>
         </div>
 
         <DetailSummary {...props.cover} game={game} reading={props.reading} onHistory={() => onSelectTab('history')}>
@@ -156,6 +202,17 @@ export function DetailHeader(props: DetailHeaderProps): ReactNode {
             <Button className="detail-favorite" variant="outline" aria-pressed={favorite} onClick={onToggleFavorite}>
               <GeometryIcon name="heart" className="size-4" />{favorite ? t("detailHeader.favorited") : t("detailHeader.favorite")}
             </Button>
+            <Button
+              variant="outline"
+              className="detail-launch-options shrink-0 px-3"
+              disabled={!installationLoaded || archived || running || launching || choosingLauncher}
+              onClick={props.onLaunchOptions}
+              title={t("detailHeader.launchWithOptionsHint")}
+              aria-label={t("detailHeader.launchWithOptions")}
+            >
+              <GeometryIcon name="settings" className="size-4" />
+              <span className="hidden xl:inline">{t("detailHeader.launchWithOptions")}</span>
+            </Button>
             <details ref={moreActions} className="group relative z-20" onBlur={event => {
               if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
             }} onKeyDown={event => {
@@ -178,6 +235,17 @@ export function DetailHeader(props: DetailHeaderProps): ReactNode {
                   size="sm"
                   variant="ghost"
                   className="justify-start"
+                  disabled={!installationLoaded || archived || running || launching || choosingLauncher}
+                  title={t("detailHeader.launchWithOptionsHint")}
+                  onClick={() => {
+                    closeMoreActions();
+                    props.onLaunchOptions();
+                  }}
+                >{t("detailHeader.launchWithOptions")}</Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="justify-start"
                   disabled={inBacklog}
                   title={inBacklog ? t("detailHeader.alreadyInBacklog") : undefined}
                   onClick={() => {
@@ -185,6 +253,19 @@ export function DetailHeader(props: DetailHeaderProps): ReactNode {
                     onAddToBacklog();
                   }}
                 >{t("detailHeader.addToBacklog")}</Button>
+                {props.shareToFriend?.visible && props.onShareToFriend ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="justify-start"
+                    disabled={props.shareToFriend.disabled}
+                    title={props.shareToFriend.hint}
+                    onClick={() => {
+                      closeMoreActions();
+                      props.onShareToFriend?.();
+                    }}
+                  >{t("detailHeader.shareToFriend")}</Button>
+                ) : null}
                 <Button size="sm" variant="ghost" className="justify-start text-destructive hover:text-destructive" onClick={() => {
                   closeMoreActions();
                   onRequestDelete();

@@ -1,3 +1,4 @@
+import { ToastNotice } from "@/components/Toast";
 import { formatDateTime } from "../../lib/date-format.ts";
 /**
  * i18n 接入范围（C7）：
@@ -5,7 +6,7 @@ import { formatDateTime } from "../../lib/date-format.ts";
  *   大封面区的引导语/开发商兜底/评分/简介兜底/上次游玩/启动按钮组、空态、
  *   四张统计卡、等待清单、游戏库进度、自定义首页 Dialog 与卡片名、全部 aria-label。
  * - 保留原文：
- *   游戏标题/开发商/简介/标签名等用户数据、`launcher.error` 与 `error` 里透出的后端原始消息。
+ *   游戏标题/开发商/简介/标签名等用户数据、`error` 里透出的后端原始消息。
  */
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
@@ -21,15 +22,15 @@ import { CoverImage } from "@/components/ui/cover-image";
 import { GeometryIcon } from "@/components/ui/geometry-icon";
 import { useGameLauncher } from "@/features/launch/useGameLauncher";
 import { useGameProcess } from "@/features/launch/useGameProcess";
-import { ensureLibraryData, loadAllLibraryGames, refreshLibraryData, useLibraryDataStore } from "@/features/library/data-store";
+import { ensureLibraryData, refreshLibraryData, useLibraryDataStore } from "@/features/library/data-store";
 import { useStatusLabel } from "@/features/i18n/status-label";
 import { useTranslate } from "@/lib/i18n";
 import { useLocalizedTags } from "@/lib/localization";
 import { formatRating } from "@/lib/rating";
 import { useAppStore } from "@/store/app";
 import { normalizeFilters } from '@/features/library/preferences';
-import { GAME_STATUSES, formatPlayTime, isFavorite } from "@/types/game";
-import type { Game, GameStatus, Tag } from "@/types/game";
+import { GAME_STATUSES, formatPlayTime } from "@/types/game";
+import type { Game, Tag } from "@/types/game";
 import "./home-cards.css";
 import { LibraryProgress, WaitingShelf } from "./LibraryCards";
 import { PlayTimeChart } from "./PlayTimeChart";
@@ -40,6 +41,7 @@ import { RecommendDialog } from "./RecommendDialog";
 import { refreshQueuedGameIds, useQueuedGameIds } from "@/features/backlog/queue-store";
 import { homeCards, homeCardPreferencesKey, readHiddenHomeCards } from "./card-preferences";
 import type { HomeCardId } from "./card-preferences";
+import { HOME_SELECTOR_LIMIT, homeOverview } from "./home-overview";
 
 const LaunchDialog = lazy(() => import("@/features/launch/LaunchDialog"));
 
@@ -218,6 +220,7 @@ function HeroGame({ game, tags, lastPlayedId, active, onLaunch }: {
   lastPlayedId: number | undefined;
   active: boolean;
   onLaunch?: () => void;
+  /** B4：显式打开启动弹窗（切换预设 / 转区 / Magpie / Luna），不直接启动。 */
 }) {
   const t = useTranslate();
   const statusLabel = useStatusLabel();
@@ -269,10 +272,12 @@ export default function HomePage() {
   // same game/tag rows, so re-entering this page reuses them instead of
   // refetching everything and blanking the hero.
   const games = useLibraryDataStore(state => state.games);
+  // D1：概览数字来自后端聚合 `games_stats`，与当前已加载的分页行脱钩。
+  const stats = useLibraryDataStore(state => state.stats);
+  const refreshCachedStats = useLibraryDataStore(state => state.refreshCachedStats);
   const tags = useLibraryDataStore(state => state.tags);
   const links = useLibraryDataStore(state => state.links);
   const loaded = useLibraryDataStore(state => state.loaded);
-  const hasMorePages = useLibraryDataStore(state => state.nextCursor !== null);
   const loading = useLibraryDataStore(state => state.loading);
   const refreshing = useLibraryDataStore(state => state.refreshing);
   const error = useLibraryDataStore(state => state.error);
@@ -288,7 +293,8 @@ export default function HomePage() {
     catch { return []; }
   });
   const [preferenceError, setPreferenceError] = useState(false);
-  const visible = (id: HomeCardId) => !hiddenCards.includes(id);
+  const soloMode = useAppStore(state => state.soloMode);
+  const visible = (id: HomeCardId) => !(id === "friends" && soloMode) && !hiddenCards.includes(id);
   const changeCards = (next: HomeCardId[]) => {
     setHiddenCards(next);
     try {
@@ -322,10 +328,12 @@ export default function HomePage() {
     void refreshQueuedGameIds();
   }, []);
 
+  // 首页不再为了统计数字强制拉全库：分页保护对首页同样生效。统计为空时只
+  // 触发一次轻量的 `games_stats` 聚合读取，不追加任何游戏页。
   useEffect(() => {
-    if (!loaded || !hasMorePages || error) return;
-    void loadAllLibraryGames();
-  }, [loaded, hasMorePages, error]);
+    if (!loaded || stats) return;
+    void refreshCachedStats().catch(cause => console.warn("[home] refresh stats:", cause));
+  }, [loaded, stats, refreshCachedStats]);
 
   // Drop a selection whose game disappeared (deleted from 游戏库, or filtered
   // away by a refresh) instead of rendering a stale hero.
@@ -358,11 +366,14 @@ export default function HomePage() {
   }, []);
 
   // A recent play always leads; unplayed games follow by import date.
-  const orderedGames = useMemo(() => [...games].sort((a, b) =>
+  const allOrderedGames = useMemo(() => [...games].sort((a, b) =>
     timestamp(b.lastPlayedAt) - timestamp(a.lastPlayedAt)
     || timestamp(b.createdAt) - timestamp(a.createdAt)
     || b.id - a.id,
   ), [games]);
+  // 首页主视觉与底部选择条只保留最近游玩/最近添加的 Top N：候选池与 DOM 都
+  // 限制在 N 项内，其余作品通过「查看全部」进入游戏库，大库时不再挂载全库封面。
+  const orderedGames = useMemo(() => allOrderedGames.slice(0, HOME_SELECTOR_LIMIT), [allOrderedGames]);
   const lastPlayedId = orderedGames.find(game => timestamp(game.lastPlayedAt) > 0)?.id;
   const currentIndex = Math.max(0, orderedGames.findIndex(game => game.id === selection.id));
   const current = orderedGames[currentIndex];
@@ -412,10 +423,11 @@ export default function HomePage() {
   const waitingGames = useMemo(() => games
     .filter(game => game.status === "unplayed" || game.status === "wishlist")
     .sort((a, b) => b.favorite - a.favorite || timestamp(b.createdAt) - timestamp(a.createdAt) || b.id - a.id), [games]);
-  const statusCounts = useMemo(() => GAME_STATUSES.map(status => ({ status, count: games.filter(game => game.status === status).length })), [games]);
-  const countFor = (status: GameStatus) => statusCounts.find(item => item.status === status)?.count ?? 0;
-  const completedCount = countFor("completed");
-  const completionRate = games.length > 0 ? Math.round(completedCount / games.length * 100) : 0;
+  const overview = useMemo(() => homeOverview(stats, games), [stats, games]);
+  const statusCounts = useMemo(
+    () => GAME_STATUSES.map(status => ({ status, count: overview.counts[status] })),
+    [overview],
+  );
   const leftCards = visible("recent") || visible("statistics");
   const rightCards = visible("friends") || visible("birthdays") || visible("waiting") || visible("progress");
 
@@ -424,7 +436,7 @@ export default function HomePage() {
       <header className="page-header -mx-4 -mt-3 -mb-2 flex flex-wrap items-center justify-between gap-3 px-4 pt-3 pb-2">
         <div>
           <h1 className="text-lg font-semibold tracking-tight">{t("home.title")}</h1>
-          <p className="text-xs text-muted-foreground">{loading ? t("home.loading") : t("home.subtitle", { games: games.length, favorites: games.filter(isFavorite).length, playTime: formatPlayTime(games.reduce((sum, game) => sum + game.playTimeSeconds, 0)) })}</p>
+          <p className="text-xs text-muted-foreground">{loading ? t("home.loading") : t("home.subtitle", { games: overview.total, favorites: overview.favorites, playTime: formatPlayTime(overview.playTimeSeconds) })}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" title={t("home.quickImportHint")} onClick={() => navigate('/library', { state: { scanPaths: [] } })}>
@@ -433,7 +445,7 @@ export default function HomePage() {
           <Button variant="outline" aria-haspopup="dialog" onClick={() => setCustomizing(true)}><GeometryIcon name="settings" />{t("home.customize")}</Button>
           <Button variant="outline" loading={loading || refreshing} onClick={() => {
             void refreshLibraryData();
-            setFriendRefresh(key => key + 1);
+            if (!soloMode) setFriendRefresh(key => key + 1);
           }}>{t("common.refresh")}</Button>
           <Button disabled={loading || games.length === 0} onClick={() => setRecommendOpen(true)}>{t("home.random")} <span aria-hidden="true">↗</span></Button>
         </div>
@@ -447,8 +459,7 @@ export default function HomePage() {
         </div>
       </div> : null}
 
-      {error ? <div role="alert" className="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-xs text-destructive">{t("home.loadFailed", { error })}</div> : null}
-      {launcher.error ? <p role="alert" className="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-xs text-destructive">{launcher.error}</p> : null}
+      {error ? <ToastNotice message={t("home.loadFailed", { error })} /> : null}
 
       {!visible("hero") ? null : loading && games.length === 0 ? (
         <div role="status" aria-label={t("home.loadingAria")} className="home-hero shimmer rounded-xl border border-border" />
@@ -483,24 +494,29 @@ export default function HomePage() {
                 <div className="h-full bg-white/80 transition-[width] duration-300" style={{ width: `${((currentIndex + 1) / orderedGames.length) * 100}%` }} />
               </div>
             </div>
+            {allOrderedGames.length > orderedGames.length ? (
+              <Link to="/library" className="inline-flex items-center gap-1 rounded-full border border-white/25 bg-white/10 px-3 py-1.5 text-xs font-medium text-white/85 transition-colors hover:bg-white/20 hover:text-white">
+                {t("home.viewAllGames")}<GeometryIcon name="arrow-left" className="size-3.5 rotate-180" />
+              </Link>
+            ) : null}
           </div>
         </section>
       ) : !error ? (
         <EmptyState title={t("home.emptyTitle")} description={t("home.emptyPrompt")} action={<Link to="/library" className="text-sm font-medium text-primary underline-offset-4 hover:underline">{t("home.emptyAction")}</Link>} />
       ) : null}
 
-      {games.length > 0 && (["total", "playing", "completed", "upNext"] as const).some(visible) ? (
+      {overview.total > 0 && (["total", "playing", "completed", "upNext"] as const).some(visible) ? (
         <div className="home-overview" aria-label={t("home.overview")}>
           {([
-            { id: "total", icon: "clock", label: t("home.statTotal"), value: formatPlayTime(games.reduce((sum, game) => sum + game.playTimeSeconds, 0)), hint: t("home.statTotalHint"), status:null },
-            { id: "playing", icon: "play", label: t("home.statPlaying"), value: t("home.countGames", { count: countFor("playing") }), hint: t("home.statPlayingHint"), status:'playing' },
-            { id: "completed", icon: "check", label: t("home.statCompleted"), value: t("home.countGames", { count: completedCount }), hint: t("home.statCompletedHint", { percent: completionRate }), status:'completed' },
-            { id: "upNext", icon: "bookmark", label: t("home.statUpNext"), value: t("home.countGames", { count: waitingGames.length }), hint: t("home.statUpNextHint"), status:'waiting' },
+            { id: "total", icon: "clock", label: t("home.statTotal"), value: formatPlayTime(overview.playTimeSeconds), hint: t("home.statTotalHint"), status:null },
+            { id: "playing", icon: "play", label: t("home.statPlaying"), value: t("home.countGames", { count: overview.counts.playing }), hint: t("home.statPlayingHint"), status:'playing' },
+            { id: "completed", icon: "check", label: t("home.statCompleted"), value: t("home.countGames", { count: overview.completed }), hint: t("home.statCompletedHint", { percent: overview.completionRate }), status:'completed' },
+            { id: "upNext", icon: "bookmark", label: t("home.statUpNext"), value: t("home.countGames", { count: overview.waiting }), hint: t("home.statUpNextHint"), status:'waiting' },
           ] as const).filter(stat => visible(stat.id)).map(stat => (
             <Link key={stat.id} data-stat={stat.id}
               to={stat.status ? `/folders?tab=status&status=${stat.status}` : "/insights"}
               onClick={stat.status ? () => useAppStore.getState().setLibraryFilters(normalizeFilters({})) : undefined}
-              className="home-metric bg-card text-card-foreground">
+              className="home-metric glass-tile bg-card text-card-foreground">
               <span className="home-metric-label">{stat.label}<GeometryIcon name="arrow-left" className="rotate-180 size-3.5" /></span>
               <strong>{stat.value.split(/(\d+)/).map((part, index) => index % 2
                 ? <span key={index}>{part}</span> : part)}</strong>
@@ -516,7 +532,7 @@ export default function HomePage() {
         </div>
       ) : null}
 
-      {games.length > 0 && (leftCards || rightCards) ? (
+      {(overview.total > 0 || games.length > 0) && (leftCards || rightCards) ? (
         <div className="home-panels">
           {leftCards ? <div className="home-column">
             {visible("recent") ? <RecentPlayHistory games={games} refreshKey={`${playTimeRevision}:${dataRevision}`} /> : null}
@@ -539,7 +555,7 @@ export default function HomePage() {
           <Button onClick={() => setCustomizing(false)}>{t("common.done")}</Button>
         </>}>
         <div className="grid gap-2 sm:grid-cols-2">
-          {homeCards.map(card => <label key={card.id} className="flex cursor-pointer items-center gap-2 rounded-md border border-border px-3 py-2.5 text-sm hover:bg-muted/40">
+          {homeCards.filter(card => !(soloMode && card.id === "friends")).map(card => <label key={card.id} className="flex cursor-pointer items-center gap-2 rounded-md border border-border px-3 py-2.5 text-sm hover:bg-muted/40">
             <input type="checkbox" className="size-4 shrink-0 accent-primary" checked={visible(card.id)}
               onChange={event => changeCards(event.target.checked ? hiddenCards.filter(id => id !== card.id) : [...hiddenCards, card.id])} />
             <span>{t(HOME_CARD_KEYS[card.id])}</span>

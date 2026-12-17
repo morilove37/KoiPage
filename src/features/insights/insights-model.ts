@@ -242,37 +242,42 @@ export function startOfYear(date: string): string | null {
   return parts ? `${parts.year}-01-01` : null;
 }
 
+/** `YYYY-MM-DD` 窗口包含多少个自然日（闭区间）；格式不对返回 0。 */
+export function windowLength(window: PeriodWindow): number {
+  const from = dayMs(window.from);
+  const to = dayMs(window.to);
+  if (from === null || to === null || to < from) return 0;
+  return Math.round((to - from) / DAY_MS) + 1;
+}
+
 /**
- * 本期与上期的日期窗口。
+ * 本期与上期的日期窗口 —— 两段窗口天数严格相同，直接比总量才公平。
  *
- * - 周：本周一 → 今天，上周一 → 上周日。
- * - 月：本月 1 日 → 今天，上月 1 日 → 上月最后一天。
- * - 年：今年 1 月 1 日 → 今天，去年同期（同月同日，2 月 29 日按 28 日收）。
+ * - 周：本周一 → 今天；上一段是紧挨在本周一之前的同样天数。
+ * - 月：本月 1 日 → 今天；上一段是紧挨在本月 1 日之前的同样天数。
+ * - 年：今年 1 月 1 日 → 今天；上一段的终点是去年同一天（2 月 29 日落到
+ *   平年时收成 2 月 28 日），起点往前推同样天数。
  *
- * 「去年同期」按日历对齐而不是按「往前推 365 天」，这样跨闰年时 3 月 1 日
- * 对应的仍然是去年的 3 月 1 日，不会整体漂一天。
+ * 旧实现拿「完整的上周 / 上月」对「过了一半的本周 / 本月」：周二时 2 天对
+ * 7 天，15 号时 15 天对整月 28 天，环比自然长期偏低。年粒度单独看也一样：
+ * 闰年的 3 月 10 日今年已过 70 天，去年同期只有 69 天。这里统一让上期窗口
+ * 与本期等长；年粒度仍以「去年同一天」为终点，而不是按 365 天硬推，跨闰年
+ * 时 3 月 1 日对应的还是去年 3 月 1 日。
  */
 export function periodWindows(today: string, scope: PeriodScope): PeriodWindows | null {
-  const parts = dateParts(today);
-  if (!parts) return null;
-  if (scope === "week") {
-    const from = startOfWeek(today);
-    const previousFrom = from ? shiftDay(from, -7) : null;
-    const previousTo = from ? shiftDay(from, -1) : null;
-    if (!from || !previousFrom || !previousTo) return null;
-    return { current: { from, to: today }, previous: { from: previousFrom, to: previousTo } };
-  }
-  if (scope === "month") {
-    const from = startOfMonth(today);
-    const previousTo = from ? shiftDay(from, -1) : null;
-    if (!from || !previousTo) return null;
-    const previousFrom = fromMs(Date.UTC(parts.year, parts.month - 2, 1));
-    return { current: { from, to: today }, previous: { from: previousFrom, to: previousTo } };
-  }
-  const from = startOfYear(today);
-  const previousFrom = from ? shiftYear(from, -1) : null;
-  const previousTo = shiftYear(today, -1);
-  if (!from || !previousFrom || !previousTo) return null;
+  const todayMs = dayMs(today);
+  if (todayMs === null) return null;
+  const from = scope === "week" ? startOfWeek(today) : scope === "month" ? startOfMonth(today) : startOfYear(today);
+  if (!from) return null;
+  const length = windowLength({ from, to: today });
+  if (length <= 0) return null;
+  const previousTo =
+    scope === "year"
+      ? shiftYear(today, -1)
+      : shiftDay(from, -1);
+  if (!previousTo) return null;
+  const previousFrom = shiftDay(previousTo, -(length - 1));
+  if (!previousFrom) return null;
   return { current: { from, to: today }, previous: { from: previousFrom, to: previousTo } };
 }
 
@@ -299,4 +304,66 @@ export function periodTotals(
 /** 一天都没玩过的窗口。 */
 export function isQuiet(totals: PeriodTotals): boolean {
   return totals.seconds <= 0 && totals.sessions <= 0;
+}
+
+/* ------------------------------------------------------------------ *
+ * 热力图可选时间范围
+ *
+ * 页面一次取回 731 天，三个范围都从同一份数据切片，不额外发起 IPC。
+ * 计数用「最后一个有数据的日期」而不是 `new Date()`：前端自己算的今天在
+ * 跨零点或时区不一致时会和 `library_calendar` 的最后一天错开。
+ * ------------------------------------------------------------------ */
+
+export type HeatmapRangeKey = "weeks17" | "halfYear" | "year";
+
+export interface HeatmapRange {
+  key: HeatmapRangeKey;
+  /** 固定自然日数；`null` 表示「全部可用数据」。 */
+  days: number | null;
+  /** i18n key 后缀，文案形如「近 17 周」。 */
+  labelKey: string;
+}
+
+/** 按切换按钮从左到右的顺序排列。 */
+export const HEATMAP_RANGES: readonly HeatmapRange[] = [
+  { key: "weeks17", days: 119, labelKey: "weeks17" },
+  { key: "halfYear", days: 183, labelKey: "halfYear" },
+  { key: "year", days: 365, labelKey: "year" },
+];
+
+export const DEFAULT_HEATMAP_RANGE: HeatmapRangeKey = "weeks17";
+
+/** 把一个热量范围翻译成实际展示的天数；数据不够时只显示已有部分，不补空行。 */
+export function heatmapWindow<T>(days: readonly T[], range: HeatmapRangeKey): T[] {
+  const config = HEATMAP_RANGES.find((item) => item.key === range) ?? HEATMAP_RANGES[0];
+  if (config.days === null) return days.slice();
+  return days.length > config.days ? days.slice(-config.days) : days.slice();
+}
+
+/** 某一天在整份日历里的下标；找不到返回 -1。 */
+export function heatmapDayIndex(days: readonly { date: string }[], date: string): number {
+  for (let index = days.length - 1; index >= 0; index -= 1) {
+    if (days[index].date === date) return index;
+  }
+  return -1;
+}
+
+/**
+ * 点击格子的日期时，算出需要向 `play_sessions_list` 查询的本地时间范围。
+ *
+ * 后端把起止时间当作绝对时刻（RFC 3339）比较，因此这里用**本地零点**构造
+ * `Date` 再转 ISO：夏令时下那一天可能不是 86400 秒，直接加固定毫秒会错一小时。
+ * 结束端是次日零点（不含），与后端的「重叠即命中」筛选配合，能拿到所有压在
+ * 这一天上的游玩记录。日期字符串非法或不是真实日历日时返回 `null`。
+ */
+export function localDayRange(date: string): { start: string; end: string } | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const start = new Date(year, month - 1, day);
+  if (start.getFullYear() !== year || start.getMonth() !== month - 1 || start.getDate() !== day) return null;
+  const end = new Date(year, month - 1, day + 1);
+  return { start: start.toISOString(), end: end.toISOString() };
 }

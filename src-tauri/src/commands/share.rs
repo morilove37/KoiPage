@@ -108,14 +108,10 @@ pub async fn share_images_upload(pages: Vec<Vec<u8>>) -> CmdResult<String> {
     let manifest: Vec<_> = files.iter().map(|(path, data, mime)| serde_json::json!({
         "path": path, "size": data.len(), "contentType": mime, "hash": format!("sha256:{:x}", Sha256::digest(data))
     })).collect();
-    let client = crate::net::proxy::apply(
-        reqwest::Client::builder()
-            .user_agent(crate::metadata::USER_AGENT)
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(std::time::Duration::from_secs(90)),
-    )
-    .build()
-    .map_err(|error| CmdError(error.to_string()))?;
+    // Shared pooled client: no redirects; user agent and 90s timeout are
+    // attached per request below.
+    let client = crate::net::proxy::shared(crate::net::proxy::Profile::NoRedirect)
+        .map_err(|error| CmdError(error.0))?;
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Site { url: String, slug: String, expires_at: String }
@@ -131,6 +127,8 @@ pub async fn share_images_upload(pages: Vec<Vec<u8>>) -> CmdResult<String> {
     #[serde(rename_all = "camelCase")]
     struct Created { site: Site, uploads: Uploads, version: Version, claim_token: String }
     let created: Created = checked(client.post(format!("{SHARE_HOST}/v1/sites"))
+        .header(reqwest::header::USER_AGENT, crate::metadata::USER_AGENT)
+        .timeout(std::time::Duration::from_secs(90))
         .header("X-Beacon-Client", concat!("KoiPage/", env!("CARGO_PKG_VERSION")))
         .json(&serde_json::json!({"files": manifest})).send().await).await?
         .json().await.map_err(|_| CmdError("无法读取临时分享信息。".into()))?;
@@ -147,7 +145,10 @@ pub async fn share_images_upload(pages: Vec<Vec<u8>>) -> CmdResult<String> {
             .ok_or_else(|| CmdError("托管服务请求了未知文件，已停止。".into()))?;
         if !pending.upload_method.eq_ignore_ascii_case("PUT") { return Err(CmdError("托管服务的上传方式异常。".into())); }
         // The claim token is never forwarded to the storage server.
-        checked(client.put(storage_url(&pending.upload_url)?).header("Content-Type", *mime).body(data.clone()).send().await).await?;
+        checked(client.put(storage_url(&pending.upload_url)?)
+            .header(reqwest::header::USER_AGENT, crate::metadata::USER_AGENT)
+            .timeout(std::time::Duration::from_secs(90))
+            .header("Content-Type", *mime).body(data.clone()).send().await).await?;
     }
     let finalize = created.version.finalize_url;
     if !finalize.starts_with(&format!("/v1/sites/{}/versions/", created.site.slug)) || !finalize.ends_with("/finalize")
@@ -155,6 +156,8 @@ pub async fn share_images_upload(pages: Vec<Vec<u8>>) -> CmdResult<String> {
         return Err(CmdError("发布地址异常，已停止分享。".into()));
     }
     checked(client.post(format!("{SHARE_HOST}{finalize}"))
+        .header(reqwest::header::USER_AGENT, crate::metadata::USER_AGENT)
+        .timeout(std::time::Duration::from_secs(90))
         .header("X-Beacon-Client", concat!("KoiPage/", env!("CARGO_PKG_VERSION")))
         .header("X-Claim-Token", created.claim_token).send().await).await?;
     Ok(public_url)

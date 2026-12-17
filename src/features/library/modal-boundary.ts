@@ -8,6 +8,8 @@ export interface LibraryModalState {
   metadataImport: boolean;
   batchImport: boolean;
   deleteConfirmation: boolean;
+  /** D4：右键菜单/批量栏打开的整理弹窗（加入文件夹、快速编辑标签、删除确认）。 */
+  organize: boolean;
 }
 
 export const LIBRARY_MODAL_SELECTOR = '[role="dialog"][aria-modal="true"]';

@@ -27,5 +27,6 @@ export const syncRun = (force: boolean) => call<SyncReport>('bangumi_sync_run', 
 export const syncItems = () => call<SyncItem[]>('bangumi_sync_items');
 export const syncProfile = (gameId: number) => call<SyncItem>('bangumi_sync_profile_get', { gameId });
 export const syncSaveProfile = (input: ProfileInput) => call<SyncItem>('bangumi_sync_profile_save', { ...input });
+export type ResolveChoice = 'local' | 'remote';
 export const syncPause = (gameId: number) => call<SyncItem>('bangumi_sync_pause', { gameId });
-export const syncResolve = (gameId: number, choice: 'local' | 'remote') => call<SyncItem>('bangumi_sync_resolve', { gameId, choice });
+export const syncResolve = (gameId: number, choice: ResolveChoice) => call<SyncItem>('bangumi_sync_resolve', { gameId, choice });
