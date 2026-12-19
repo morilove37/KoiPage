@@ -81,12 +81,19 @@ pub(super) async fn validate_database(path: &Path, m: &Manifest) -> CmdResult<()
     result
 }
 pub(super) async fn inspect(path: &Path, temp_root: &Path) -> CmdResult<(Manifest, Vec<Vec<u8>>)> {
-    let bytes = read_limited(path, MAX_ARCHIVE)?;
-    let (mut m, p) = unpack(&bytes)?;
-    m.archive_sha256 = hash(&bytes);
-    let tmp = TempDir::new(temp_root)?;
-    let db = tmp.0.join("check.sqlite");
-    write_sync(&db, &p[0])?;
+    let path = path.to_path_buf();
+    let temp_root = temp_root.to_path_buf();
+    let (m, p, tmp, db) = tauri::async_runtime::spawn_blocking(move || -> CmdResult<_> {
+        let bytes = read_limited(&path, MAX_ARCHIVE)?;
+        let (mut m, p) = unpack(&bytes)?;
+        m.archive_sha256 = hash(&bytes);
+        let tmp = TempDir::new(&temp_root)?;
+        let db = tmp.0.join("check.sqlite");
+        write_sync(&db, &p[0])?;
+        Ok((m, p, tmp, db))
+    })
+    .await
+    .map_err(|e| error(format!("解析备份文件线程异常：{e}")))??;
     validate_database(&db, &m).await?;
     validate_saves(&m, &p, &tmp.0, &db).await?;
     Ok((m, p))

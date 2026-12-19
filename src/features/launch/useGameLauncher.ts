@@ -22,9 +22,10 @@ export function useGameLauncher(onLaunched?: () => void) {
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
   /**
-   * One-click launch. Starts the game directly when locale emulation is in
-   * effect and nothing needs the user's decision; otherwise opens the launch
-   * dialog on that game (`outcome.kind === "panel"` from the gate below).
+   * One-click launch. Starts the game directly when nothing needs the user's
+   * decision (Magpie does not need a restart and preflight reports zero
+   * errors); otherwise opens the launch dialog on that game
+   * (`outcome.kind === "panel"` from the gate below).
    */
   async function launch(game: Game) {
     if (useAppStore.getState().launching[game.id]) return;
@@ -47,7 +48,7 @@ export function useGameLauncher(onLaunched?: () => void) {
         // archived flag and the locale tool exactly like `launch_game` does.
         // It is only needed when everything else already allows a direct start.
         let preflight: PreflightReport | null = null;
-        if (effective.locale && !magpieNeedsRestart(effective, magpieRunning)) {
+        if (!magpieNeedsRestart(effective, magpieRunning)) {
           preflight = await launchPreflight(game.id);
         }
         // Avoid launching from a page that was left during the preflight.

@@ -72,33 +72,53 @@ mod tests {
 }
 
 pub(crate) async fn set_archived(db: &SqlitePool, game_id: i64, archived: bool) -> CmdResult<()> {
-    let mut tx = db.begin().await?;
-    // Serialize against path edits before reading the paths used for restoration.
-    sqlx::query("UPDATE games SET id=id WHERE 0")
-        .execute(&mut *tx)
-        .await?;
+    let checked_paths = if !archived {
+        let row: Option<(String, Option<String>)> =
+            sqlx::query_as("SELECT install_path,exe_path FROM games WHERE id=?")
+                .bind(game_id)
+                .fetch_optional(db)
+                .await?;
+        let Some((folder, exe)) = row else {
+            return Err(CmdError("游戏记录不存在".into()));
+        };
+        let folder_check = folder.clone();
+        let exe_check = exe.clone();
+        tauri::async_runtime::spawn_blocking(move || -> CmdResult<()> {
+            if !Path::new(&folder_check).is_dir() {
+                return Err(CmdError(
+                    "安装目录不存在，请先重新安装游戏，并在启动设置中保存正确的路径".into(),
+                ));
+            }
+            if exe_check
+                .as_deref()
+                .is_none_or(|value| !Path::new(value).is_file())
+            {
+                return Err(CmdError(
+                    "启动程序不存在，请先在启动设置中选择并保存正确的启动文件".into(),
+                ));
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| CmdError(format!("路径检查失败：{e}")))??;
+        Some((folder, exe))
+    } else {
+        None
+    };
+
+    let mut tx = super::util::begin_write(db).await?;
     let row: Option<(String, Option<String>)> =
         sqlx::query_as("SELECT install_path,exe_path FROM games WHERE id=?")
             .bind(game_id)
             .fetch_optional(&mut *tx)
             .await?;
-    let Some((folder, exe)) = row else {
+    let Some(current) = row else {
         return Err(CmdError("游戏记录不存在".into()));
     };
-    if !archived {
-        if !Path::new(&folder).is_dir() {
-            return Err(CmdError(
-                "安装目录不存在，请先重新安装游戏，并在启动设置中保存正确的路径".into(),
-            ));
-        }
-        if exe
-            .as_deref()
-            .is_none_or(|value| !Path::new(value).is_file())
-        {
-            return Err(CmdError(
-                "启动程序不存在，请先在启动设置中选择并保存正确的启动文件".into(),
-            ));
-        }
+    if let Some(expected) = checked_paths
+        && current != expected
+    {
+        return Err(CmdError("游戏路径已改变，请重试".into()));
     }
     let key = format!("game_archived:{game_id}");
     if archived {

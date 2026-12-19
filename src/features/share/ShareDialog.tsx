@@ -98,7 +98,7 @@ export default function ShareDialog({ games, onClose }: { games: Game[]; onClose
   return (
     <Dialog open onClose={() => { if (!actionRunning.current) onClose(); }} title="分享我的 Galgame 足迹"
       description="生成游玩作品分享图，或创建 24 小时临时链接。隐藏与替换封面只作用于本次分享。"
-      className="max-w-6xl"
+      className="max-w-6xl" workspaceSize="large"
       footer={<>
         <Button variant="ghost" disabled={Boolean(busy)} onClick={onClose}>关闭</Button>
         <Button variant="outline" disabled={!ready} loading={busy === "save"} onClick={() => void act("save")}>{(current?.pages.length ?? 0) > 1 ? "保存全部图片" : "保存图片"}</Button>

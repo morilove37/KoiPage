@@ -84,12 +84,18 @@ export function EmailBindingSection({
             ? t('friends.emailBoundStatus',{email:account.emailMasked||'***'})
             : t('friends.emailUnboundStatus')}
         </p>
-        {!bound?<p role="alert" className="mt-1 text-xs font-medium leading-relaxed text-amber-600 dark:text-amber-400">{t('friends.emailUnboundWarning')}</p>:null}
       </div>
       <Button type="button" size="sm" variant="outline" disabled={disabled||saving} onClick={()=>{setOpen(value=>!value);setLocalError('');}}>
         {open?t('common.cancel'):bound?t('friends.changeEmailAction'):t('friends.bindEmailAction')}
       </Button>
     </div>
+    {!bound?<div role="alert" className="flex items-start gap-2.5 rounded-md border border-amber-500/70 bg-amber-500/10 px-3 py-2.5 text-amber-800 dark:border-amber-400/60 dark:bg-amber-400/10 dark:text-amber-200">
+      <span aria-hidden="true" className="mt-0.5 flex size-[18px] shrink-0 items-center justify-center rounded-full bg-amber-500 text-xs font-black leading-none text-white dark:bg-amber-400 dark:text-zinc-950">!</span>
+      <div className="min-w-0 space-y-0.5">
+        <p className="text-sm font-bold leading-snug">{t('friends.emailUnboundWarningTitle')}</p>
+        <p className="text-xs font-medium leading-relaxed">{t('friends.emailUnboundWarning')}</p>
+      </div>
+    </div>:null}
     {open?<form className="space-y-3 border-t border-border/60 pt-3" onSubmit={e=>void submit(e)}>
       {localError?<p role="alert" className="text-xs text-destructive">{localError}</p>:null}
       {bound?<Field label={t('friends.currentPassword')}>

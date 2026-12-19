@@ -283,20 +283,34 @@ async fn apply(
     {
         return Err(CmdError("请选择有效且不重复的游戏".into()));
     }
-    let mut tx = db.begin().await?;
-    // Acquire the write lock before reading paths so a competing edit cannot invalidate the plan.
-    sqlx::query("UPDATE games SET updated_at=updated_at WHERE 0")
-        .execute(&mut *tx)
-        .await?;
-    let all: Vec<Paths> =
+    let ids_json = serde_json::to_string(ids)
+        .map_err(|e| CmdError(format!("ID 列表序列化失败：{e}")))?;
+
+    // Run filesystem validation (`plan` checks directories/files on disk) outside
+    // the SQLite write transaction, then re-verify inside `BEGIN IMMEDIATE`.
+    let initial_all: Vec<Paths> =
         sqlx::query_as("SELECT id,title,install_path,exe_path,workdir,save_path FROM games")
-            .fetch_all(&mut *tx)
+            .fetch_all(db)
             .await?;
-    for id in ids {
-        let archived: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key=?").bind(format!("game_archived:{id}")).fetch_optional(&mut *tx).await?.flatten();
-        if archived.as_deref() == Some("true") { return Err(CmdError("所选游戏已归档，请重新预览路径变更".into())); }
+    let initial_archived: Option<String> = sqlx::query_scalar(
+        "SELECT value FROM settings \
+         WHERE key IN (SELECT 'game_archived:' || value FROM json_each(?)) AND value = 'true' LIMIT 1",
+    )
+    .bind(&ids_json)
+    .fetch_optional(db)
+    .await?
+    .flatten();
+    if initial_archived.as_deref() == Some("true") {
+        return Err(CmdError("所选游戏已归档，请重新预览路径变更".into()));
     }
-    let changes = plan(&all, ids, old, new)?;
+    let old_owned = old.to_string();
+    let new_owned = new.to_string();
+    let ids_owned = ids.to_vec();
+    let changes = tauri::async_runtime::spawn_blocking(move || {
+        plan(&initial_all, &ids_owned, &old_owned, &new_owned)
+    })
+    .await
+    .map_err(|e| CmdError(format!("路径检查线程异常：{e}")))??;
     if changes.len() != ids.len() || changes.iter().any(|r| !r.ready) {
         return Err(CmdError(
             "路径检查未通过，请重新预览并仅选择可更新的游戏".into(),
@@ -307,6 +321,34 @@ async fn apply(
             !expected
                 .iter()
                 .any(|e| e.id == row.id && e.fingerprint == row.fingerprint)
+        })
+    {
+        return Err(CmdError("预览后游戏路径已改变，请重新预览再确认".into()));
+    }
+
+    let mut tx = super::util::begin_write(db).await?;
+    let archived_hit: Option<String> = sqlx::query_scalar(
+        "SELECT value FROM settings \
+         WHERE key IN (SELECT 'game_archived:' || value FROM json_each(?)) AND value = 'true' LIMIT 1",
+    )
+    .bind(&ids_json)
+    .fetch_optional(&mut *tx)
+    .await?
+    .flatten();
+    if archived_hit.as_deref() == Some("true") {
+        return Err(CmdError("所选游戏已归档，请重新预览路径变更".into()));
+    }
+    let current_rows: Vec<Paths> = sqlx::query_as(
+        "SELECT id,title,install_path,exe_path,workdir,save_path FROM games \
+         WHERE id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))",
+    )
+    .bind(&ids_json)
+    .fetch_all(&mut *tx)
+    .await?;
+    if current_rows.len() != ids.len()
+        || current_rows.iter().any(|row| {
+            let fp = fingerprint(row, old, new);
+            !expected.iter().any(|e| e.id == row.id && e.fingerprint == fp)
         })
     {
         return Err(CmdError("预览后游戏路径已改变，请重新预览再确认".into()));

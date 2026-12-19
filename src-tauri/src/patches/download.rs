@@ -162,7 +162,9 @@ async fn download_inner(
 
     let mut hasher = Sha256::new();
     let mut downloaded = 0u64;
-    let mut last_emit = 0u64;
+    let mut last_emit_at = std::time::Instant::now()
+        .checked_sub(std::time::Duration::from_millis(100))
+        .unwrap_or_else(std::time::Instant::now);
 
     while let Some(chunk) = response
         .chunk()
@@ -179,8 +181,10 @@ async fn download_inner(
         hasher.update(&chunk);
         downloaded += chunk.len() as u64;
 
-        if downloaded - last_emit >= 64 * 1024 || (total > 0 && downloaded >= total) {
-            last_emit = downloaded;
+        if last_emit_at.elapsed() >= std::time::Duration::from_millis(100)
+            || (total > 0 && downloaded >= total)
+        {
+            last_emit_at = std::time::Instant::now();
             let _ = app.emit(
                 PATCH_DOWNLOAD_PROGRESS_EVENT,
                 PatchDownloadProgress {

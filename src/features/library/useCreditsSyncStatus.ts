@@ -31,19 +31,20 @@ const idle: CreditsSyncStatus = {
 export function useCreditsSyncStatus() {
   const [status, setStatus] = useState<CreditsSyncStatus>(idle);
   const [starting, setStarting] = useState(false);
-  const alive = useRef(true);
+  const mounted = useRef(true);
 
   useEffect(() => {
-    alive.current = true;
+    mounted.current = true;
+    let alive = true;
     let unlisten: (() => void) | undefined;
     void listen<CreditsSyncStatus>('credits-sweep-progress', ({ payload }) => {
-      if (alive.current) setStatus(payload);
-    }).then(stop => { if (alive.current) unlisten = stop; else stop(); }).catch(() => {});
+      if (alive) setStatus(payload);
+    }).then(stop => { if (alive) unlisten = stop; else stop(); }).catch(() => {});
     void ready
       .then(() => invoke<CreditsSyncStatus>('credits_sync_status'))
-      .then(current => { if (alive.current) setStatus(current); })
+      .then(current => { if (alive) setStatus(current); })
       .catch(() => {});
-    return () => { alive.current = false; unlisten?.(); };
+    return () => { alive = false; mounted.current = false; unlisten?.(); };
   }, []);
 
   /** `force` re-fetches everything that is not already localized from Bangumi. */
@@ -54,9 +55,9 @@ export function useCreditsSyncStatus() {
       await invoke('credits_sync_sweep', { force });
       // The command only flags the job; the pass itself reports through events.
       const current = await invoke<CreditsSyncStatus>('credits_sync_status');
-      if (alive.current) setStatus(current);
+      if (mounted.current) setStatus(current);
     } finally {
-      if (alive.current) setStarting(false);
+      if (mounted.current) setStarting(false);
     }
   }, []);
 

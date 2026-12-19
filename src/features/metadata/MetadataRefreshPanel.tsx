@@ -6,8 +6,8 @@ import { ConfirmDialog } from '@/components/ui/dialog';
 import { initDatabase } from '@/lib/db';
 import { invoke } from '@/lib/logging';
 import { errorMessage } from '@/features/io/io';
-import { acceptRefreshState, isRefreshActive } from './metadata-refresh-state';
-import type { RefreshOutcome, RefreshPhase, RefreshState } from './metadata-refresh-state';
+import { acceptRefreshState, isRefreshActive, mergeRefreshProgress } from './metadata-refresh-state';
+import type { RefreshOutcome, RefreshPhase, RefreshProgressPayload, RefreshState } from './metadata-refresh-state';
 
 const phaseLabels: Record<RefreshPhase, string> = {
   idle: '尚未运行', backingUp: '正在备份，尚未改写资料', running: '正在刷新资料',
@@ -44,11 +44,27 @@ export function MetadataRefreshPanel() {
     const accept = (next: RefreshState) => {
       if (!disposed && generation === lifetime.current) applyState(next);
     };
+    let statusSyncRequested = false;
+    const acceptProgress = (payload: RefreshProgressPayload) => {
+      if (disposed || generation !== lifetime.current) return;
+      let missingHistory = false;
+      setState(current => {
+        const merged = mergeRefreshProgress(current, payload);
+        missingHistory = merged.needsFullStatus;
+        return merged.state;
+      });
+      if (missingHistory && !statusSyncRequested) {
+        statusSyncRequested = true;
+        void invoke<RefreshState>('metadata_refresh_status')
+          .then(accept)
+          .catch(() => { statusSyncRequested = false; });
+      }
+    };
     void (async () => {
       await initDatabase();
       if (disposed) return;
       // Subscribe first: the job may finish while the status request is in flight.
-      const cleanup = await listen<RefreshState>('metadata-refresh-progress', event => accept(event.payload));
+      const cleanup = await listen<RefreshProgressPayload>('metadata-refresh-progress', event => acceptProgress(event.payload));
       if (disposed) { cleanup(); return; }
       unlisten = cleanup;
       accept(await invoke<RefreshState>('metadata_refresh_status'));
@@ -120,12 +136,12 @@ export function MetadataRefreshPanel() {
       </div>
       <progress aria-label="资料刷新进度" max={Math.max(1, state.total)} value={state.processed} className="h-2 w-full accent-primary" />
       {state.backupPath && <p className="break-all text-xs text-muted-foreground">本次资料库备份：<span className="select-text">{state.backupPath}</span></p>}
-      {pendingReview.length > 0 && <details open className="text-sm">
+      {pendingReview.length > 0 && <details data-disclosure open className="text-sm">
         <summary className="cursor-pointer font-medium">待确认（{pendingReview.length}）</summary>
         <p className="mt-2 text-xs text-muted-foreground">待确认也可能包含资料已更新、Bangumi ID 仍待匹配的作品。</p>
         <ul className="mt-2 max-h-72 space-y-2 overflow-y-auto">{pendingReview.map(outcomeItem)}</ul>
       </details>}
-      {failedItems.length > 0 && <details open className="text-sm">
+      {failedItems.length > 0 && <details data-disclosure open className="text-sm">
         <summary className="cursor-pointer font-medium">失败（{failedItems.length}）</summary>
         <ul className="mt-2 max-h-72 space-y-2 overflow-y-auto">{failedItems.map(outcomeItem)}</ul>
       </details>}

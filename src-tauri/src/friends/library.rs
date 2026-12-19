@@ -249,13 +249,14 @@ pub(super) struct Cache {
     generation: Option<u64>,
     attempted_generation: Option<u64>,
     next_attempt: Option<Instant>,
+    db_version: Option<(i64, i64, String)>,
 }
 
 fn managed_cover(path: &str, roots: &[PathBuf]) -> Option<PathBuf> {
     let path = Path::new(path).canonicalize().ok()?;
     roots
         .iter()
-        .any(|root| root.canonicalize().is_ok_and(|root| path.starts_with(root)))
+        .any(|root| path.starts_with(root))
         .then_some(path)
 }
 
@@ -265,6 +266,10 @@ fn prepare_entries(
     previous: &HashMap<i64, (String, Entry)>,
     roots: &[PathBuf],
 ) -> CmdResult<HashMap<i64, (String, Entry)>> {
+    let canon_roots: Vec<PathBuf> = roots
+        .iter()
+        .filter_map(|root| root.canonicalize().ok())
+        .collect();
     let hidden = config
         .hidden_game_ids
         .iter()
@@ -290,7 +295,7 @@ fn prepare_entries(
         let (effective_path, censored, crop) = cover_choice(&source);
         let path = effective_path
             .as_deref()
-            .and_then(|value| managed_cover(value, roots));
+            .and_then(|value| managed_cover(value, &canon_roots));
         let metadata = path
             .as_ref()
             .and_then(|p| std::fs::metadata(p).ok())
@@ -390,10 +395,14 @@ pub(super) fn share_cover(source: &Source, roots: &[PathBuf]) -> Option<String> 
     if source.custom_cover() {
         return None;
     }
+    let canon_roots: Vec<PathBuf> = roots
+        .iter()
+        .filter_map(|root| root.canonicalize().ok())
+        .collect();
     let (effective_path, censored, crop) = cover_choice(source);
     let path = effective_path
         .as_deref()
-        .and_then(|value| managed_cover(value, roots))?;
+        .and_then(|value| managed_cover(value, &canon_roots))?;
     std::fs::metadata(&path)
         .ok()
         .filter(|m| m.is_file() && m.len() <= 20 * 1024 * 1024)?;
@@ -493,28 +502,58 @@ async fn synchronize(
 ) -> CmdResult<Status> {
     let state = app.state::<runtime::FriendsState>();
     if !config.share_library {
-        let mut inner = state.inner.lock().await;
-        if !current(&inner, generation, id) {
-            return Ok(inner.status());
-        }
-        if cache.enabled != Some(false) || cache.generation != Some(generation) || force {
-            runtime::rpc(
-                &mut inner,
+        let should_sync = {
+            let inner = state.inner.lock().await;
+            if !current(&inner, generation, id) {
+                return Ok(inner.status());
+            }
+            cache.enabled != Some(false) || cache.generation != Some(generation) || force
+        };
+        if should_sync {
+            runtime::call_rpc(
+                &state,
                 "koipage_library_sync",
                 json!({"p_enabled":false,"p_games":[],"p_keys":[]}),
             )
             .await?;
         }
-        cache.enabled = Some(false);
-        cache.generation = Some(generation);
-        cache.entries.clear();
-        cache.published.clear();
-        inner.library_synced_at = None;
-        inner.library_error = None;
-        inner.library_pending = false;
+        let mut inner = state.inner.lock().await;
+        if current(&inner, generation, id) {
+            cache.enabled = Some(false);
+            cache.generation = Some(generation);
+            cache.db_version = None;
+            cache.entries.clear();
+            cache.published.clear();
+            inner.library_synced_at = None;
+            inner.library_error = None;
+            inner.library_pending = false;
+        }
         return Ok(inner.status());
     }
     let db = crate::commands::games::pool(app).await?;
+    let data_version: i64 = sqlx::query_scalar("PRAGMA data_version")
+        .fetch_one(&db)
+        .await
+        .unwrap_or(-1);
+    let (game_count, max_updated): (i64, String) = sqlx::query_as(
+        "SELECT COUNT(*), COALESCE(MAX(updated_at), '') FROM games",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap_or((0, String::new()));
+    let stamp = (data_version, game_count, max_updated);
+    if !force
+        && cache.enabled == Some(true)
+        && cache.generation == Some(generation)
+        && cache.db_version.as_ref() == Some(&stamp)
+    {
+        let mut inner = state.inner.lock().await;
+        if current(&inner, generation, id) {
+            inner.library_error = None;
+            inner.library_pending = false;
+        }
+        return Ok(inner.status());
+    }
     let sources = load_sources(&db).await?;
     let directory = crate::commands::resource_storage::root(app)?;
     let roots = vec![directory.join("covers"), directory.join("custom-covers")];
@@ -546,38 +585,50 @@ async fn synchronize(
         batches.push(Vec::new());
     }
     for batch in batches {
-        let mut inner = state.inner.lock().await;
-        // Metadata/image work runs without the identity lock. Discard its result if
-        // logout, a privacy change or an account switch happened in the meantime.
-        if state.stopping.load(std::sync::atomic::Ordering::SeqCst)
-            || !current(&inner, generation, id)
-            || !inner.config.share_library
         {
-            return Ok(inner.status());
+            let inner = state.inner.lock().await;
+            // Metadata/image work runs without the identity lock. Discard its result if
+            // logout, a privacy change or an account switch happened in the meantime.
+            if state.stopping.load(std::sync::atomic::Ordering::SeqCst)
+                || !current(&inner, generation, id)
+                || !inner.config.share_library
+            {
+                return Ok(inner.status());
+            }
         }
-        let response = runtime::rpc(
-            &mut inner,
+        let response = runtime::call_rpc(
+            &state,
             "koipage_library_sync",
             json!({"p_enabled":true,"p_games":batch,"p_keys":keys}),
         )
         .await?;
-        cache
-            .published
-            .retain(|key, _| keys.binary_search(key).is_ok());
-        for entry in &batch {
+        let status = {
+            let mut inner = state.inner.lock().await;
+            if !current(&inner, generation, id) {
+                return Ok(inner.status());
+            }
             cache
                 .published
-                .insert(entry.key.clone(), fingerprint(entry));
-        }
-        cache.enabled = Some(true);
-        cache.generation = Some(generation);
-        inner.library_synced_at = response["syncedAt"]
-            .as_f64()
-            .filter(|v| v.is_finite())
-            .map(|v| v as i64);
-        inner.library_error = None;
-        let _ = app.emit("friends-status-changed", inner.status());
+                .retain(|key, _| keys.binary_search(key).is_ok());
+            for entry in &batch {
+                cache
+                    .published
+                    .insert(entry.key.clone(), fingerprint(entry));
+            }
+            cache.enabled = Some(true);
+            cache.generation = Some(generation);
+            inner.library_synced_at = response["syncedAt"]
+                .as_f64()
+                .filter(|v| v.is_finite())
+                .map(|v| v as i64);
+            inner.library_error = None;
+            inner.status()
+        };
+        let _ = app.emit("friends-status-changed", status);
     }
+    cache.enabled = Some(true);
+    cache.generation = Some(generation);
+    cache.db_version = Some(stamp);
     let mut inner = state.inner.lock().await;
     if current(&inner, generation, id) {
         inner.library_error = None;

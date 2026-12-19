@@ -16,19 +16,19 @@ export function ScanSourceStep({
   setMaxDepth, runScan, roots, runScanAll, cancelScan,
 }: Props) {
   return (
-    <div className="space-y-4 p-5">
-      <div className="grid gap-3 sm:grid-cols-2">
+    <div className="flex grow flex-col gap-5 p-5">
+      <div className="grid flex-1 gap-3 sm:grid-cols-2">
         {(["play", "folder"] as const).map(icon => (
           <button type="button" key={icon} disabled={busy}
             onClick={icon === "play" ? pickExecutables : pickDirectory}
-            className="group flex items-center gap-4 rounded-xl border border-border bg-muted/20 p-5 text-left transition-colors hover:border-primary hover:bg-primary/5 focus-visible:ring-2 focus-visible:ring-primary">
+            className="group flex items-center justify-center gap-4 sm:flex-col sm:text-center rounded-xl border border-border bg-muted/20 p-5 text-left transition-colors hover:border-primary hover:bg-primary/5 focus-visible:ring-2 focus-visible:ring-primary">
             <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary group-hover:bg-primary group-hover:text-primary-foreground"><GeometryIcon name={icon} className="size-6" /></span>
             <span><strong className="block text-base">{icon === "play" ? "选择启动文件" : "扫描文件夹"}</strong>
             <span className="mt-1 block text-xs text-muted-foreground">{icon === "play" ? "可多选 .exe、.bat 或 .cmd" : "自动查找子目录中的游戏"}</span></span>
           </button>
         ))}
       </div>
-      <details open={!!defaultPath}>
+      <details data-disclosure open={!!defaultPath}>
         <summary className="mb-2 cursor-pointer text-xs text-muted-foreground">手动输入路径与扫描深度</summary>
       <div className="flex flex-wrap items-end gap-2">
         <label className="flex flex-1 flex-col gap-1.5">

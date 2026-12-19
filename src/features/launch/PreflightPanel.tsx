@@ -75,7 +75,7 @@ export function PreflightPanel({ gameId, open, onReport, revision = 0 }: { gameI
     <ul className="flex flex-col gap-1.5">
       {report.items.map(item => item.level === "info" ? (
         <li key={item.id}>
-          <details className="rounded-lg bg-muted/50 px-3 py-2 text-xs">
+          <details data-disclosure className="rounded-lg bg-muted/50 px-3 py-2 text-xs">
             <summary className="cursor-pointer font-medium">{item.title}</summary>
             {item.detail && <p className="mt-1 break-words text-muted-foreground">{item.detail}</p>}
             {item.fix && <p className="mt-1">{item.fix}</p>}

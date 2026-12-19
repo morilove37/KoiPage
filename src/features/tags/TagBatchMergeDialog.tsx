@@ -115,7 +115,7 @@ export function TagBatchMergeDialog({
             disabled={busy}
           />
         </Field>
-        <div role="radiogroup" aria-label={t("tags.batchMergeTargetLabel")} className="max-h-64 space-y-1 overflow-y-auto">
+        <div role="radiogroup" aria-label={t("tags.batchMergeTargetLabel")} className="h-[min(16rem,38vh)] space-y-1 overflow-y-auto [scrollbar-gutter:stable]">
           {visible.length === 0 ? (
             <p className="px-1 py-2 text-xs text-muted-foreground">{t("tags.batchMergeNoMatches")}</p>
           ) : visible.map((tag) => {

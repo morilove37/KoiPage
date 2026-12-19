@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "guide-overlay",
+  "description": "Minimal capability for the floating guide overlay window",
+  "windows": ["guide-overlay"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-close",
+    "core:window:allow-set-always-on-top",
+    "opener:default",
+    "dialog:default"
+  ]
+}

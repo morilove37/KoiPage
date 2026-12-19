@@ -214,7 +214,7 @@ export function CustomPatchSourcesDialog({
             </Button>
           </div>
 
-          <details className="rounded-md border border-border text-xs">
+          <details data-disclosure className="rounded-md border border-border text-xs">
             <summary className="cursor-pointer px-3 py-2 font-medium text-muted-foreground">
               {t('patches.manifestFormat')}
             </summary>

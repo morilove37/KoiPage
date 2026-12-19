@@ -204,6 +204,12 @@ export const GameCard = memo(function GameCard({
           </Badge>
         ) : null}
 
+        {/* Soft bottom scrim on hover so the corner controls stay legible on bright covers. */}
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 bottom-0 z-[2] h-1/4 bg-gradient-to-t from-black/35 to-transparent opacity-0 motion-safe:transition-opacity motion-safe:duration-200 group-hover:opacity-100"
+        />
+
         {!selectable ? (
           <CoverCensorButton
             gameId={game.id}

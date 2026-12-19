@@ -99,7 +99,7 @@ export function AccountDeletionSection() {
       {deletionPending ? <div className="mt-3 space-y-2">
         <Status tone="info">{t('settingsUi.accountDeletion.pending')}</Status>
         <Button disabled={busy} onClick={() => void removeAccount()}>{busy ? t('settingsUi.accountDeletion.confirming') : t('settingsUi.accountDeletion.retryConfirm')}</Button>
-        {account ? <details className="rounded-md border border-border p-3"><summary className="cursor-pointer text-sm">{t('settingsUi.accountDeletion.reauthSummary')}</summary>
+        {account ? <details data-disclosure className="rounded-md border border-border p-3"><summary className="cursor-pointer text-sm">{t('settingsUi.accountDeletion.reauthSummary')}</summary>
           <p className="mt-2 text-xs text-muted-foreground">{t('settingsUi.accountDeletion.reauthOnly', { username: account.username })}</p>
           <input type="password" autoComplete="current-password" aria-label={t('settingsUi.accountDeletion.reauthPasswordAria')} value={resumePassword} disabled={busy} onChange={event => setResumePassword(event.target.value)} className="mt-2 w-full rounded-md border border-input bg-background px-3 py-1.5 text-sm"/>
           <div className="mt-2"><Button disabled={busy || resumePassword.length < 12} onClick={() => void removeAccount(true)}>{t('settingsUi.accountDeletion.reauthConfirm')}</Button></div>

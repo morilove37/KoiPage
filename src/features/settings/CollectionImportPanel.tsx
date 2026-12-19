@@ -232,7 +232,7 @@ export function CollectionImportPanel() {
       </div>
 
       {source === 'bangumi' ? (
-        <div className="flex flex-wrap items-center gap-3">
+        <div key="bangumi" className="flex flex-wrap items-center gap-3 sm:min-h-16 motion-safe:animate-fade-in">
           <Button
             type="button"
             size="sm"
@@ -251,7 +251,7 @@ export function CollectionImportPanel() {
           )}
         </div>
       ) : (
-        <div className="grid gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
+        <div key="vndb" className="grid gap-3 sm:min-h-16 sm:grid-cols-[1fr_1fr_auto] sm:items-end motion-safe:animate-fade-in">
           <Field label={t("collectionImport.vndbUserID")} hint={t("collectionImport.eGU12345")}>
             <Input
               value={vndbUserId}
@@ -352,7 +352,7 @@ export function CollectionImportPanel() {
             </p>
           ) : null}
 
-          <div className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
+          <div className="h-[min(18rem,40vh)] space-y-1.5 overflow-y-auto [scrollbar-gutter:stable] pr-1">
             {visibleItems.length === 0 ? (
               <p className="py-6 text-center text-xs text-muted-foreground">
                 {hasActiveFilters

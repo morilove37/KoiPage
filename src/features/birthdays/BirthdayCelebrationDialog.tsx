@@ -63,14 +63,16 @@ function useCachedBirthdayCharacters() {
       setVisible(next);
       if (next) void refresh();
     };
-    const subscription = listen('birthdays-updated', () => { void refresh(); });
-    void subscription.then(remove => { if (!alive) remove(); }).catch(() => {});
+    let unlisten: (() => void) | undefined;
+    void listen('birthdays-updated', () => { if (alive) void refresh(); })
+      .then(remove => { if (alive) unlisten = remove; else remove(); })
+      .catch(() => {});
     void refresh();
     window.addEventListener('focus', wake);
     document.addEventListener('visibilitychange', wake);
     return () => {
       alive = false; sequence++;
-      void subscription.then(remove => remove()).catch(() => {});
+      unlisten?.();
       window.removeEventListener('focus', wake);
       document.removeEventListener('visibilitychange', wake);
     };

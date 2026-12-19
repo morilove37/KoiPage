@@ -27,9 +27,6 @@ export function loadLocale(): Promise<void> {
           const locale = isLocale(value) ? value : DEFAULT_LOCALE;
           useLocaleStore.setState({ loaded: true, locale });
           void ensureLocale(locale).catch(cause => console.warn("[i18n] locale chunk:", cause));
-          // 另一语种在后台预热，切换语言时无需等待网络/磁盘。
-          const other: Locale = locale === "en" ? "zh-CN" : "en";
-          void ensureLocale(other).catch(() => {});
         }
       })
       .catch(cause => {

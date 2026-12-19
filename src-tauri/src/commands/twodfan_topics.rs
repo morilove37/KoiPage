@@ -308,22 +308,25 @@ async fn run_autobind_sweep(app: &AppHandle) -> CmdResult<AutobindSweep> {
     .await?;
 
     let mut report = AutobindSweep { pending: ids.len(), ..Default::default() };
-    let mut first = true;
+    let mut hit_network = false;
     for game_id in ids {
-        if !first {
+        if hit_network {
             // Space the searches out: one per game back-to-back is exactly the
             // burst 2DFan answers with 429.
             tokio::time::sleep(SWEEP_PAUSE).await;
         }
-        first = false;
         let result = match autobind_one(&pool, game_id, false).await {
             Ok(result) => result,
             // A single game that vanished (or a SQLite hiccup) must not abort
             // the sweep for every other game.
-            Err(_) => continue,
+            Err(_) => {
+                hit_network = false;
+                continue;
+            }
         };
-        if result.subject_id.is_some() {
+        hit_network = if result.subject_id.is_some() {
             report.bound += 1;
+            true
         } else if result.transport_error {
             // A wall is site-wide, so remember it for the next launch too.
             sqlx::query(
@@ -338,9 +341,11 @@ async fn run_autobind_sweep(app: &AppHandle) -> CmdResult<AutobindSweep> {
             break;
         } else if result.reason.as_deref().is_some_and(|reason| reason.starts_with("最近一次")) {
             report.cooling += 1;
+            false
         } else {
             report.missed += 1;
-        }
+            true
+        };
     }
     Ok(report)
 }
@@ -467,42 +472,47 @@ pub struct MetadataRelation {
 /// exact-title comparison that metadata matching already uses. Titles alone are
 /// deliberately *not* fuzzy-matched here — a wrong jump would be worse than no
 /// jump at all.
-async fn library_game_for(
-    pool: &SqlitePool,
-    relation_id: &str,
-    title: &str,
-    original_title: Option<&str>,
-) -> CmdResult<Option<i64>> {
-    let by_id: Option<(i64,)> = sqlx::query_as("SELECT id FROM games WHERE vndb_id = ? LIMIT 1")
-        .bind(relation_id)
-        .fetch_optional(pool)
-        .await?;
-    if let Some((id,)) = by_id {
-        return Ok(Some(id));
+struct LibraryIndex {
+    by_vndb_id: std::collections::HashMap<String, i64>,
+    by_title: std::collections::HashMap<String, i64>,
+}
+
+impl LibraryIndex {
+    async fn load(pool: &SqlitePool) -> CmdResult<Self> {
+        let rows: Vec<(i64, Option<String>, String, Option<String>)> =
+            sqlx::query_as("SELECT id, vndb_id, title, original_title FROM games ORDER BY id")
+                .fetch_all(pool)
+                .await?;
+        let mut by_vndb_id = std::collections::HashMap::with_capacity(rows.len());
+        let mut by_title = std::collections::HashMap::with_capacity(rows.len() * 2);
+        for (id, vndb_id, title, original_title) in rows {
+            if let Some(vid) = vndb_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                by_vndb_id.entry(vid.to_string()).or_insert(id);
+            }
+            for candidate in [Some(title.as_str()), original_title.as_deref()].into_iter().flatten() {
+                let norm = matching::normalise(candidate);
+                if !norm.is_empty() {
+                    by_title.entry(norm).or_insert(id);
+                }
+            }
+        }
+        Ok(Self { by_vndb_id, by_title })
     }
 
-    let rows: Vec<(i64, String, Option<String>)> = sqlx::query_as("SELECT id, title, original_title FROM games")
-        .fetch_all(pool)
-        .await?;
-    let wanted = [Some(title), original_title]
-        .into_iter()
-        .flatten()
-        .map(matching::normalise)
-        .filter(|value| !value.is_empty())
-        .collect::<Vec<_>>();
-    if wanted.is_empty() {
-        return Ok(None);
+    fn find(&self, relation_id: &str, title: &str, original_title: Option<&str>) -> Option<i64> {
+        if let Some(&id) = self.by_vndb_id.get(relation_id.trim()) {
+            return Some(id);
+        }
+        for candidate in [Some(title), original_title].into_iter().flatten() {
+            let norm = matching::normalise(candidate);
+            if !norm.is_empty()
+                && let Some(&id) = self.by_title.get(&norm)
+            {
+                return Some(id);
+            }
+        }
+        None
     }
-    Ok(rows
-        .into_iter()
-        .find(|(_, game_title, game_original)| {
-            [Some(game_title.as_str()), game_original.as_deref()]
-                .into_iter()
-                .flatten()
-                .map(matching::normalise)
-                .any(|value| wanted.iter().any(|needle| *needle == value))
-        })
-        .map(|(id, _, _)| id))
 }
 
 /// Related works (sequels, prequels, fandiscs, ...) for one external id.
@@ -532,15 +542,21 @@ pub async fn metadata_relations(
     }
     let pool = pool(&app).await?;
     let relations = cached_relations(&pool, &external_id, refresh.unwrap_or(false)).await?;
+    let index = if relations.is_empty() {
+        LibraryIndex {
+            by_vndb_id: std::collections::HashMap::new(),
+            by_title: std::collections::HashMap::new(),
+        }
+    } else {
+        LibraryIndex::load(&pool).await?
+    };
     let mut out = Vec::with_capacity(relations.len());
     for relation in relations {
-        let library_game_id = library_game_for(
-            &pool,
+        let library_game_id = index.find(
             &relation.id,
             &relation.title,
             relation.original_title.as_deref(),
-        )
-        .await?;
+        );
         out.push(MetadataRelation {
             provider: "vndb".to_string(),
             external_id: relation.id,

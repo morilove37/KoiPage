@@ -191,6 +191,7 @@ pub async fn game_disk_usage_scan(
 
     let now = now_iso8601();
     let mut out = Vec::with_capacity(results.len());
+    let mut tx = super::util::begin_write(&db).await?;
     for (usage, path_opt) in results {
         if let (Some(bytes), Some(path)) = (usage.bytes, path_opt) {
             let entry = CachedDiskEntry {
@@ -204,12 +205,13 @@ pub async fn game_disk_usage_scan(
                 )
                 .bind(format!("{DISK_SETTING_PREFIX}{}", usage.game_id))
                 .bind(json)
-                .execute(&db)
+                .execute(&mut *tx)
                 .await;
             }
         }
         out.push(usage);
     }
+    tx.commit().await?;
     Ok(out)
 }
 

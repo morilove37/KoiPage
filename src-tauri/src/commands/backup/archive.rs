@@ -1,5 +1,6 @@
 use super::*;
 
+#[cfg(test)]
 pub(super) fn pack(manifest: &Manifest, payloads: &[Vec<u8>]) -> CmdResult<Vec<u8>> {
     let mut manifest = manifest.clone();
     if manifest.entries.is_empty() {
@@ -116,33 +117,113 @@ pub(super) fn read_optional_image(path: &Path) -> CmdResult<Option<Vec<u8>>> {
     validate_image(&bytes)?;
     Ok(Some(bytes))
 }
-/// Clear unavailable references in the export snapshot, never the live DB.
-async fn clear_missing_image(db: &SqlitePool, source: &str) -> CmdResult<()> {
-    sqlx::query("UPDATE games SET cover_path=NULL WHERE cover_path=?").bind(source).execute(db).await?;
-    let birthdays: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE name='birthday_characters'").fetch_one(db).await?;
-    if birthdays > 0 {
-        sqlx::query("UPDATE birthday_characters SET avatar_path=NULL WHERE avatar_path=?").bind(source).execute(db).await?;
-        sqlx::query("UPDATE birthday_characters SET override_avatar=NULL WHERE override_avatar=?").bind(source).execute(db).await?;
+/// Clear unavailable references in the export snapshot in one pass, never the live DB.
+async fn clear_missing_images(db: &SqlitePool, sources: &[String]) -> CmdResult<()> {
+    if sources.is_empty() {
+        return Ok(());
     }
-    sqlx::query("UPDATE settings SET value=NULL WHERE key='background_image_path' AND value=?").bind(source).execute(db).await?;
-    let prefs: Vec<(String, String)> = sqlx::query_as("SELECT key,value FROM settings WHERE (key GLOB 'game_cover:*' OR key GLOB 'society_logo:*') AND value IS NOT NULL").fetch_all(db).await?;
+    let sources_set: HashSet<&str> = sources.iter().map(String::as_str).collect();
+    let sources_json = serde_json::to_string(sources).map_err(error)?;
+    let mut tx = crate::commands::util::begin_write(db).await?;
+    sqlx::query("UPDATE games SET cover_path=NULL WHERE cover_path IN (SELECT value FROM json_each(?))")
+        .bind(&sources_json)
+        .execute(&mut *tx)
+        .await?;
+    let birthdays: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE name='birthday_characters'")
+        .fetch_one(&mut *tx)
+        .await?;
+    if birthdays > 0 {
+        sqlx::query("UPDATE birthday_characters SET avatar_path=NULL WHERE avatar_path IN (SELECT value FROM json_each(?))")
+            .bind(&sources_json)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("UPDATE birthday_characters SET override_avatar=NULL WHERE override_avatar IN (SELECT value FROM json_each(?))")
+            .bind(&sources_json)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query("UPDATE settings SET value=NULL WHERE key='background_image_path' AND value IN (SELECT value FROM json_each(?))")
+        .bind(&sources_json)
+        .execute(&mut *tx)
+        .await?;
+    let prefs: Vec<(String, String)> = sqlx::query_as("SELECT key,value FROM settings WHERE (key GLOB 'game_cover:*' OR key GLOB 'society_logo:*') AND value IS NOT NULL")
+        .fetch_all(&mut *tx)
+        .await?;
     for (key, raw) in prefs {
         if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&raw) {
             let mut changed = false;
             for field in ["customPath", "path"] {
-                if value.get(field).and_then(|v| v.as_str()).map(str::trim) == Some(source) {
-                    value[field] = serde_json::Value::Null; changed = true;
+                if value.get(field).and_then(|v| v.as_str()).map(str::trim).is_some_and(|s| sources_set.contains(s)) {
+                    value[field] = serde_json::Value::Null;
+                    changed = true;
                 }
             }
-            if value.get("crop").and_then(|v| v.get("path")).and_then(|v| v.as_str()) == Some(source) {
-                value["crop"] = serde_json::Value::Null; changed = true;
+            if value.get("crop").and_then(|v| v.get("path")).and_then(|v| v.as_str()).is_some_and(|s| sources_set.contains(s)) {
+                value["crop"] = serde_json::Value::Null;
+                changed = true;
             }
-            if changed { sqlx::query("UPDATE settings SET value=? WHERE key=?").bind(value.to_string()).bind(key).execute(db).await?; }
+            if changed {
+                sqlx::query("UPDATE settings SET value=? WHERE key=?")
+                    .bind(value.to_string())
+                    .bind(key)
+                    .execute(&mut *tx)
+                    .await?;
+            }
         }
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Stream archive header + payloads directly to `dest` without materializing a second full-archive buffer.
+fn write_archive_streaming(dest: &Path, manifest: &Manifest, payloads: &[Vec<u8>]) -> CmdResult<()> {
+    let json = serde_json::to_vec(manifest).map_err(error)?;
+    if json.len() > 16 * 1024 * 1024 || manifest.entries.len() > 100_000 {
+        return Err(error("备份文件或清单条目过多"));
+    }
+    let total_size = MAGIC.len() as u64 + 8 + json.len() as u64 + payloads.iter().map(|p| p.len() as u64).sum::<u64>();
+    if total_size > MAX_ARCHIVE {
+        return Err(error("备份超过 1 GB 限制"));
+    }
+    // Refuse overwriting an existing export, including a database path.
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dest)
+        .map_err(error)?;
+    let mut writer = std::io::BufWriter::with_capacity(64 * 1024, file);
+    let result = (|| -> std::io::Result<()> {
+        writer.write_all(MAGIC)?;
+        writer.write_all(&(json.len() as u64).to_le_bytes())?;
+        writer.write_all(&json)?;
+        for p in payloads {
+            writer.write_all(p)?;
+        }
+        writer.flush()?;
+        writer.get_ref().sync_all()
+    })();
+    if let Err(e) = result {
+        drop(writer);
+        let _ = fs::remove_file(dest);
+        return Err(error(e));
     }
     Ok(())
 }
+
 pub(super) async fn create_archive_with_saves(db: &SqlitePool, dest: &Path, temp_root: &Path, save_root: Option<&Path>) -> CmdResult<Manifest> {
+    Ok(create_archive_internal(db, dest, temp_root, save_root, false).await?.0)
+}
+pub(super) async fn create_archive_returning_db(db: &SqlitePool, dest: &Path, temp_root: &Path) -> CmdResult<(Manifest, Vec<u8>)> {
+    let (m, db_bytes) = create_archive_internal(db, dest, temp_root, None, true).await?;
+    Ok((m, db_bytes.unwrap_or_default()))
+}
+async fn create_archive_internal(
+    db: &SqlitePool,
+    dest: &Path,
+    temp_root: &Path,
+    save_root: Option<&Path>,
+    return_db_bytes: bool,
+) -> CmdResult<(Manifest, Option<Vec<u8>>)> {
     let tmp = TempDir::new(temp_root)?;
     let snapshot = tmp.0.join("database.sqlite");
     sqlx::query("VACUUM INTO ?")
@@ -160,24 +241,43 @@ pub(super) async fn create_archive_with_saves(db: &SqlitePool, dest: &Path, temp
             .fetch_one(&snap)
             .await?;
         let paths = references(&snap).await?;
-        let mut images = Vec::new();
-        let mut image_bytes = 0u64;
-        for source in paths {
+        for source in &paths {
             if source.starts_with("http:") || source.starts_with("https:") {
                 return Err(error(format!("图片尚未保存在本地：{source}，请先重新匹配封面")));
             }
-            match read_optional_image(Path::new(&source))? {
-                Some(bytes) => {
-                    image_bytes += bytes.len() as u64;
-                    if image_bytes + fs::metadata(&snapshot).map_err(error)?.len() > MAX_ARCHIVE { return Err(error("备份超过 1 GB 限制")); }
-                    images.push((source, bytes));
-                },
-                None => { clear_missing_image(&snap, &source).await?; m.skipped_images += 1; }
+        }
+        let snap_len = fs::metadata(&snapshot).map_err(error)?.len();
+        let (images, missing) = tauri::async_runtime::spawn_blocking(move || -> CmdResult<(Vec<(String, Vec<u8>)>, Vec<String>)> {
+            let mut images = Vec::new();
+            let mut missing = Vec::new();
+            let mut image_bytes = 0u64;
+            for source in paths {
+                match read_optional_image(Path::new(&source))? {
+                    Some(bytes) => {
+                        image_bytes += bytes.len() as u64;
+                        if image_bytes + snap_len > MAX_ARCHIVE {
+                            return Err(error("备份超过 1 GB 限制"));
+                        }
+                        images.push((source, bytes));
+                    }
+                    None => missing.push(source),
+                }
             }
+            Ok((images, missing))
+        })
+        .await
+        .map_err(|e| error(format!("读取备份图片线程异常：{e}")))??;
+        if !missing.is_empty() {
+            m.skipped_images = missing.len();
+            clear_missing_images(&snap, &missing).await?;
         }
         // Checkpoint snapshot edits before reading the database payload.
         sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)").execute(&snap).await?;
-        let mut payloads = vec![read_limited(&snapshot, MAX_ARCHIVE)?];
+        let snapshot_for_read = snapshot.clone();
+        let db_bytes = tauri::async_runtime::spawn_blocking(move || read_limited(&snapshot_for_read, MAX_ARCHIVE))
+            .await
+            .map_err(|e| error(format!("读取数据库快照线程异常：{e}")))??;
+        let mut payloads = vec![db_bytes];
         m.entries.push(Entry {
             path: "database.sqlite".into(),
             source: None,
@@ -204,7 +304,13 @@ pub(super) async fn create_archive_with_saves(db: &SqlitePool, dest: &Path, temp
             m.format_version = 2;
             m.includes_save_snapshots = true;
             let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM games").fetch_all(&snap).await?;
-            let (count, files) = crate::commands::save_backups::transfer_files(root, &ids, MAX_ARCHIVE.saturating_sub(total))?;
+            let root_owned = root.to_path_buf();
+            let remaining = MAX_ARCHIVE.saturating_sub(total);
+            let (count, files) = tauri::async_runtime::spawn_blocking(move || {
+                crate::commands::save_backups::transfer_files(&root_owned, &ids, remaining)
+            })
+            .await
+            .map_err(|e| error(format!("打包存档快照线程异常：{e}")))??;
             m.save_snapshots = count;
             for (path, bytes) in files {
                 m.save_bytes += bytes.len() as u64;
@@ -212,24 +318,19 @@ pub(super) async fn create_archive_with_saves(db: &SqlitePool, dest: &Path, temp
                 payloads.push(bytes);
             }
         }
-        let bytes = pack(&m, &payloads)?;
-        let output = tmp.0.join("archive.partial");
-        write_sync(&output, &bytes)?;
-        // Refuse overwriting an existing export, including a database path.
-        let mut destination = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(dest)
-            .map_err(error)?;
-        if let Err(e) = destination
-            .write_all(&bytes)
-            .and_then(|_| destination.sync_all())
-        {
-            drop(destination);
-            let _ = fs::remove_file(dest);
-            return Err(error(e));
-        }
-        Ok(m)
+        let dest_owned = dest.to_path_buf();
+        let manifest_clone = m.clone();
+        let returned_db = tauri::async_runtime::spawn_blocking(move || -> CmdResult<Option<Vec<u8>>> {
+            write_archive_streaming(&dest_owned, &manifest_clone, &payloads)?;
+            if return_db_bytes {
+                Ok(payloads.into_iter().next())
+            } else {
+                Ok(None)
+            }
+        })
+        .await
+        .map_err(|e| error(format!("写入备份文件线程异常：{e}")))??;
+        Ok((m, returned_db))
     }
     .await;
     snap.close().await;

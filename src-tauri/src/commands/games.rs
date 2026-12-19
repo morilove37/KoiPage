@@ -510,7 +510,7 @@ async fn create_game(pool: &Pool<Sqlite>, input: GameInput) -> CmdResult<Game> {
     let rating = validate_rating(input.rating)?;
     let now = now_iso8601();
 
-    let mut tx = pool.begin().await?;
+    let mut tx = begin_write(pool).await?;
 
     // Windows treats spelling and separator variations as the same folder.
     // Match the scanner's deduplication inside the write transaction too.
@@ -646,25 +646,62 @@ pub async fn game_update(app: AppHandle, id: i64, patch: GamePatch) -> CmdResult
 ///
 /// So instead of pulling every stored path into a `Vec<String>` and folding it
 /// in Rust, only rows that can possibly collide are materialised.
+fn needs_unicode_fallback(s: &str) -> bool {
+    s.chars().any(|c| {
+        !c.is_ascii()
+            && (c.is_whitespace()
+                || c.is_uppercase()
+                || c.is_lowercase()
+                || c.to_lowercase().ne(std::iter::once(c)))
+    })
+}
+
 async fn install_path_taken(
     conn: &mut sqlx::SqliteConnection,
     exclude_id: Option<i64>,
     target: &str,
     target_key: &str,
 ) -> CmdResult<bool> {
-    let rows: Vec<String> = sqlx::query_scalar(
-        "SELECT install_path FROM games \
-         WHERE id <> ?1 AND install_path <> '' AND ( \
-           lower(rtrim(replace(trim(install_path, ' ' || char(9) || char(10) || char(11) || char(12) || char(13)), '/', '\\'), '\\')) \
-             = lower(rtrim(replace(trim(?2, ' ' || char(9) || char(10) || char(11) || char(12) || char(13)), '/', '\\'), '\\')) \
-           OR length(CAST(install_path AS BLOB)) <> length(install_path) \
-           OR length(CAST(?2 AS BLOB)) <> length(?2) \
-         )",
+    let excluded = exclude_id.unwrap_or(i64::MIN);
+    // Fast path: exact match uses the UNIQUE index `idx_games_install_path`.
+    let exact: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM games WHERE install_path = ?1 AND id <> ?2 LIMIT 1",
     )
-    .bind(exclude_id.unwrap_or(i64::MIN))
     .bind(target)
-    .fetch_all(conn)
+    .bind(excluded)
+    .fetch_optional(&mut *conn)
     .await?;
+    if exact.is_some() {
+        return Ok(true);
+    }
+    // Only fall back to scanning non-ASCII stored rows when the target itself
+    // contains non-ASCII whitespace or cased characters (CJK ideographs/kana
+    // have no case folding and are handled accurately by the normalized query).
+    let rows: Vec<String> = if needs_unicode_fallback(target) {
+        sqlx::query_scalar(
+            "SELECT install_path FROM games \
+             WHERE id <> ?1 AND install_path <> '' AND ( \
+               lower(rtrim(replace(trim(install_path, ' ' || char(9) || char(10) || char(11) || char(12) || char(13)), '/', '\\'), '\\')) \
+                 = lower(rtrim(replace(trim(?2, ' ' || char(9) || char(10) || char(11) || char(12) || char(13)), '/', '\\'), '\\')) \
+               OR length(CAST(install_path AS BLOB)) <> length(install_path) \
+             )",
+        )
+        .bind(excluded)
+        .bind(target)
+        .fetch_all(conn)
+        .await?
+    } else {
+        sqlx::query_scalar(
+            "SELECT install_path FROM games \
+             WHERE id <> ?1 AND install_path <> '' AND \
+               lower(rtrim(replace(trim(install_path, ' ' || char(9) || char(10) || char(11) || char(12) || char(13)), '/', '\\'), '\\')) \
+                 = lower(rtrim(replace(trim(?2, ' ' || char(9) || char(10) || char(11) || char(12) || char(13)), '/', '\\'), '\\'))",
+        )
+        .bind(excluded)
+        .bind(target)
+        .fetch_all(conn)
+        .await?
+    };
     Ok(rows.iter().any(|path| install_path_key(path) == target_key))
 }
 
@@ -683,7 +720,7 @@ async fn update_game(pool: &Pool<Sqlite>, id: i64, patch: GamePatch) -> CmdResul
         None => None,
     };
 
-    let mut tx = pool.begin().await?;
+    let mut tx = begin_write(pool).await?;
 
     let install_path: Option<String> = match patch.install_path.as_deref() {
         Some(install_path) => {
@@ -812,15 +849,38 @@ async fn update_game(pool: &Pool<Sqlite>, id: i64, patch: GamePatch) -> CmdResul
     tx.commit().await?;
     fetch_game(pool, id).await
 }
+fn cleanup_deleted_game_dirs(app: &AppHandle, deleted_ids: &[i64]) {
+    if deleted_ids.is_empty() {
+        return;
+    }
+    let Ok(resource_root) = super::resource_storage::root(app) else {
+        return;
+    };
+    let ids = deleted_ids.to_vec();
+    tauri::async_runtime::spawn_blocking(move || {
+        for id in ids {
+            let _ = std::fs::remove_dir_all(resource_root.join("screenshots").join(id.to_string()));
+            let _ = std::fs::remove_dir_all(
+                resource_root.join("patches").join("backups").join(format!("game_{id}")),
+            );
+            let _ = std::fs::remove_dir_all(
+                resource_root.join("patches").join("snapshots").join(format!("game_{id}")),
+            );
+        }
+    });
+}
+
 /// `game_delete` — removes the game; tags/sessions cascade away.
 #[tauri::command]
 pub async fn game_delete(app: AppHandle, id: i64) -> CmdResult<()> {
     let pool = pool(&app).await?;
-    delete_game_by_id(&pool, id).await
+    delete_game_by_id(&pool, id).await?;
+    cleanup_deleted_game_dirs(&app, &[id]);
+    Ok(())
 }
 
 async fn delete_game_by_id(pool: &Pool<Sqlite>, id: i64) -> CmdResult<()> {
-    let mut tx = pool.begin().await?;
+    let mut tx = begin_write(pool).await?;
     let result = sqlx::query("DELETE FROM games WHERE id = ?")
         .bind(id)
         .execute(&mut *tx)
@@ -864,30 +924,117 @@ pub async fn games_delete(app: AppHandle, ids: Vec<i64>) -> CmdResult<DeleteGame
         });
     }
 
-    let mut tx = pool.begin().await?;
-    let mut missing: Vec<i64> = Vec::new();
+    let ids_json = serde_json::to_string(&unique)
+        .map_err(|e| CmdError(format!("ID 列表序列化失败：{e}")))?;
 
-    for id in &unique {
-        let result = sqlx::query("DELETE FROM games WHERE id = ?")
-            .bind(id)
+    let mut tx = begin_write(&pool).await?;
+    let deleted_ids: Vec<i64> = sqlx::query_scalar(
+        "DELETE FROM games WHERE id IN (SELECT CAST(value AS INTEGER) FROM json_each(?)) RETURNING id",
+    )
+    .bind(&ids_json)
+    .fetch_all(&mut *tx)
+    .await?;
+    let deleted_set: std::collections::HashSet<i64> = deleted_ids.iter().copied().collect();
+    // Keep explicit archived-key cleanup for DBs opened before migration 17 trigger or tests.
+    for id in &deleted_ids {
+        sqlx::query("DELETE FROM settings WHERE key = ?")
+            .bind(format!("game_archived:{id}"))
             .execute(&mut *tx)
             .await?;
-        if result.rows_affected() == 0 {
-            missing.push(*id);
-        } else {
-            sqlx::query("DELETE FROM settings WHERE key = ?")
-                .bind(format!("game_archived:{id}"))
-                .execute(&mut *tx)
-                .await?;
-        }
     }
-
     tx.commit().await?;
+
+    cleanup_deleted_game_dirs(&app, &deleted_ids);
+
+    let missing: Vec<i64> = unique
+        .into_iter()
+        .filter(|id| !deleted_set.contains(id))
+        .collect();
 
     Ok(DeleteGamesResult {
         requested,
-        deleted: unique.len() - missing.len(),
+        deleted: deleted_ids.len(),
         missing,
+    })
+}
+
+/// `archived_game_ids` — return all game IDs marked as archived.
+#[tauri::command]
+pub async fn archived_game_ids(app: AppHandle) -> CmdResult<Vec<i64>> {
+    let pool = pool(&app).await?;
+    let keys: Vec<String> = sqlx::query_scalar(
+        "SELECT key FROM settings WHERE key LIKE 'game_archived:%' AND value = 'true'",
+    )
+    .fetch_all(&pool)
+    .await?;
+    let mut ids: Vec<i64> = keys
+        .into_iter()
+        .filter_map(|k| k.strip_prefix("game_archived:")?.parse::<i64>().ok())
+        .collect();
+    ids.sort_unstable();
+    Ok(ids)
+}
+
+/// `games_search_note_ids` — return game IDs whose notes match `query`.
+#[tauri::command]
+pub async fn games_search_note_ids(app: AppHandle, query: String) -> CmdResult<Vec<i64>> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let pool = pool(&app).await?;
+    let pattern = format!("%{}%", super::escape_like(trimmed));
+    let ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM games WHERE notes IS NOT NULL AND notes LIKE ? ESCAPE '\\' ORDER BY id",
+    )
+    .bind(pattern)
+    .fetch_all(&pool)
+    .await?;
+    Ok(ids)
+}
+
+/// Fast tab badge counts for a single game detail view.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameTabCounts {
+    pub patches: i64,
+    pub saves: i64,
+    pub media: i64,
+    pub routes_total: i64,
+    pub routes_done: i64,
+    pub screenshots: i64,
+}
+
+/// `game_tab_counts` — aggregate tab badge counts using SQL counts and metadata-only save check.
+#[tauri::command]
+pub async fn game_tab_counts(app: AppHandle, game_id: i64) -> CmdResult<GameTabCounts> {
+    let pool = pool(&app).await?;
+    let row: (i64, i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT \
+           (SELECT COUNT(*) FROM game_patches WHERE game_id = ?1), \
+           (SELECT COUNT(*) FROM game_media WHERE game_id = ?1), \
+           (SELECT COUNT(*) FROM route_progress WHERE game_id = ?1), \
+           (SELECT COUNT(*) FROM route_progress WHERE game_id = ?1 AND achieved_at IS NOT NULL AND achieved_at <> ''), \
+           (SELECT COUNT(*) FROM game_screenshots WHERE game_id = ?1)",
+    )
+    .bind(game_id)
+    .fetch_one(&pool)
+    .await?;
+    let save_dir = super::save_backups::storage_root(&app)
+        .await?
+        .join(game_id.to_string());
+    let saves = tauri::async_runtime::spawn_blocking(move || {
+        super::save_backups::count_snapshots(&save_dir)
+    })
+    .await
+    .map_err(|e| CmdError(format!("统计存档数量失败：{e}")))?;
+    Ok(GameTabCounts {
+        patches: row.0,
+        saves,
+        media: row.1,
+        routes_total: row.2,
+        routes_done: row.3,
+        screenshots: row.4,
     })
 }
 

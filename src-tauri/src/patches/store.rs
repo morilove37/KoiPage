@@ -106,7 +106,7 @@ impl FullPatchRow {
     }
 }
 
-#[derive(sqlx::FromRow)]
+#[derive(Clone, sqlx::FromRow)]
 pub struct FullPatchFileRow {
     pub id: i64,
     pub patch_id: String,

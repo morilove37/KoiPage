@@ -3,7 +3,7 @@ import { useTranslate } from "@/lib/i18n";
  * 「补丁」分区：已安装补丁管理、本地安装向导（覆盖/差分/独立安装程序）与在线补丁查找。
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { errorMessage } from '@/features/io/io';
 import { patchList } from '@/features/patches/api';
 import { CustomPatchSourcesDialog } from '@/features/patches/CustomPatchSourcesDialog';
@@ -28,23 +28,35 @@ export function PatchesTab({ game, onGameUpdated }: PatchesTabProps) {
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [finderRevision, setFinderRevision] = useState(0);
 
+  const tRef = useRef(t);
+  tRef.current = t;
+  const loadSeq = useRef(0);
+  const aliveRef = useRef(true);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => { aliveRef.current = false; };
+  }, []);
+
   const loadPatches = useCallback(async () => {
+    const requestId = ++loadSeq.current;
     setLoading(true);
     setError(null);
     try {
       const list = await patchList(game.id);
+      if (!aliveRef.current || requestId !== loadSeq.current) return;
       setPatches(list);
     } catch (cause) {
+      if (!aliveRef.current || requestId !== loadSeq.current) return;
       const msg = errorMessage(cause);
       if (msg.includes('not found') || msg.includes('no such table')) {
-        setError(t("patches.yourKoiPageDesktopBuildIsOutdated", { count: msg }));
+        setError(tRef.current("patches.yourKoiPageDesktopBuildIsOutdated", { count: msg }));
       } else {
         setError(msg);
       }
     } finally {
-      setLoading(false);
+      if (aliveRef.current && requestId === loadSeq.current) setLoading(false);
     }
-  }, [game.id, t]);
+  }, [game.id]);
 
   useEffect(() => {
     void loadPatches();

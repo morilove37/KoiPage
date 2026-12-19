@@ -1,3 +1,5 @@
+import { useCardOrder } from "./useCardOrder";
+import { HomeDragTip } from "./HomeDragTip";
 import { ToastNotice } from "@/components/Toast";
 import { formatDateTime } from "../../lib/date-format.ts";
 /**
@@ -22,7 +24,8 @@ import { CoverImage } from "@/components/ui/cover-image";
 import { GeometryIcon } from "@/components/ui/geometry-icon";
 import { useGameLauncher } from "@/features/launch/useGameLauncher";
 import { useGameProcess } from "@/features/launch/useGameProcess";
-import { ensureLibraryData, refreshLibraryData, useLibraryDataStore } from "@/features/library/data-store";
+import { ensureLibraryData, refreshLibraryData, upsertCachedGame, useLibraryDataStore } from "@/features/library/data-store";
+import { gameGet } from "@/lib/db";
 import { useStatusLabel } from "@/features/i18n/status-label";
 import { useTranslate } from "@/lib/i18n";
 import { useLocalizedTags } from "@/lib/localization";
@@ -35,15 +38,16 @@ import "./home-cards.css";
 import { LibraryProgress, WaitingShelf } from "./LibraryCards";
 import { PlayTimeChart } from "./PlayTimeChart";
 import { RecentPlayHistory } from "./RecentPlayHistory";
+import { MonthSnapshotCard, ResumeCard, ReviveCard, WeeklyGoalCard, useHomeSessions } from "./HomeInsightCards";
 import { BirthdayCard } from "@/features/birthdays/BirthdayCard";
 import { FriendPicksCard } from "./FriendPicksCard";
-import { RecommendDialog } from "./RecommendDialog";
 import { refreshQueuedGameIds, useQueuedGameIds } from "@/features/backlog/queue-store";
 import { homeCards, homeCardPreferencesKey, readHiddenHomeCards } from "./card-preferences";
 import type { HomeCardId } from "./card-preferences";
 import { HOME_SELECTOR_LIMIT, homeOverview } from "./home-overview";
 
 const LaunchDialog = lazy(() => import("@/features/launch/LaunchDialog"));
+const RecommendDialog = lazy(() => import("./RecommendDialog").then(module => ({ default: module.RecommendDialog })));
 
 /**
  * 卡片名在 `card-preferences.ts` 里是硬编码中文的模块级常量（那个文件不在本次改动范围），
@@ -61,6 +65,10 @@ const HOME_CARD_KEYS: Record<HomeCardId, string> = {
   birthdays: "home.cardBirthdays",
   waiting: "home.cardWaiting",
   progress: "home.cardProgress",
+  goal: "home.cardGoal",
+  resume: "home.cardResume",
+  revive: "home.cardRevive",
+  snapshot: "home.cardSnapshot",
 };
 
 function timestamp(value: string | null): number {
@@ -264,6 +272,106 @@ function HeroGame({ game, tags, lastPlayedId, active, onLaunch }: {
   );
 }
 
+function HeroCarousel({
+  orderedGames,
+  totalOrderedCount,
+  gameTags,
+  lastPlayedId,
+  dataRevision,
+  onLaunch,
+}: {
+  orderedGames: Game[];
+  totalOrderedCount: number;
+  gameTags: ReadonlyMap<number, Tag[]>;
+  lastPlayedId: number | undefined;
+  dataRevision: number;
+  onLaunch: (game: Game) => void;
+}) {
+  const t = useTranslate();
+  const [selection, setSelection] = useState<Selection>(INITIAL_SELECTION);
+
+  // Drop a selection whose game disappeared instead of rendering a stale hero.
+  useEffect(() => {
+    if (dataRevision === 0) return;
+    setSelection(state => state.id === null || orderedGames.some(game => game.id === state.id)
+      ? state
+      : { ...state, id: null, previousId: null, revision: state.revision + 1 });
+  }, [dataRevision, orderedGames]);
+
+  useEffect(() => {
+    if (selection.previousId === null) return;
+    const revision = selection.revision;
+    const timer = window.setTimeout(() => {
+      setSelection(state => state.revision === revision ? { ...state, previousId: null } : state);
+    }, 360);
+    return () => window.clearTimeout(timer);
+  }, [selection.previousId, selection.revision]);
+
+  const move = (direction: 1 | -1) => {
+    if (orderedGames.length < 2) return;
+    setSelection(state => {
+      const index = Math.max(0, orderedGames.findIndex(game => game.id === state.id));
+      const next = (index + direction + orderedGames.length) % orderedGames.length;
+      return { id: orderedGames[next].id, previousId: orderedGames[index].id, direction, revision: state.revision + 1 };
+    });
+  };
+
+  const selectGame = (index: number) => {
+    const target = orderedGames[index];
+    if (!target) return;
+    setSelection(state => {
+      const from = Math.max(0, orderedGames.findIndex(game => game.id === state.id));
+      if (orderedGames[from].id === target.id) return state;
+      return { id: target.id, previousId: orderedGames[from].id, direction: index > from ? 1 : -1, revision: state.revision + 1 };
+    });
+  };
+
+  const currentIndex = Math.max(0, orderedGames.findIndex(game => game.id === selection.id));
+  const current = orderedGames[currentIndex];
+  const previous = orderedGames.find(game => game.id === selection.previousId);
+  if (!current) return null;
+
+  return (
+    <section
+      className="home-hero relative overflow-hidden rounded-xl border border-border bg-slate-950 shadow-sm"
+      aria-label={t("home.heroAria")}
+      tabIndex={0}
+      onKeyDown={event => {
+        if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+          event.preventDefault();
+          move(event.key === "ArrowRight" ? 1 : -1);
+        }
+      }}
+      style={{ "--home-slide-direction": selection.direction } as CSSProperties}
+    >
+      {previous && previous.id !== current.id ? (
+        <div key={`previous-${selection.revision}`} aria-hidden="true" className="home-hero-slide home-hero-slide-out pointer-events-none absolute inset-0">
+          <HeroGame game={previous} tags={gameTags.get(previous.id) ?? []} lastPlayedId={lastPlayedId} active={false} />
+        </div>
+      ) : null}
+      <div key={`${current.id}-${selection.revision}`} id="home-game-panel" role="tabpanel" aria-labelledby={`home-game-tab-${current.id}`} className={`home-hero-slide absolute inset-0${selection.revision > 0 ? " home-hero-slide-in" : ""}`} data-home-game-id={current.id}>
+        <HeroGame game={current} tags={gameTags.get(current.id) ?? []} lastPlayedId={lastPlayedId} active onLaunch={() => onLaunch(current)} />
+      </div>
+      <div className="home-game-picker">
+        <GameSelector games={orderedGames} currentIndex={currentIndex} onSelect={selectGame} onMove={move} />
+      </div>
+      <div className="absolute bottom-4 left-6 right-6 z-10 flex items-center justify-between gap-4 lg:left-8 lg:right-8">
+        <div className="flex items-center gap-3 text-xs text-white/65">
+          <span aria-live="polite" aria-atomic="true">{currentIndex + 1} / {orderedGames.length}</span>
+          <div aria-hidden="true" className="h-0.5 w-20 overflow-hidden rounded-full bg-white/20">
+            <div className="h-full w-full origin-left bg-white/80 transition-transform duration-300" style={{ transform: `scaleX(${(currentIndex + 1) / orderedGames.length})` }} />
+          </div>
+        </div>
+        {totalOrderedCount > orderedGames.length ? (
+          <Link to="/library" className="inline-flex items-center gap-1 rounded-full border border-white/25 bg-white/10 px-3 py-1.5 text-xs font-medium text-white/85 transition-colors hover:bg-white/20 hover:text-white">
+            {t("home.viewAllGames")}<GeometryIcon name="arrow-left" className="size-3.5 rotate-180" />
+          </Link>
+        ) : null}
+      </div>
+    </section>
+  );
+}
+
 export default function HomePage() {
   const t = useTranslate();
   const navigate = useNavigate();
@@ -283,10 +391,10 @@ export default function HomePage() {
   const error = useLibraryDataStore(state => state.error);
   const dataRevision = useLibraryDataStore(state => state.revision);
   const [friendRefresh, setFriendRefresh] = useState(0);
-  const [selection, setSelection] = useState<Selection>(INITIAL_SELECTION);
   const [dragging, setDragging] = useState(false);
   const [customizing, setCustomizing] = useState(false);
   const [recommendOpen, setRecommendOpen] = useState(false);
+  const [dragSignal, setDragSignal] = useState(0);
   const queuedIds = useQueuedGameIds();
   const [hiddenCards, setHiddenCards] = useState<HomeCardId[]>(() => {
     try { return readHiddenHomeCards(localStorage.getItem(homeCardPreferencesKey)); }
@@ -335,15 +443,6 @@ export default function HomePage() {
     void refreshCachedStats().catch(cause => console.warn("[home] refresh stats:", cause));
   }, [loaded, stats, refreshCachedStats]);
 
-  // Drop a selection whose game disappeared (deleted from 游戏库, or filtered
-  // away by a refresh) instead of rendering a stale hero.
-  useEffect(() => {
-    if (dataRevision === 0) return;
-    setSelection(state => state.id === null || games.some(game => game.id === state.id)
-      ? state
-      : { ...state, id: null, previousId: null, revision: state.revision + 1 });
-  }, [dataRevision, games]);
-
   /**
    * Refetch when play sessions changed. The cached rows stay on screen while
    * the new ones load, so returning to 首页 never shows the shimmer again.
@@ -358,12 +457,28 @@ export default function HomePage() {
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | undefined;
-    void listen("game-exited", () => { void refreshLibraryData(); }).then(remove => {
+    void listen<{ gameId?: number } | null>("game-exited", ({ payload }) => {
+      if (disposed) return;
+      const gameId = typeof payload?.gameId === "number" ? payload.gameId : null;
+      if (gameId === null) {
+        void refreshLibraryData();
+        return;
+      }
+      void gameGet(gameId)
+        .then(detail => {
+          if (disposed) return;
+          upsertCachedGame(detail);
+          return refreshCachedStats();
+        })
+        .catch(() => {
+          if (!disposed) void refreshLibraryData();
+        });
+    }).then(remove => {
       if (disposed) remove();
       else unlisten = remove;
     }).catch(cause => console.warn("[home] game-exited listener:", cause));
     return () => { disposed = true; unlisten?.(); };
-  }, []);
+  }, [refreshCachedStats]);
 
   // A recent play always leads; unplayed games follow by import date.
   const allOrderedGames = useMemo(() => [...games].sort((a, b) =>
@@ -375,9 +490,6 @@ export default function HomePage() {
   // 限制在 N 项内，其余作品通过「查看全部」进入游戏库，大库时不再挂载全库封面。
   const orderedGames = useMemo(() => allOrderedGames.slice(0, HOME_SELECTOR_LIMIT), [allOrderedGames]);
   const lastPlayedId = orderedGames.find(game => timestamp(game.lastPlayedAt) > 0)?.id;
-  const currentIndex = Math.max(0, orderedGames.findIndex(game => game.id === selection.id));
-  const current = orderedGames[currentIndex];
-  const previous = orderedGames.find(game => game.id === selection.previousId);
   const gameTags = useMemo(() => {
     const byId = new Map(tags.map(tag => [tag.id, tag]));
     const map = new Map<number, Tag[]>();
@@ -392,34 +504,6 @@ export default function HomePage() {
     return map;
   }, [tags, links]);
 
-  useEffect(() => {
-    if (selection.previousId === null) return;
-    const revision = selection.revision;
-    const timer = window.setTimeout(() => {
-      setSelection(state => state.revision === revision ? { ...state, previousId: null } : state);
-    }, 360);
-    return () => window.clearTimeout(timer);
-  }, [selection.previousId, selection.revision]);
-
-  const move = (direction: 1 | -1) => {
-    if (orderedGames.length < 2) return;
-    setSelection(state => {
-      const index = Math.max(0, orderedGames.findIndex(game => game.id === state.id));
-      const next = (index + direction + orderedGames.length) % orderedGames.length;
-      return { id: orderedGames[next].id, previousId: orderedGames[index].id, direction, revision: state.revision + 1 };
-    });
-  };
-
-  const selectGame = (index: number) => {
-    const target = orderedGames[index];
-    if (!target) return;
-    setSelection(state => {
-      const from = Math.max(0, orderedGames.findIndex(game => game.id === state.id));
-      if (orderedGames[from].id === target.id) return state;
-      return { id: target.id, previousId: orderedGames[from].id, direction: index > from ? 1 : -1, revision: state.revision + 1 };
-    });
-  };
-
   const waitingGames = useMemo(() => games
     .filter(game => game.status === "unplayed" || game.status === "wishlist")
     .sort((a, b) => b.favorite - a.favorite || timestamp(b.createdAt) - timestamp(a.createdAt) || b.id - a.id), [games]);
@@ -428,11 +512,33 @@ export default function HomePage() {
     () => GAME_STATUSES.map(status => ({ status, count: overview.counts[status] })),
     [overview],
   );
-  const leftCards = visible("recent") || visible("statistics");
-  const rightCards = visible("friends") || visible("birthdays") || visible("waiting") || visible("progress");
+  const sessionKey = String(playTimeRevision);
+  const insightSessions = useHomeSessions(sessionKey);
+  const sorting = useCardOrder(() => setDragSignal(count => count + 1));
+  const visibleOverviewCount = overview.total > 0
+    ? (["total", "playing", "completed", "upNext"] as const).filter(visible).length
+    : 0;
+  const visiblePanelCount = overview.total > 0 || games.length > 0
+    ? sorting.order.slice(4).filter(visible).length
+    : 0;
+  const hasDraggableCards = visibleOverviewCount >= 2 || visiblePanelCount >= 2;
+  const panels: Partial<Record<HomeCardId, React.ReactNode>> = {
+    goal: <WeeklyGoalCard sessions={insightSessions.sessions} now={insightSessions.now} />,
+    snapshot: <MonthSnapshotCard games={games} tags={tags} links={links} sessions={insightSessions.sessions} now={insightSessions.now} />,
+    recent: <RecentPlayHistory games={games} refreshKey={sessionKey} />,
+    statistics: <PlayTimeChart games={games} refreshKey={sessionKey} overviewData={insightSessions} />,
+    resume: <ResumeCard games={games} />,
+    revive: <ReviveCard games={games} />,
+    progress: <LibraryProgress counts={statusCounts} />,
+    waiting: <WaitingShelf games={waitingGames} />,
+    friends: <FriendPicksCard games={games} refreshKey={friendRefresh} />,
+    birthdays: <BirthdayCard games={games} />,
+  };
+  const renderPanel = (id: HomeCardId) => visible(id)
+    ? <div className="home-slot" data-home-card={id} key={id}>{panels[id]}</div> : null;
 
   return (
-    <div className="flex flex-col gap-4 px-4 py-3" data-home-page>
+    <div className="flex flex-col gap-4 px-4 py-3" data-home-page onPointerDown={sorting.start}>
       <header className="page-header -mx-4 -mt-3 -mb-2 flex flex-wrap items-center justify-between gap-3 px-4 pt-3 pb-2">
         <div>
           <h1 className="text-lg font-semibold tracking-tight">{t("home.title")}</h1>
@@ -463,44 +569,15 @@ export default function HomePage() {
 
       {!visible("hero") ? null : loading && games.length === 0 ? (
         <div role="status" aria-label={t("home.loadingAria")} className="home-hero shimmer rounded-xl border border-border" />
-      ) : current ? (
-        <section
-          className="home-hero relative overflow-hidden rounded-xl border border-border bg-slate-950 shadow-sm"
-          aria-label={t("home.heroAria")}
-          tabIndex={0}
-          onKeyDown={event => {
-            if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-              event.preventDefault();
-              move(event.key === "ArrowRight" ? 1 : -1);
-            }
-          }}
-          style={{ "--home-slide-direction": selection.direction } as CSSProperties}
-        >
-          {previous && previous.id !== current.id ? (
-            <div key={`previous-${selection.revision}`} aria-hidden="true" className="home-hero-slide home-hero-slide-out pointer-events-none absolute inset-0">
-              <HeroGame game={previous} tags={gameTags.get(previous.id) ?? []} lastPlayedId={lastPlayedId} active={false} />
-            </div>
-          ) : null}
-          <div key={`${current.id}-${selection.revision}`} id="home-game-panel" role="tabpanel" aria-labelledby={`home-game-tab-${current.id}`} className={`home-hero-slide absolute inset-0${selection.revision > 0 ? " home-hero-slide-in" : ""}`} data-home-game-id={current.id}>
-            <HeroGame game={current} tags={gameTags.get(current.id) ?? []} lastPlayedId={lastPlayedId} active onLaunch={() => void launcher.launch(current)} />
-          </div>
-          <div className="home-game-picker">
-            <GameSelector games={orderedGames} currentIndex={currentIndex} onSelect={selectGame} onMove={move} />
-          </div>
-          <div className="absolute bottom-4 left-6 right-6 z-10 flex items-center justify-between gap-4 lg:left-8 lg:right-8">
-            <div className="flex items-center gap-3 text-xs text-white/65">
-              <span aria-live="polite" aria-atomic="true">{currentIndex + 1} / {orderedGames.length}</span>
-              <div aria-hidden="true" className="h-0.5 w-20 overflow-hidden rounded-full bg-white/20">
-                <div className="h-full bg-white/80 transition-[width] duration-300" style={{ width: `${((currentIndex + 1) / orderedGames.length) * 100}%` }} />
-              </div>
-            </div>
-            {allOrderedGames.length > orderedGames.length ? (
-              <Link to="/library" className="inline-flex items-center gap-1 rounded-full border border-white/25 bg-white/10 px-3 py-1.5 text-xs font-medium text-white/85 transition-colors hover:bg-white/20 hover:text-white">
-                {t("home.viewAllGames")}<GeometryIcon name="arrow-left" className="size-3.5 rotate-180" />
-              </Link>
-            ) : null}
-          </div>
-        </section>
+      ) : orderedGames.length > 0 ? (
+        <HeroCarousel
+          orderedGames={orderedGames}
+          totalOrderedCount={allOrderedGames.length}
+          gameTags={gameTags}
+          lastPlayedId={lastPlayedId}
+          dataRevision={dataRevision}
+          onLaunch={game => void launcher.launch(game)}
+        />
       ) : !error ? (
         <EmptyState title={t("home.emptyTitle")} description={t("home.emptyPrompt")} action={<Link to="/library" className="text-sm font-medium text-primary underline-offset-4 hover:underline">{t("home.emptyAction")}</Link>} />
       ) : null}
@@ -512,8 +589,8 @@ export default function HomePage() {
             { id: "playing", icon: "play", label: t("home.statPlaying"), value: t("home.countGames", { count: overview.counts.playing }), hint: t("home.statPlayingHint"), status:'playing' },
             { id: "completed", icon: "check", label: t("home.statCompleted"), value: t("home.countGames", { count: overview.completed }), hint: t("home.statCompletedHint", { percent: overview.completionRate }), status:'completed' },
             { id: "upNext", icon: "bookmark", label: t("home.statUpNext"), value: t("home.countGames", { count: overview.waiting }), hint: t("home.statUpNextHint"), status:'waiting' },
-          ] as const).filter(stat => visible(stat.id)).map(stat => (
-            <Link key={stat.id} data-stat={stat.id}
+          ] as const).filter(stat => visible(stat.id)).sort((a, b) => sorting.order.indexOf(a.id) - sorting.order.indexOf(b.id)).map(stat => (
+            <Link key={stat.id} data-stat={stat.id} data-home-card={stat.id}
               to={stat.status ? `/folders?tab=status&status=${stat.status}` : "/insights"}
               onClick={stat.status ? () => useAppStore.getState().setLibraryFilters(normalizeFilters({})) : undefined}
               className="home-metric glass-tile bg-card text-card-foreground">
@@ -532,26 +609,17 @@ export default function HomePage() {
         </div>
       ) : null}
 
-      {(overview.total > 0 || games.length > 0) && (leftCards || rightCards) ? (
+      {(overview.total > 0 || games.length > 0) && sorting.order.slice(4).some(visible) ? (
         <div className="home-panels">
-          {leftCards ? <div className="home-column">
-            {visible("recent") ? <RecentPlayHistory games={games} refreshKey={`${playTimeRevision}:${dataRevision}`} /> : null}
-            {visible("statistics") ? <PlayTimeChart games={games} refreshKey={`${playTimeRevision}:${dataRevision}`} /> : null}
-          </div> : null}
-
-          {rightCards ? <div className="home-column">
-            {visible("progress") ? <LibraryProgress counts={statusCounts} /> : null}
-            {visible("waiting") ? <WaitingShelf games={waitingGames} /> : null}
-            {visible("friends") ? <FriendPicksCard games={games} refreshKey={friendRefresh} /> : null}
-            {visible("birthdays") ? <BirthdayCard games={games} /> : null}
-          </div> : null}
+          <div className="home-column">{sorting.order.slice(4, 8).map(renderPanel)}</div>
+          <div className="home-column">{sorting.order.slice(8).map(renderPanel)}</div>
         </div>
       ) : null}
       {hiddenCards.length === homeCards.length ? <EmptyState title={t("home.allHidden")}
         action={<Button variant="outline" onClick={() => setCustomizing(true)}>{t("home.chooseCards")}</Button>} /> : null}
       {customizing ? <Dialog open title={t("home.dialogTitle")} description={t("home.dialogDescription")} onClose={() => setCustomizing(false)}
         footer={<>
-          <Button variant="outline" disabled={!hiddenCards.length} onClick={() => changeCards([])}>{t("home.restoreDefaults")}</Button>
+          <Button variant="outline" disabled={!hiddenCards.length && !sorting.changed} onClick={() => { changeCards([]); sorting.reset(); }}>{t("home.restoreDefaults")}</Button>
           <Button onClick={() => setCustomizing(false)}>{t("common.done")}</Button>
         </>}>
         <div className="grid gap-2 sm:grid-cols-2">
@@ -563,21 +631,30 @@ export default function HomePage() {
         </div>
         {preferenceError ? <p role="alert" className="mt-3 text-xs text-destructive">{t("home.prefError")}</p> : null}
       </Dialog> : null}
-      <RecommendDialog
-        open={recommendOpen}
-        onClose={() => setRecommendOpen(false)}
-        games={games}
-        tags={tags}
-        links={links}
-        queuedIds={queuedIds}
-        onOpenGame={(id) => navigate(`/library/${id}`)}
-        onLaunchGame={(game) => void launcher.launch(game)}
-      />
+      {recommendOpen ? (
+        <Suspense fallback={null}>
+          <RecommendDialog
+            open
+            onClose={() => setRecommendOpen(false)}
+            games={games}
+            tags={tags}
+            links={links}
+            queuedIds={queuedIds}
+            onOpenGame={(id) => navigate(`/library/${id}`)}
+            onLaunchGame={(game) => void launcher.launch(game)}
+          />
+        </Suspense>
+      ) : null}
       {launcher.dialogGame ? (
         <Suspense fallback={null}>
           <LaunchDialog open game={launcher.dialogGame} onClose={launcher.closeDialog} />
         </Suspense>
       ) : null}
+      <HomeDragTip
+        hasDraggableCards={hasDraggableCards}
+        localBlocked={customizing || recommendOpen || Boolean(launcher.dialogGame)}
+        dragSignal={dragSignal}
+      />
     </div>
   );
 }

@@ -741,8 +741,17 @@ mod windows {
         if game_exe.is_none() && game_dir.is_none() {
             return matched;
         }
+        let target_exe_name = game_exe
+            .and_then(Path::file_name)
+            .and_then(|n| n.to_str());
         for entry in snapshot {
             if steam::is_steam_client_process_name(&entry.exe_name) {
+                continue;
+            }
+            if game_dir.is_none()
+                && let Some(expected_name) = target_exe_name
+                && !entry.exe_name.eq_ignore_ascii_case(expected_name)
+            {
                 continue;
             }
             let Ok(handle) = open_process(entry.pid, PROCESS_QUERY_LIMITED_INFORMATION) else {
@@ -753,6 +762,14 @@ mod windows {
             };
             let is_match = game_exe.is_some_and(|exe| path_eq_windows(&path, exe))
                 || game_dir.is_some_and(|dir| path_starts_with_windows(&path, dir));
+            let is_match = if is_match {
+                true
+            } else if let Ok(canon) = std::fs::canonicalize(&path) {
+                game_exe.is_some_and(|exe| path_eq_windows(&canon, exe))
+                    || game_dir.is_some_and(|dir| path_starts_with_windows(&canon, dir))
+            } else {
+                false
+            };
             if is_match {
                 matched.insert(entry.pid);
             }
@@ -870,24 +887,45 @@ mod windows {
     }
 
     fn process_path(handle: RawHandle) -> Option<PathBuf> {
-        let mut buffer = [0u16; 32768];
-        let mut len = buffer.len() as u32;
-        if unsafe { QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut len) } == 0 {
+        let mut stack_buf = [0u16; 1024];
+        let mut len = stack_buf.len() as u32;
+        if unsafe { QueryFullProcessImageNameW(handle, 0, stack_buf.as_mut_ptr(), &mut len) } != 0 {
+            return Some(PathBuf::from(std::ffi::OsString::from_wide(
+                &stack_buf[..len as usize],
+            )));
+        }
+        let mut heap_buf = vec![0u16; 32768];
+        let mut heap_len = heap_buf.len() as u32;
+        if unsafe { QueryFullProcessImageNameW(handle, 0, heap_buf.as_mut_ptr(), &mut heap_len) }
+            == 0
+        {
             return None;
         }
-        let path = std::ffi::OsString::from_wide(&buffer[..len as usize]);
-        std::fs::canonicalize(&path).ok().or_else(|| Some(PathBuf::from(path)))
+        Some(PathBuf::from(std::ffi::OsString::from_wide(
+            &heap_buf[..heap_len as usize],
+        )))
+    }
+
+    fn strip_verbatim(path: &Path) -> std::borrow::Cow<'_, str> {
+        let s = path.to_string_lossy();
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            std::borrow::Cow::Owned(format!(r"\\{rest}"))
+        } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+            std::borrow::Cow::Owned(rest.to_string())
+        } else {
+            s
+        }
     }
 
     fn path_eq_windows(a: &Path, b: &Path) -> bool {
-        let a_str = a.to_string_lossy();
-        let b_str = b.to_string_lossy();
-        a_str.eq_ignore_ascii_case(&b_str)
+        strip_verbatim(a).eq_ignore_ascii_case(&strip_verbatim(b))
     }
 
     fn path_starts_with_windows(path: &Path, dir: &Path) -> bool {
-        let mut path_components = path.components();
-        for dir_comp in dir.components() {
+        let p = strip_verbatim(path);
+        let d = strip_verbatim(dir);
+        let mut path_components = Path::new(p.as_ref()).components();
+        for dir_comp in Path::new(d.as_ref()).components() {
             let Some(path_comp) = path_components.next() else {
                 return false;
             };

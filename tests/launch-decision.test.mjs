@@ -11,8 +11,8 @@ test('a configured game with a clean preflight launches directly', () => {
   assert.deepEqual(decideLaunchRoute({ effective: effective(), preflight: ok, magpieRunning: false }), { kind: 'direct' });
 });
 
-test('locale emulation off keeps the launch dialog', () => {
-  assert.deepEqual(decideLaunchRoute({ effective: effective({ locale: false }), preflight: ok, magpieRunning: false }), { kind: 'dialog', reason: 'locale-off' });
+test('locale emulation off with a clean preflight also launches directly', () => {
+  assert.deepEqual(decideLaunchRoute({ effective: effective({ locale: false }), preflight: ok, magpieRunning: false }), { kind: 'direct' });
 });
 
 test('a running Magpie that must restart keeps the launch dialog even before the preflight', () => {

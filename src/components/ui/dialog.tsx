@@ -15,6 +15,8 @@ export interface DialogProps {
   description?: ReactNode;
   /** Rendered at the bottom right; typically action buttons. */
   footer?: ReactNode;
+  /** Reserve room across mode, loading and result changes. Capped by the viewport. */
+  workspaceSize?: "medium" | "large";
   className?: string;
   children?: ReactNode;
 }
@@ -31,6 +33,7 @@ export function Dialog({
   title,
   description,
   footer,
+  workspaceSize,
   className,
   children,
 }: DialogProps) {
@@ -75,6 +78,8 @@ export function Dialog({
           "flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl",
           "border border-border bg-card text-card-foreground shadow-2xl",
           "animate-dialog-in",
+          workspaceSize === "medium" && "h-[34rem]",
+          workspaceSize === "large" && "h-[43rem]",
           // On glass the panel needs a *heavier* frost than a page card: it
           // has to separate from whatever content it covers.
           "[.glass_&]:border-[hsl(var(--glass-border))] [.glass_&]:bg-[hsl(var(--glass-strong))]",
@@ -97,7 +102,8 @@ export function Dialog({
           </div>
         ) : null}
 
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-3 text-sm">{children}</div>
+        <div className={cn("min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-3 text-sm",
+          workspaceSize && "[scrollbar-gutter:stable] [overflow-anchor:none]")}>{children}</div>
 
         {footer ? (
           <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 bg-muted/35 px-5 py-3.5">

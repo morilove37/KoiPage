@@ -33,6 +33,10 @@ pub struct RefreshState {
     backup_path: Option<String>,
     error: Option<String>,
     outcomes: Vec<Outcome>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    latest_outcome: Option<Outcome>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    incremental: bool,
     #[serde(skip)]
     manual_matches: HashMap<i64, bool>,
 }
@@ -81,13 +85,45 @@ pub struct RefreshJob {
 }
 
 fn publish(app: &AppHandle, change: impl FnOnce(&mut RefreshState)) -> RefreshState {
-    let job = app.state::<RefreshJob>();
-    let mut state = job.state.lock().unwrap_or_else(|e| e.into_inner());
-    change(&mut state);
-    state.revision += 1;
-    let copy = state.clone();
+    let copy = {
+        let job = app.state::<RefreshJob>();
+        let mut state = job.state.lock().unwrap_or_else(|e| e.into_inner());
+        change(&mut state);
+        state.revision += 1;
+        state.latest_outcome = None;
+        state.incremental = false;
+        state.clone()
+    };
     let _ = app.emit("metadata-refresh-progress", &copy);
     copy
+}
+fn publish_incremental(app: &AppHandle, outcome: Outcome) {
+    let delta = {
+        let job = app.state::<RefreshJob>();
+        let mut state = job.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.record_outcome(outcome);
+        state.revision += 1;
+        let latest = state.outcomes.last().cloned();
+        RefreshState {
+            phase: state.phase,
+            run_id: state.run_id,
+            revision: state.revision,
+            total: state.total,
+            processed: state.processed,
+            updated: state.updated,
+            needs_review: state.needs_review,
+            failed: state.failed,
+            skipped: state.skipped,
+            current_title: state.current_title.clone(),
+            backup_path: state.backup_path.clone(),
+            error: state.error.clone(),
+            outcomes: Vec::new(),
+            latest_outcome: latest,
+            incremental: true,
+            manual_matches: HashMap::new(),
+        }
+    };
+    let _ = app.emit("metadata-refresh-progress", &delta);
 }
 fn cancelled(app: &AppHandle) -> bool {
     app.state::<RefreshJob>().cancel.load(Ordering::Acquire)
@@ -95,7 +131,9 @@ fn cancelled(app: &AppHandle) -> bool {
 
 #[tauri::command]
 pub fn metadata_refresh_status(app: AppHandle) -> RefreshState {
-    publish(&app, |_| {})
+    let job = app.state::<RefreshJob>();
+    let state = job.state.lock().unwrap_or_else(|e| e.into_inner());
+    state.clone()
 }
 
 #[tauri::command]
@@ -312,7 +350,7 @@ async fn run(
     Ok(())
 }
 fn record(app: &AppHandle, outcome: Outcome) {
-    publish(app, |s| s.record_outcome(outcome));
+    publish_incremental(app, outcome);
 }
 
 impl Outcome {
@@ -667,7 +705,7 @@ async fn apply(
 ) -> CmdResult<(ResultKind, String)> {
     let columns = updates(before, detail, language)?;
     let rating = super::util::validate_rating(detail.rating)?.filter(|r| Some(*r) != before.rating);
-    let mut tx = db.begin().await?;
+    let mut tx = super::util::begin_write(db).await?;
     let row = sqlx::query("SELECT *, CAST(rating AS REAL) AS refresh_rating FROM games WHERE id=?")
         .bind(id)
         .fetch_optional(&mut *tx)
@@ -684,21 +722,31 @@ async fn apply(
         ));
     }
     let mut changed = 0;
-    for (column, value) in &columns {
-        sqlx::query(&format!("UPDATE games SET {column}=? WHERE id=?"))
-            .bind(value)
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-        changed += 1;
-    }
-    if let Some(rating) = rating {
-        sqlx::query("UPDATE games SET rating=? WHERE id=?")
-            .bind(rating)
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-        changed += 1;
+    if !columns.is_empty() || rating.is_some() {
+        let mut qb: sqlx::QueryBuilder<'_, sqlx::Sqlite> =
+            sqlx::QueryBuilder::new("UPDATE games SET ");
+        let mut first = true;
+        for (column, value) in &columns {
+            if !first {
+                qb.push(", ");
+            }
+            first = false;
+            qb.push(*column);
+            qb.push(" = ");
+            qb.push_bind(value.as_str());
+            changed += 1;
+        }
+        if let Some(rating) = rating {
+            if !first {
+                qb.push(", ");
+            }
+            qb.push("rating = ");
+            qb.push_bind(rating);
+            changed += 1;
+        }
+        qb.push(" WHERE id = ");
+        qb.push_bind(id);
+        qb.build().execute(&mut *tx).await?;
     }
     for name in crate::metadata::merge::dedupe_tags(detail.tags.clone()) {
         sqlx::query("INSERT OR IGNORE INTO tags(name) VALUES(?)")

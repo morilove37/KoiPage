@@ -246,6 +246,7 @@ export function ArchiveImportPanel({
 
     void getCurrentWebview()
       .onDragDropEvent((event) => {
+        if (cancelled) return;
         const payload = event.payload;
         if (payload.type === "enter" || payload.type === "over") {
           if (!disabled && !busy) setDragging(true);
@@ -277,6 +278,7 @@ export function ArchiveImportPanel({
     let unlisten: UnlistenFn | null = null;
     let cancelled = false;
     void listen<ArchiveExtractProgress>(ARCHIVE_EXTRACT_PROGRESS_EVENT, (event) => {
+      if (cancelled) return;
       setRows((previous) =>
         previous.map((row) =>
           row.group.primary === event.payload.archive

@@ -125,7 +125,7 @@ async fn switch_references(
     target: &Path,
     paths: &HashMap<PathBuf, String>,
 ) -> CmdResult<()> {
-    let mut tx = db.begin().await?;
+    let mut tx = super::util::begin_write(db).await?;
     let games: Vec<(i64, String)> =
         sqlx::query_as("SELECT id,cover_path FROM games WHERE cover_path IS NOT NULL")
             .fetch_all(&mut *tx)

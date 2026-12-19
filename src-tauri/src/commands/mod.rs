@@ -166,6 +166,11 @@ pub fn migrations() -> Vec<tauri_plugin_sql::Migration> {
         description: "query performance indexes",
         sql: include_str!("../../migrations/0016_query_indexes.sql"),
         kind: MigrationKind::Up,
+    }, tauri_plugin_sql::Migration {
+        version: 17,
+        description: "optimization indexes and game settings cleanup trigger",
+        sql: include_str!("../../migrations/0017_optimization_indexes_and_cleanup.sql"),
+        kind: MigrationKind::Up,
     }]
 }
 

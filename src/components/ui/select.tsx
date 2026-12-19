@@ -444,7 +444,7 @@ export function Select<T extends string = string>({
           "transition-[border-color,box-shadow,background-color] duration-160 ease-smooth",
           "focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30",
           // Frosted like the other fields on the 液态玻璃 theme.
-          "[.glass_&]:bg-[hsl(var(--glass-soft))] [.glass_&]:backdrop-blur-sm",
+          "[.glass_&]:bg-[hsl(var(--glass-soft))]",
           "disabled:cursor-not-allowed disabled:opacity-50",
           // `sm` mirrors the compact native fields it replaces in dialogs.
           size === "sm" ? "h-8 px-2 text-xs" : "h-9 px-3 text-sm",

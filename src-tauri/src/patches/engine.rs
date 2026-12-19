@@ -242,16 +242,18 @@ pub async fn apply_patch(
                 let target_rel = normalize_rel_path(&mapping.target_rel_path)?;
                 let patch_abs = by_rel
                     .get(&patch_rel.to_ascii_lowercase())
+                    .cloned()
                     .ok_or_else(|| err(format!("暂存区找不到差分文件：{patch_rel}")))?;
                 let target_abs = resolve_under_root(&install_dir, &target_rel)?;
                 if !target_abs.is_file() {
                     return Err(err(format!("游戏目录中找不到待打补丁的原文件：{target_rel}")));
                 }
-                let output_bytes = delta::apply_delta_file(
-                    &target_abs,
-                    patch_abs,
-                    xdelta3_bin.as_deref(),
-                )
+                let xdelta_owned = xdelta3_bin.clone();
+                let output_bytes = tokio::task::spawn_blocking(move || {
+                    delta::apply_delta_file(&target_abs, &patch_abs, xdelta_owned.as_deref())
+                })
+                .await
+                .map_err(|e| err(format!("差分补丁任务中断：{e}")))?
                 .map_err(err)?;
                 writes.push(PendingWrite {
                     rel_path: target_rel,
@@ -276,7 +278,6 @@ pub async fn apply_patch(
         .as_ref()
         .map(|rel| patches_root.join(rel));
 
-    let writes_for_work = writes.clone();
     let install_for_work = install_dir.clone();
     let backup_for_work = backup_dir.clone();
     let snapshot_for_work = snapshot_dir.clone();
@@ -291,7 +292,7 @@ pub async fn apply_patch(
             snapshot_for_work
                 .as_deref()
                 .zip(snapshot_rel_for_work.as_deref()),
-            &writes_for_work,
+            &writes,
         )
     })
     .await
@@ -407,8 +408,14 @@ pub async fn run_installer_patch(
     let game = crate::commands::games::game_get(app.clone(), req.game_id).await?;
     let install_dir = checked_install_dir(&game.game.install_path)?;
 
-    let mut before_snap = HashMap::new();
-    snapshot_dir_tree(&install_dir, &install_dir, &mut before_snap)?;
+    let install_for_before = install_dir.clone();
+    let before_snap = tokio::task::spawn_blocking(move || -> CmdResult<_> {
+        let mut snap = HashMap::new();
+        snapshot_dir_tree(&install_for_before, &install_for_before, &mut snap)?;
+        Ok(snap)
+    })
+    .await
+    .map_err(|e| err(format!("安装前扫描目录中断：{e}")))??;
 
     let le_command = if req.use_locale_emulator {
         #[cfg(windows)]
@@ -449,52 +456,58 @@ pub async fn run_installer_patch(
     .await
     .map_err(|e| err(format!("等待安装程序结束失败：{e}")))??;
 
-    let mut after_snap = HashMap::new();
-    snapshot_dir_tree(&install_dir, &install_dir, &mut after_snap)?;
+    let install_for_after = install_dir.clone();
+    let (records, new_launchers, added_count, modified_count) = tokio::task::spawn_blocking(move || -> CmdResult<_> {
+        let mut after_snap = HashMap::new();
+        snapshot_dir_tree(&install_for_after, &install_for_after, &mut after_snap)?;
 
-    let mut records = Vec::new();
-    let mut new_launchers = Vec::new();
-    let mut added_count = 0usize;
-    let mut modified_count = 0usize;
+        let mut records = Vec::new();
+        let mut new_launchers = Vec::new();
+        let mut added_count = 0usize;
+        let mut modified_count = 0usize;
 
-    let mut sorted_keys: Vec<String> = after_snap.keys().cloned().collect();
-    sorted_keys.sort();
-    for rel in sorted_keys {
-        let (after_sz, after_mt) = after_snap[&rel];
-        let action = match before_snap.get(&rel) {
-            None => {
-                added_count += 1;
-                "added"
+        let mut sorted_keys: Vec<String> = after_snap.keys().cloned().collect();
+        sorted_keys.sort();
+        for rel in sorted_keys {
+            let (after_sz, after_mt) = after_snap[&rel];
+            let action = match before_snap.get(&rel) {
+                None => {
+                    added_count += 1;
+                    "added"
+                }
+                Some((b_sz, b_mt)) if *b_sz != after_sz || *b_mt != after_mt => {
+                    modified_count += 1;
+                    "overwritten"
+                }
+                Some(_) => continue,
+            };
+            let abs = install_for_after.join(&rel);
+            let (patch_sha, patch_size) = sha256_file(&abs)?;
+            if action == "added" {
+                let lower = rel.to_ascii_lowercase();
+                if (lower.ends_with(".exe") || lower.ends_with(".bat") || lower.ends_with(".cmd"))
+                    && !["unins", "uninstall", "setup", "install"]
+                        .iter()
+                        .any(|kw| lower.contains(kw))
+                {
+                    new_launchers.push(abs.to_string_lossy().into_owned());
+                }
             }
-            Some((b_sz, b_mt)) if *b_sz != after_sz || *b_mt != after_mt => {
-                modified_count += 1;
-                "overwritten"
-            }
-            Some(_) => continue,
-        };
-        let abs = install_dir.join(&rel);
-        let (patch_sha, patch_size) = sha256_file(&abs)?;
-        if action == "added" {
-            let lower = rel.to_ascii_lowercase();
-            if (lower.ends_with(".exe") || lower.ends_with(".bat") || lower.ends_with(".cmd"))
-                && !["unins", "uninstall", "setup", "install"]
-                    .iter()
-                    .any(|kw| lower.contains(kw))
-            {
-                new_launchers.push(abs.to_string_lossy().into_owned());
-            }
+            records.push(NewPatchFile {
+                rel_path: rel,
+                action: action.to_string(),
+                orig_sha256: None,
+                orig_size: None,
+                patch_sha256: patch_sha,
+                patch_size: patch_size as i64,
+                backup_rel_path: None,
+                snapshot_rel_path: None,
+            });
         }
-        records.push(NewPatchFile {
-            rel_path: rel,
-            action: action.to_string(),
-            orig_sha256: None,
-            orig_size: None,
-            patch_sha256: patch_sha,
-            patch_size: patch_size as i64,
-            backup_rel_path: None,
-            snapshot_rel_path: None,
-        });
-    }
+        Ok((records, new_launchers, added_count, modified_count))
+    })
+    .await
+    .map_err(|e| err(format!("安装后扫描目录中断：{e}")))??;
 
     let patch = if records.is_empty() {
         None
@@ -612,48 +625,60 @@ pub async fn toggle_patch(
         });
     }
 
-    let mut changed = 0usize;
-    if enable {
-        for f in &files {
-            let snap_rel = f
-                .snapshot_rel_path
-                .as_deref()
-                .ok_or_else(|| err(format!("缺少补丁副本文件：{}", f.rel_path)))?;
-            let snap_abs = patches_root.join(snap_rel);
-            if !snap_abs.is_file() {
-                return Err(err(format!("补丁副本文件已丢失：{}", f.rel_path)));
-            }
-            let dest = resolve_under_root(&install_dir, &f.rel_path)?;
-            if let Some(parent) = dest.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|e| err(format!("创建目标目录失败：{}：{e}", f.rel_path)))?;
-            }
-            fs::copy(&snap_abs, &dest)
-                .map_err(|e| err(format!("重新启用补丁失败 {}：{e}", f.rel_path)))?;
-            changed += 1;
-        }
-        store::set_patch_status(db, patch_id, PatchStatus::Enabled).await?;
-    } else {
-        for f in &files {
-            let dest = resolve_under_root(&install_dir, &f.rel_path)?;
-            if f.action == "added" {
-                if dest.is_file() {
-                    fs::remove_file(&dest)
-                        .map_err(|e| err(format!("停用补丁移除文件失败 {}：{e}", f.rel_path)))?;
-                    remove_empty_parents(&dest, &install_dir);
-                    changed += 1;
+    let files_for_work = files;
+    let install_for_work = install_dir;
+    let patches_for_work = patches_root;
+    let changed = tokio::task::spawn_blocking(move || -> CmdResult<usize> {
+        let mut changed = 0usize;
+        if enable {
+            for f in &files_for_work {
+                let snap_rel = f
+                    .snapshot_rel_path
+                    .as_deref()
+                    .ok_or_else(|| err(format!("缺少补丁副本文件：{}", f.rel_path)))?;
+                let snap_abs = patches_for_work.join(snap_rel);
+                if !snap_abs.is_file() {
+                    return Err(err(format!("补丁副本文件已丢失：{}", f.rel_path)));
                 }
-            } else if let Some(backup_rel) = f.backup_rel_path.as_deref() {
-                let backup_abs = patches_root.join(backup_rel);
-                if backup_abs.is_file() {
-                    fs::copy(&backup_abs, &dest)
-                        .map_err(|e| err(format!("停用补丁恢复原文件失败 {}：{e}", f.rel_path)))?;
-                    changed += 1;
+                let dest = resolve_under_root(&install_for_work, &f.rel_path)?;
+                if let Some(parent) = dest.parent() {
+                    fs::create_dir_all(parent)
+                        .map_err(|e| err(format!("创建目标目录失败：{}：{e}", f.rel_path)))?;
+                }
+                fs::copy(&snap_abs, &dest)
+                    .map_err(|e| err(format!("重新启用补丁失败 {}：{e}", f.rel_path)))?;
+                changed += 1;
+            }
+        } else {
+            for f in &files_for_work {
+                let dest = resolve_under_root(&install_for_work, &f.rel_path)?;
+                if f.action == "added" {
+                    if dest.is_file() {
+                        fs::remove_file(&dest)
+                            .map_err(|e| err(format!("停用补丁移除文件失败 {}：{e}", f.rel_path)))?;
+                        remove_empty_parents(&dest, &install_for_work);
+                        changed += 1;
+                    }
+                } else if let Some(backup_rel) = f.backup_rel_path.as_deref() {
+                    let backup_abs = patches_for_work.join(backup_rel);
+                    if backup_abs.is_file() {
+                        fs::copy(&backup_abs, &dest)
+                            .map_err(|e| err(format!("停用补丁恢复原文件失败 {}：{e}", f.rel_path)))?;
+                        changed += 1;
+                    }
                 }
             }
         }
-        store::set_patch_status(db, patch_id, PatchStatus::Disabled).await?;
-    }
+        Ok(changed)
+    })
+    .await
+    .map_err(|e| err(format!("切换补丁状态中断：{e}")))??;
+    store::set_patch_status(
+        db,
+        patch_id,
+        if enable { PatchStatus::Enabled } else { PatchStatus::Disabled },
+    )
+    .await?;
 
     let updated = store::get_patch(db, patch_id)
         .await?
@@ -690,40 +715,45 @@ pub async fn uninstall_patch(
         owner_map.entry(rel_lower).or_insert((pid, pname));
     }
 
-    let mut conflicts = Vec::new();
-    let mut conflict_paths: HashSet<String> = HashSet::new();
-
-    if is_enabled {
-        for f in &files {
-            if let Some((opid, opname)) = owner_map.get(&f.rel_path.to_ascii_lowercase()) {
-                conflict_paths.insert(f.rel_path.to_ascii_lowercase());
-                conflicts.push(PatchConflictDetail {
-                    rel_path: f.rel_path.clone(),
-                    reason: format!("已被较新的已启用补丁「{opname}」覆盖"),
-                    owner_patch_id: Some(opid.clone()),
-                    owner_patch_name: Some(opname.clone()),
-                });
-                continue;
-            }
-            // Check whether disk file was externally modified after patch install.
-            let dest = install_dir.join(&f.rel_path);
-            if dest.is_file() {
-                if let Ok((disk_sha, _)) = sha256_file(&dest) {
-                    if disk_sha != f.patch_sha256 {
-                        conflict_paths.insert(f.rel_path.to_ascii_lowercase());
-                        conflicts.push(PatchConflictDetail {
-                            rel_path: f.rel_path.clone(),
-                            reason: "磁盘上的文件在打补丁后曾被手动或外部程序修改".into(),
-                            owner_patch_id: None,
-                            owner_patch_name: None,
-                        });
+    let strategy = req.strategy.unwrap_or(UninstallStrategy::AbortOnConflict);
+    let files_for_check = files.clone();
+    let install_for_check = install_dir.clone();
+    let (conflicts, conflict_paths) = tokio::task::spawn_blocking(move || {
+        let mut conflicts = Vec::new();
+        let mut conflict_paths: HashSet<String> = HashSet::new();
+        if is_enabled {
+            for f in &files_for_check {
+                if let Some((opid, opname)) = owner_map.get(&f.rel_path.to_ascii_lowercase()) {
+                    conflict_paths.insert(f.rel_path.to_ascii_lowercase());
+                    conflicts.push(PatchConflictDetail {
+                        rel_path: f.rel_path.clone(),
+                        reason: format!("已被较新的已启用补丁「{opname}」覆盖"),
+                        owner_patch_id: Some(opid.clone()),
+                        owner_patch_name: Some(opname.clone()),
+                    });
+                    continue;
+                }
+                let dest = install_for_check.join(&f.rel_path);
+                if dest.is_file() {
+                    if let Ok((disk_sha, _)) = sha256_file(&dest) {
+                        if disk_sha != f.patch_sha256 {
+                            conflict_paths.insert(f.rel_path.to_ascii_lowercase());
+                            conflicts.push(PatchConflictDetail {
+                                rel_path: f.rel_path.clone(),
+                                reason: "磁盘上的文件在打补丁后曾被手动或外部程序修改".into(),
+                                owner_patch_id: None,
+                                owner_patch_name: None,
+                            });
+                        }
                     }
                 }
             }
         }
-    }
+        (conflicts, conflict_paths)
+    })
+    .await
+    .map_err(|e| err(format!("检查补丁冲突中断：{e}")))?;
 
-    let strategy = req.strategy.unwrap_or(UninstallStrategy::AbortOnConflict);
     if !conflicts.is_empty() && strategy == UninstallStrategy::AbortOnConflict {
         return Ok(PatchUninstallResult {
             removed: false,
@@ -735,57 +765,63 @@ pub async fn uninstall_patch(
         });
     }
 
-    let mut restored_files = 0usize;
-    let mut deleted_files = 0usize;
-    let mut skipped_files = 0usize;
+    let backup_rel_dir_owned = patch_row.backup_rel_dir.clone();
+    let snapshot_rel_dir_owned = patch_row.snapshot_rel_dir.clone();
+    let (restored_files, deleted_files, skipped_files) = tokio::task::spawn_blocking(move || -> CmdResult<_> {
+        let mut restored_files = 0usize;
+        let mut deleted_files = 0usize;
+        let mut skipped_files = 0usize;
 
-    if is_enabled {
-        for f in &files {
-            if conflict_paths.contains(&f.rel_path.to_ascii_lowercase())
-                && strategy == UninstallStrategy::SkipConflicts
-            {
-                skipped_files += 1;
-                continue;
-            }
-            let dest = resolve_under_root(&install_dir, &f.rel_path)?;
-            if f.action == "added" {
-                if dest.is_file() {
-                    fs::remove_file(&dest)
-                        .map_err(|e| err(format!("删除补丁新增文件失败 {}：{e}", f.rel_path)))?;
-                    remove_empty_parents(&dest, &install_dir);
-                    deleted_files += 1;
+        if is_enabled {
+            for f in &files {
+                if conflict_paths.contains(&f.rel_path.to_ascii_lowercase())
+                    && strategy == UninstallStrategy::SkipConflicts
+                {
+                    skipped_files += 1;
+                    continue;
                 }
-            } else if let Some(backup_rel) = f.backup_rel_path.as_deref() {
-                let backup_abs = patches_root.join(backup_rel);
-                if backup_abs.is_file() {
-                    if let Some(parent) = dest.parent() {
-                        let _ = fs::create_dir_all(parent);
+                let dest = resolve_under_root(&install_dir, &f.rel_path)?;
+                if f.action == "added" {
+                    if dest.is_file() {
+                        fs::remove_file(&dest)
+                            .map_err(|e| err(format!("删除补丁新增文件失败 {}：{e}", f.rel_path)))?;
+                        remove_empty_parents(&dest, &install_dir);
+                        deleted_files += 1;
                     }
-                    fs::copy(&backup_abs, &dest)
-                        .map_err(|e| err(format!("恢复原文件失败 {}：{e}", f.rel_path)))?;
-                    restored_files += 1;
+                } else if let Some(backup_rel) = f.backup_rel_path.as_deref() {
+                    let backup_abs = patches_root.join(backup_rel);
+                    if backup_abs.is_file() {
+                        if let Some(parent) = dest.parent() {
+                            let _ = fs::create_dir_all(parent);
+                        }
+                        fs::copy(&backup_abs, &dest)
+                            .map_err(|e| err(format!("恢复原文件失败 {}：{e}", f.rel_path)))?;
+                        restored_files += 1;
+                    } else {
+                        skipped_files += 1;
+                    }
                 } else {
                     skipped_files += 1;
                 }
-            } else {
-                // Installer-tracked modified files without byte backup cannot be restored automatically.
-                skipped_files += 1;
             }
         }
-    }
 
-    if let Some(b_rel) = patch_row.backup_rel_dir.as_deref() {
-        let dir = patches_root.join(b_rel);
-        if dir.exists() {
-            let _ = fs::remove_dir_all(dir);
+        if let Some(b_rel) = backup_rel_dir_owned.as_deref() {
+            let dir = patches_root.join(b_rel);
+            if dir.exists() {
+                let _ = fs::remove_dir_all(dir);
+            }
         }
-    }
-    if let Some(s_rel) = patch_row.snapshot_rel_dir.as_deref() {
-        let dir = patches_root.join(s_rel);
-        if dir.exists() {
-            let _ = fs::remove_dir_all(dir);
+        if let Some(s_rel) = snapshot_rel_dir_owned.as_deref() {
+            let dir = patches_root.join(s_rel);
+            if dir.exists() {
+                let _ = fs::remove_dir_all(dir);
+            }
         }
-    }
+        Ok((restored_files, deleted_files, skipped_files))
+    })
+    .await
+    .map_err(|e| err(format!("卸载补丁中断：{e}")))??;
 
     store::delete_patch(db, &req.patch_id).await?;
 

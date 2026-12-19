@@ -8,15 +8,12 @@ import { formatDateTime } from "../../lib/date-format.ts";
  * `formatSyncTime()` 的 `zh-CN` 日期格式、后端返回的错误消息（`errorMessage()`
  * 原样透出），以及带用户名的长句 toast（留到后续统一处理）。
  */
-import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
+import {lazy,Suspense,useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {Link,useSearchParams} from 'react-router-dom';
 import {GeometryIcon} from '@/components/ui/geometry-icon';
 import {cn} from '@/lib/utils';
-import {MailboxPanel} from './MailboxPanel';
 import {useMailbox} from './useMailbox';
-import {InteractPanel} from './InteractPanel';
 import {useInteractions} from './useInteractions';
-import {ShareToFriendDialog} from './ShareToFriendDialog';
 import type {ShareDialogFriend} from './ShareToFriendDialog';
 import {unreadForFriend} from './interaction-model';
 import {Button,buttonClassName} from '@/components/ui/button';
@@ -27,8 +24,14 @@ import {ConfirmDialog} from '@/components/ui/dialog';
 import {writeText} from '@tauri-apps/plugin-clipboard-manager';
 import {useTranslate} from '@/lib/i18n';
 import {errorMessage} from '@/features/io/io';
-import {LegalDocuments} from '@/features/legal/LegalDocuments';
 import {RegistrationConsent} from '@/features/legal/RegistrationConsent';
+import './mailbox.css';
+import './friends-page.css';
+
+const MailboxPanel=lazy(()=>import('./MailboxPanel').then(module=>({default:module.MailboxPanel})));
+const InteractPanel=lazy(()=>import('./InteractPanel').then(module=>({default:module.InteractPanel})));
+const ShareToFriendDialog=lazy(()=>import('./ShareToFriendDialog').then(module=>({default:module.ShareToFriendDialog})));
+const LegalDocuments=lazy(()=>import('@/features/legal/LegalDocuments').then(module=>({default:module.LegalDocuments})));
 import {emptyRegistrationConsent,isRegistrationConsentValid,isPolicyService} from '@/features/legal/consent';
 import * as api from './api';
 import {startFriendsPolling} from './polling';
@@ -131,7 +134,14 @@ export default function FriendsPage(){
   const active=useRef(true);
   const refreshStatus=useCallback(async()=>{const state=useFriendsStore.getState(),epoch=state.epoch;const next=await api.friendsStatus();if(active.current)state.apply(next,epoch);return next;},[]);
   useEffect(()=>{active.current=true;void refreshStatus().catch(e=>{if(active.current)setError(errorMessage(e));});return()=>{active.current=false;};},[refreshStatus]);
-  useEffect(()=>{let alive=true;setGames([]);if(accountId)void api.friendsLibraryGames().then(value=>{if(alive)setGames(value);}).catch(()=>{});return()=>{alive=false;};},[accountId]);
+  const [gamesAccountId,setGamesAccountId]=useState<string|null>(null);
+  useEffect(()=>{if(!accountId){setGames([]);setGamesAccountId(null);}},[accountId]);
+  useEffect(()=>{
+    if(!accountId||section!=='settings'||gamesAccountId===accountId)return;
+    let alive=true;
+    void api.friendsLibraryGames().then(value=>{if(alive){setGames(value);setGamesAccountId(accountId);}}).catch(()=>{});
+    return()=>{alive=false;};
+  },[accountId,section,gamesAccountId]);
   useEffect(()=>{setNickname(account?.nickname??'');setAvatar(avatarPreset(account?.avatar??0).id);},[accountId,account?.nickname,account?.avatar]);
   useEffect(()=>{
     if(!accountId){setViewState({accountId:'',value:null});clearSnapshotCache();return;}
@@ -293,9 +303,20 @@ export default function FriendsPage(){
       toast(result.duplicate?t('friends.reportDuplicate'):t('friends.reportSubmitted'));
     },'');
   };
-  const matchingGames=games.filter(g=>!query.trim()||`${g.title}\n${g.originalTitle??''}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+  const matchingGames=useMemo(()=>{
+    const needle=query.trim().toLocaleLowerCase();
+    return needle?games.filter(g=>`${g.title}\n${g.originalTitle??''}`.toLocaleLowerCase().includes(needle)):games;
+  },[games,query]);
   const selected=matchingGames.slice(0,200);
   const friends=useMemo(()=>sortFriends(view?.friends??[]),[view?.friends]);
+  const unreadByFriend=useMemo(()=>{
+    const map=new Map<string,number>();
+    for(const friend of friends){
+      const count=unreadForFriend(interact.inbox,friend.id,privacy.receiveInteractions);
+      if(count>0)map.set(friend.id,count);
+    }
+    return map;
+  },[friends,interact.inbox,privacy.receiveInteractions]);
   const filter=view?.stale?'all':presence;
   const matching=useMemo(()=>{
     const term=friendQuery.trim().replace(/^@/,'').toLocaleLowerCase();
@@ -325,7 +346,7 @@ export default function FriendsPage(){
   return <div className="friends-page mx-auto flex max-w-7xl flex-col gap-5 p-4 sm:p-6 lg:p-8">
     <header className="page-header -mx-4 -mt-4 -mb-2 flex flex-wrap items-center justify-between gap-3 px-4 pt-4 pb-2 sm:-mx-6 sm:-mt-6 sm:px-6 sm:pt-6 lg:-mx-8 lg:-mt-8 lg:px-8 lg:pt-8"><div><h1 className="text-2xl font-semibold">{t('friends.title')}</h1><p className="mt-1 text-sm text-muted-foreground">{t('friends.description')}</p></div>
       <div className="flex items-center gap-2">{account?<Button variant="outline" disabled={busy||status?.deletionPending} onClick={()=>void perform(api.logoutFriends,t('friends.logoutDone'),true)}>{t('friends.logout')}</Button>:null}</div></header>
-    {!account?<div className="text-xs text-muted-foreground"><LegalDocuments/></div>:null}
+    {!account?<div className="text-xs text-muted-foreground"><Suspense fallback={null}><LegalDocuments/></Suspense></div>:null}
     {error?<ToastNotice message={error} />:null}
     {status?.libraryError?<PersistentToast role="alert" message={account ? (privacy.shareLibrary ? t("friends.libraryErrorShared") : t("friends.libraryErrorHidden")) : t("friends.libraryErrorAnonymous")} />:null}
     {!account&&status?.historyError?<PersistentToast role="alert" message={t('friends.historyErrorAnonymous')} />:null}
@@ -405,8 +426,8 @@ export default function FriendsPage(){
           </button>)}
         </nav>
         <div ref={directory} key={section} data-friends-section={section} className="friends-content min-w-0 space-y-5">
-          {section==='interact'?<InteractPanel key={account.id} interact={interact} friends={friends} peerId={params.get("peer")} onSelect={peer=>setParams(peer?{tab:"interact",peer}:{tab:"interact"})} onOpenShare={opts=>setShareDialog({open:true,kind:opts?.kind??'phrase',lockedFriend:opts?.lockedFriend??null})}/>:null}
-          {section==='mail'?<MailboxPanel key={account.id} mail={mail}/>:null}
+          {section==='interact'?<Suspense fallback={null}><InteractPanel key={account.id} interact={interact} friends={friends} peerId={params.get("peer")} onSelect={peer=>setParams(peer?{tab:"interact",peer}:{tab:"interact"})} onOpenShare={opts=>setShareDialog({open:true,kind:opts?.kind??'phrase',lockedFriend:opts?.lockedFriend??null})}/></Suspense>:null}
+          {section==='mail'?<Suspense fallback={null}><MailboxPanel key={account.id} mail={mail}/></Suspense>:null}
           {section==='settings'?<div className="friends-settings">
         <div className="friends-account">
         <Card><CardHeader><CardTitle>{t('friends.profileSectionTitle')}</CardTitle></CardHeader><CardContent className="space-y-4">
@@ -521,7 +542,7 @@ export default function FriendsPage(){
           <div className="friend-actions">
             <Link to={href}>{t('friends.openLibrary')} <GeometryIcon name="arrow-left" className="size-4 rotate-180"/></Link>
             <div className="flex items-center gap-1">
-              {(()=>{const friendUnread=unreadForFriend(interact.inbox,friend.id,privacy.receiveInteractions);return <Button type="button" size="sm" variant="ghost" className="h-8 gap-1.5 px-2.5 text-xs" onClick={()=>setParams({tab:'interact',peer:friend.id})}><span>{t('friends.recommendToFriend')}</span>{friendUnread>0?<span aria-label={t('friends.unreadInteractions',{count:friendUnread})} className="inline-flex min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold leading-4 text-primary-foreground tabular-nums">{friendUnread>99?'99+':friendUnread}</span>:null}</Button>;})()}
+              {(()=>{const friendUnread=unreadByFriend.get(friend.id)??0;return <Button type="button" size="sm" variant="ghost" className="h-8 gap-1.5 px-2.5 text-xs" onClick={()=>setParams({tab:'interact',peer:friend.id})}><span>{t('friends.recommendToFriend')}</span>{friendUnread>0?<span aria-label={t('friends.unreadInteractions',{count:friendUnread})} className="inline-flex min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold leading-4 text-primary-foreground tabular-nums">{friendUnread>99?'99+':friendUnread}</span>:null}</Button>;})()}
               <details className="relative"
               onBlur={event=>{if(!event.currentTarget.contains(event.relatedTarget))event.currentTarget.open=false;}}
               onKeyDown={event=>{if(event.key==='Escape'){event.stopPropagation();event.currentTarget.open=false;event.currentTarget.querySelector('summary')?.focus();}}}
@@ -545,13 +566,17 @@ export default function FriendsPage(){
       <TitleSettings state={titleState} disabled={titleActions.busy} onSave={titleActions.save}/>
     </AvatarPickerDialog>:null}
     <ReportDialog open={Boolean(reportTarget)} busy={busy} defaultReason={reportTarget?.defaultReason??'cover'} target={reportTarget?{username:reportTarget.username,nickname:reportTarget.nickname}:null} onClose={()=>setReportTarget(null)} onSubmit={submitReport}/>
-    <ShareToFriendDialog
-      open={shareDialog.open}
-      initialKind={shareDialog.kind}
-      lockedFriend={shareDialog.lockedFriend}
-      friends={friends}
-      onClose={()=>setShareDialog({open:false})}
-      onSent={()=>{void interact.refresh();}}
-    />
+    {shareDialog.open?(
+      <Suspense fallback={null}>
+        <ShareToFriendDialog
+          open
+          initialKind={shareDialog.kind}
+          lockedFriend={shareDialog.lockedFriend}
+          friends={friends}
+          onClose={()=>setShareDialog({open:false})}
+          onSent={()=>{void interact.refresh();}}
+        />
+      </Suspense>
+    ):null}
   </div>;
 }

@@ -696,7 +696,7 @@ export default function MetadataDialog({
     <Dialog
       open={open}
       onClose={requestDismiss}
-      className="max-w-3xl"
+      className="max-w-3xl" workspaceSize="large"
       // The apply status (error / outcome) stays pinned above the footer, so it
       // is visible the moment a write finishes even when the body is scrolled.
       description={
@@ -774,7 +774,7 @@ export default function MetadataDialog({
       {/* The manual form stays mounted after its first visit: switching back to
           search (or opening another candidate) must not discard what was typed. */}
       {manualMounted || mode === "manual" ? (
-        <div hidden={mode !== "manual"} className="flex flex-col gap-4">
+        <div hidden={mode !== "manual"} className="motion-safe:animate-fade-in flex flex-col gap-4">
         <ManualEntryForm
           gameId={gameId}
           draft={importDraft}
@@ -786,7 +786,7 @@ export default function MetadataDialog({
         </div>
       ) : null}
       {mode !== "manual" ? (
-        <div className="flex flex-col gap-4">
+        <div className="motion-safe:animate-fade-in flex flex-col gap-4">
           {draft?.archived ? (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-3 py-2">
               <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">

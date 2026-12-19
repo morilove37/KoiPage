@@ -7,6 +7,7 @@ import { PersistentToast, ToastNotice } from "@/components/Toast";
  * 语言是两套机制），以及后端抛出的错误消息（`cause.message` 原样透出）。
  */
 
+import { useEffect, useState } from "react";
 import { summariseNames } from "./tag-summary";
 import { GeometryIcon } from "@/components/ui/geometry-icon";
 import { Button } from "@/components/ui/button";
@@ -28,6 +29,8 @@ import { TagGameResults } from "./TagGameResults";
 import { TagEditForm } from "./TagEditForm";
 import { useTagsPageState } from "./useTagsPageState";
 
+const TAG_RENDER_BATCH = 120;
+
 export default function TagsPage() {
   const {
     headerRef, t, loading, gameMode, tags, matchedGames, searching, visibleTags, selecting,
@@ -41,6 +44,22 @@ export default function TagsPage() {
     setEditName, saveEdit, aliasTag, setError, toast, pendingDelete, listSeparator, moreNames,
     deleteError, remove, unusedCandidates, batchMergeOpen, setBatchMergeOpen,
   } = useTagsPageState();
+  const [visibleCount, setVisibleCount] = useState(TAG_RENDER_BATCH);
+  useEffect(() => {
+    setVisibleCount(TAG_RENDER_BATCH);
+  }, [search, sort, searchMode]);
+  useEffect(() => {
+    if (targetTagId === null) return;
+    const index = sortedTags.findIndex(tag => tag.id === targetTagId);
+    if (index >= visibleCount) setVisibleCount(index + TAG_RENDER_BATCH);
+  }, [targetTagId, sortedTags, visibleCount]);
+  const handleRevealTag = (id: number) => {
+    const index = sortedTags.findIndex(tag => tag.id === id);
+    if (index >= visibleCount) setVisibleCount(index + TAG_RENDER_BATCH);
+    revealTag(id);
+  };
+  const renderedTags = sortedTags.slice(0, visibleCount);
+  const popularIndex = new Map(popular.map((item, idx) => [item.id, idx]));
 
   return (
     <div className="tags-page flex flex-col gap-4 p-5">
@@ -155,7 +174,7 @@ export default function TagsPage() {
           <div>
             {popular.map((tag, index) => (
               <button type="button" key={tag.id} data-hue={index} disabled={editingId !== null}
-                onClick={() => revealTag(tag.id)} title={t("tags.expandTag", { name: tagLabel(tag.name) })}>
+                onClick={() => handleRevealTag(tag.id)} title={t("tags.expandTag", { name: tagLabel(tag.name) })}>
                 <span className="tag-rank" aria-hidden="true">0{index + 1}</span>
                 <strong className="truncate">{tagLabel(tag.name)}</strong>
                 <span>{t("tags.usedCount", { count: usageCount.get(tag.id) ?? 0 })}</span>
@@ -169,6 +188,7 @@ export default function TagsPage() {
       {/* List ------------------------------------------------------------ */}
       {!loading && tags.length === 0 ? (
         <EmptyState
+          icon={<GeometryIcon name="tags" />}
           title={t("tags.emptyTitle")}
           description={t("tags.empty")}
         />
@@ -206,9 +226,9 @@ export default function TagsPage() {
             <span className="tags-actions">{t("tags.headerActions")}</span>
           </div>
 
-          {sortedTags.map(tag => (
+          {renderedTags.map(tag => (
             <TagEntry key={tag.id} tag={tag} label={tagLabel(tag.name)}
-              hue={popular.some(item => item.id === tag.id) ? popular.findIndex(item => item.id === tag.id) : tag.id % 6}
+              hue={popularIndex.get(tag.id) ?? tag.id % 6}
               used={usageCount.get(tag.id) ?? 0} maxUsage={maxUsage} located={targetTagId === tag.id}
               selecting={selecting} selected={selectedIds.has(tag.id)} deleting={deleting}
               expanded={expandedTagIds.has(tag.id) && editingId !== tag.id && !selecting}
@@ -221,6 +241,18 @@ export default function TagsPage() {
               ) : null}
             />
           ))}
+          {sortedTags.length > visibleCount ? (
+            <div className="flex justify-center border-t border-border p-3">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setVisibleCount(count => count + TAG_RENDER_BATCH)}
+              >
+                {t("libraryResults.loadMoreShowingOf", { count: visibleCount, v1: sortedTags.length })}
+              </Button>
+            </div>
+          ) : null}
         </div>
       )}
 

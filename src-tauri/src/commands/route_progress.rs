@@ -195,7 +195,7 @@ pub async fn route_progress_order(app: AppHandle, game_id: i64, order: Vec<i64>)
         return Err(error("路线列表过长"));
     }
     let db = pool(&app).await?;
-    let mut tx = db.begin().await?;
+    let mut tx = super::util::begin_write(&db).await?;
     for (index, id) in order.iter().enumerate() {
         sqlx::query("UPDATE route_progress SET position = ? WHERE id = ? AND game_id = ?")
             .bind((index as i64) + 1)

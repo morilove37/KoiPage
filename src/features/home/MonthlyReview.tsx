@@ -116,7 +116,7 @@ export function MonthlyReview({ now, setNow, refreshKey, gamesById, currentMonth
     }
   };
 
-  return <Dialog open title={t("monthlyReview.monthlyRecap")} onClose={() => { if (!saving) onClose(); }} footer={
+  return <Dialog open title={t("monthlyReview.monthlyRecap")} workspaceSize="medium" onClose={() => { if (!saving) onClose(); }} footer={
     <Button size="sm" loading={saving} disabled={loading || Boolean(error) || !works.length} onClick={() => void exportReview()}>{t("monthlyReview.exportPNG")}</Button>
   }>
     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -130,7 +130,7 @@ export function MonthlyReview({ now, setNow, refreshKey, gamesById, currentMonth
         <p className="text-destructive">{t("monthlyReview.couldNotLoadRecap")}{error}</p>
         <Button size="sm" variant="outline" onClick={previous ? () => setAttempt(value => value + 1) : retryCurrent}>{t("common.retry")}</Button>
       </div> : <>
-        <dl className="mt-4 grid grid-cols-3 gap-2">
+        <dl key={month} className="motion-safe:animate-fade-in mt-4 grid grid-cols-3 gap-2">
           {metrics.map(metric => <div key={metric.label} className="stat-tile rounded-lg border border-border bg-primary/5 px-3 py-3">
             <dt className="text-xs text-muted-foreground">{metric.label}</dt>
             <dd className="mt-1 break-words text-sm font-semibold tabular-nums text-primary">{metric.value}</dd>
@@ -138,7 +138,7 @@ export function MonthlyReview({ now, setNow, refreshKey, gamesById, currentMonth
         </dl>
         {works.length ? <>
           <h3 className="mt-4 text-sm font-semibold">{t("monthlyReview.mostPlayed")}</h3>
-          <ol className="mt-2 divide-y divide-border">
+          <ol key={month} className="motion-safe:animate-fade-in mt-2 divide-y divide-border">
             {works.map((work, index) => <li key={work.gameId} className="flex min-w-0 items-center gap-2 rounded px-1.5 py-2 text-sm transition-colors hover:bg-accent/50">
               <span className="w-6 shrink-0 text-xs tabular-nums text-muted-foreground">{index + 1}.</span>
               {work.available ? <Link to={`/library/${work.gameId}?tab=history`} title={work.title} className="min-w-0 flex-1 truncate rounded hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{work.title}</Link>

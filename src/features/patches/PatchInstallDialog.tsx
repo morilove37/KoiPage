@@ -359,7 +359,7 @@ export function PatchInstallDialog({
           ? t('patches.wizardDoneDescription')
           : t('patches.wizardDescription')
       }
-      className="max-w-2xl"
+      className="max-w-2xl" workspaceSize="large"
       footer={
         doneResult ? (
           <Button type="button" onClick={onClose}>

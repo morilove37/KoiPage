@@ -58,6 +58,16 @@ export function playTimeWindow(now: Date) {
   return { start: new Date(Math.min(+starts.week, +starts.month)).toISOString(), end: end.toISOString() };
 }
 
+/** Lookback days for home insight cards (~two months for week/month/streak). */
+export const HOME_SESSION_LOOKBACK_DAYS = 62;
+
+/** Local calendar bounds for home insight cards (~two months through today). */
+export function homeSessionsWindow(now: Date) {
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - HOME_SESSION_LOOKBACK_DAYS);
+  const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  return { start: start.toISOString(), end: end.toISOString() };
+}
+
 /** Shared normalization keeps current-period charts and historical reviews aligned. */
 export function completedPlaySessions(sessions: readonly PlaySession[], cutoff: number) {
   return sessions.flatMap(session => {

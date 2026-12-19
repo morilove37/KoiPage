@@ -146,7 +146,6 @@ pub fn run() {
         .plugin(commands::backup::restore_plugin())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .setup(|app| {
             commands::window::remember_app(app.handle().clone());
@@ -279,6 +278,9 @@ pub fn run() {
             commands::games::game_update,
             commands::games::game_delete,
             commands::games::games_delete,
+            commands::games::archived_game_ids,
+            commands::games::games_search_note_ids,
+            commands::games::game_tab_counts,
             commands::games::games_tags_get,
             commands::games::games_stats,
             commands::library_order::library_order_set,

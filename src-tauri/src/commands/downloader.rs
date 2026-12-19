@@ -3,7 +3,7 @@ use serde::Serialize;
 use std::{
     collections::HashMap,
     fs::OpenOptions,
-    io::{Read, Seek, SeekFrom, Write},
+    io::{Seek, SeekFrom, Write},
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -138,7 +138,10 @@ impl ProgressThrottle {
     }
 }
 
-fn filename_from_response(response: &reqwest::blocking::Response, url: &str) -> String {
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const READ_TIMEOUT: Duration = Duration::from_secs(60);
+
+fn filename_from_response(response: &reqwest::Response, url: &str) -> String {
     if let Some(value) = response
         .headers()
         .get(CONTENT_DISPOSITION)
@@ -181,14 +184,14 @@ fn sanitize_filename(value: &str) -> String {
     }
 }
 
-fn sleep_with_cancel(cancel: &AtomicBool, total_ms: u64) -> bool {
+async fn sleep_with_cancel(cancel: &AtomicBool, total_ms: u64) -> bool {
     let mut waited = 0u64;
     while waited < total_ms {
         if cancel.load(Ordering::Relaxed) {
             return true;
         }
         let step = (total_ms - waited).min(50);
-        std::thread::sleep(Duration::from_millis(step));
+        tokio::time::sleep(Duration::from_millis(step)).await;
         waited += step;
     }
     cancel.load(Ordering::Relaxed)
@@ -227,14 +230,10 @@ pub async fn download_file(
         id: download_id.clone(),
     };
 
-    tauri::async_runtime::spawn_blocking(move || {
-        download_impl(app, parsed.to_string(), destination, connections, download_id, cancel)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    download_impl(app, parsed.to_string(), destination, connections, download_id, cancel).await
 }
 
-fn download_impl(
+async fn download_impl(
     app: tauri::AppHandle,
     url: String,
     destination: PathBuf,
@@ -246,12 +245,15 @@ fn download_impl(
         return Err("下载已取消".into());
     }
 
-    let mut builder = reqwest::blocking::Client::builder().user_agent("KoiPage Downloader/1.0");
-    if let Some(proxy) = crate::net::proxy::current() {
-        builder = builder.proxy(proxy);
-    }
-    let client = builder.build().map_err(|e| e.to_string())?;
-    let probe = client.head(&url).send().map_err(|e| format!("连接失败：{e}"))?;
+    let client = crate::net::proxy::shared(crate::net::proxy::Profile::Plain)
+        .map_err(|e| e.0)?;
+    let probe = client
+        .head(&url)
+        .header(reqwest::header::USER_AGENT, "KoiPage Downloader/1.0")
+        .timeout(CONNECT_TIMEOUT)
+        .send()
+        .await
+        .map_err(|e| format!("连接失败：{e}"))?;
     if !probe.status().is_success() {
         return Err(format!("服务器返回错误：{}", probe.status()));
     }
@@ -271,13 +273,20 @@ fn download_impl(
     } else {
         destination
     };
-    let parent = destination.parent().ok_or("无效的保存路径")?;
-    std::fs::create_dir_all(parent).map_err(|e| format!("无法创建保存目录：{e}"))?;
+    let parent = destination.parent().ok_or("无效的保存路径")?.to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || {
+        std::fs::create_dir_all(&parent).map_err(|e| format!("无法创建保存目录：{e}"))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
 
     let range_probe = client
         .get(&url)
+        .header(reqwest::header::USER_AGENT, "KoiPage Downloader/1.0")
         .header(RANGE, "bytes=0-0")
+        .timeout(CONNECT_TIMEOUT)
         .send()
+        .await
         .map_err(|e| format!("连接失败：{e}"))?;
     let supports_ranges = range_probe.status().as_u16() == 206;
     drop(range_probe);
@@ -286,128 +295,166 @@ fn download_impl(
         return Err("下载已取消".into());
     }
 
-    let throttle = ProgressThrottle::new(PROGRESS_EMIT_INTERVAL);
+    let throttle = Arc::new(ProgressThrottle::new(PROGRESS_EMIT_INTERVAL));
 
     if total == 0 || !supports_ranges || connections < 2 {
-        let result = (|| -> Result<(), String> {
+        let dest_cleanup = destination.clone();
+        let result = async {
             let mut response = client
                 .get(&url)
+                .header(reqwest::header::USER_AGENT, "KoiPage Downloader/1.0")
                 .send()
+                .await
                 .map_err(|e| e.to_string())?
                 .error_for_status()
                 .map_err(|e| e.to_string())?;
             let total = response.content_length().unwrap_or(total);
-            let mut output = OpenOptions::new()
-                .create(true)
-                .truncate(true)
-                .write(true)
-                .open(&destination)
-                .map_err(|e| e.to_string())?;
+            let dest_open = destination.clone();
+            let mut output = tauri::async_runtime::spawn_blocking(move || {
+                OpenOptions::new()
+                    .create(true)
+                    .truncate(true)
+                    .write(true)
+                    .open(&dest_open)
+                    .map_err(|e| e.to_string())
+            })
+            .await
+            .map_err(|e| e.to_string())??;
             let mut downloaded = 0u64;
-            let mut buffer = [0u8; 64 * 1024];
             loop {
                 if cancel.load(Ordering::Relaxed) {
                     return Err("下载已取消".into());
                 }
-                let count = response.read(&mut buffer).map_err(|e| e.to_string())?;
-                if count == 0 {
+                let next_chunk = tokio::time::timeout(READ_TIMEOUT, response.chunk())
+                    .await
+                    .map_err(|_| "读取超时".to_string())?
+                    .map_err(|e| e.to_string())?;
+                let Some(chunk) = next_chunk else {
                     break;
-                }
-                output.write_all(&buffer[..count]).map_err(|e| e.to_string())?;
-                downloaded += count as u64;
+                };
+                output.write_all(&chunk).map_err(|e| e.to_string())?;
+                downloaded += chunk.len() as u64;
                 throttle.maybe_emit(&app, &download_id, downloaded, total);
             }
+            output.flush().map_err(|e| e.to_string())?;
             throttle.emit_final(&app, &download_id, downloaded, total);
             Ok(())
-        })();
+        }
+        .await;
         if result.is_err() {
-            let _ = std::fs::remove_file(&destination);
+            let _ = std::fs::remove_file(&dest_cleanup);
         }
         return result.map(|()| destination.to_string_lossy().into_owned());
     }
 
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .read(true)
-        .write(true)
-        .open(&destination)
-        .map_err(|e| e.to_string())?;
-    file.set_len(total).map_err(|e| e.to_string())?;
-    drop(file);
+    let dest_alloc = destination.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .read(true)
+            .write(true)
+            .open(&dest_alloc)
+            .map_err(|e| e.to_string())?;
+        file.set_len(total).map_err(|e| e.to_string())?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
 
     let completed = Arc::new(AtomicU64::new(0));
     let chunk_size = total.div_ceil(connections as u64);
-    let result = std::thread::scope(|scope| {
-        let mut handles = Vec::new();
-        for index in 0..connections {
-            let start = index as u64 * chunk_size;
-            if start >= total {
-                break;
-            }
-            let end = (start + chunk_size - 1).min(total - 1);
-            let client = client.clone();
-            let path = destination.clone();
-            let url = url.clone();
-            let app = app.clone();
-            let id = download_id.clone();
-            let completed = Arc::clone(&completed);
-            let cancel = Arc::clone(&cancel);
-            let throttle = &throttle;
-            handles.push(scope.spawn(move || -> Result<(), String> {
-                let mut current_offset = start;
-                let mut last_err = String::new();
+    let mut set = tokio::task::JoinSet::new();
+    for index in 0..connections {
+        let start = index as u64 * chunk_size;
+        if start >= total {
+            break;
+        }
+        let end = (start + chunk_size - 1).min(total - 1);
+        let client = client.clone();
+        let path = destination.clone();
+        let url = url.clone();
+        let app = app.clone();
+        let id = download_id.clone();
+        let completed = Arc::clone(&completed);
+        let cancel = Arc::clone(&cancel);
+        let throttle = Arc::clone(&throttle);
+        set.spawn(async move {
+            let mut current_offset = start;
+            let mut last_err = String::new();
 
-                for attempt in 0..MAX_CHUNK_ATTEMPTS {
-                    if cancel.load(Ordering::Relaxed) {
-                        return Err("下载已取消".into());
-                    }
-                    if current_offset > end {
-                        return Ok(());
-                    }
-                    match download_chunk_attempt(
-                        &client,
-                        &url,
-                        &path,
-                        current_offset,
-                        end,
-                        &mut current_offset,
-                        total,
-                        &completed,
-                        &cancel,
-                        throttle,
-                        &app,
-                        &id,
-                    ) {
-                        Ok(()) => return Ok(()),
-                        Err(err) => {
-                            if cancel.load(Ordering::Relaxed) || err == "下载已取消" {
+            for attempt in 0..MAX_CHUNK_ATTEMPTS {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("下载已取消".into());
+                }
+                if current_offset > end {
+                    return Ok(());
+                }
+                match download_chunk_attempt(
+                    &client,
+                    &url,
+                    &path,
+                    current_offset,
+                    end,
+                    &mut current_offset,
+                    total,
+                    &completed,
+                    &cancel,
+                    &throttle,
+                    &app,
+                    &id,
+                )
+                .await
+                {
+                    Ok(()) => return Ok(()),
+                    Err(err) => {
+                        if cancel.load(Ordering::Relaxed) || err == "下载已取消" {
+                            return Err("下载已取消".into());
+                        }
+                        last_err = err;
+                        if attempt + 1 < MAX_CHUNK_ATTEMPTS {
+                            let backoff = RETRY_BACKOFFS_MS
+                                .get(attempt)
+                                .copied()
+                                .unwrap_or(800);
+                            if sleep_with_cancel(&cancel, backoff).await {
                                 return Err("下载已取消".into());
-                            }
-                            last_err = err;
-                            if attempt + 1 < MAX_CHUNK_ATTEMPTS {
-                                let backoff = RETRY_BACKOFFS_MS
-                                    .get(attempt)
-                                    .copied()
-                                    .unwrap_or(800);
-                                if sleep_with_cancel(&cancel, backoff) {
-                                    return Err("下载已取消".into());
-                                }
                             }
                         }
                     }
                 }
-                Err(last_err)
-            }));
+            }
+            Err(last_err)
+        });
+    }
+
+    let mut first_err: Option<String> = None;
+    while let Some(joined) = set.join_next().await {
+        match joined {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                if first_err.is_none() {
+                    first_err = Some(err);
+                }
+                cancel.store(true, Ordering::Relaxed);
+                set.abort_all();
+                break;
+            }
+            Err(_) => {
+                if first_err.is_none() {
+                    first_err = Some("下载任务异常退出".to_string());
+                }
+                cancel.store(true, Ordering::Relaxed);
+                set.abort_all();
+                break;
+            }
         }
-        for handle in handles {
-            handle.join().map_err(|_| "下载线程异常退出".to_string())??;
-        }
-        Ok(())
-    });
-    if result.is_err() {
+    }
+    if let Some(err) = first_err {
+        // Wait for aborted tasks to finish dropping file handles before deletion.
+        while set.join_next().await.is_some() {}
         let _ = std::fs::remove_file(&destination);
-        return Err(result.unwrap_err());
+        return Err(err);
     }
     throttle.emit_final(
         &app,
@@ -419,8 +466,8 @@ fn download_impl(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn download_chunk_attempt(
-    client: &reqwest::blocking::Client,
+async fn download_chunk_attempt(
+    client: &reqwest::Client,
     url: &str,
     path: &PathBuf,
     start_offset: u64,
@@ -435,8 +482,10 @@ fn download_chunk_attempt(
 ) -> Result<(), String> {
     let mut response = client
         .get(url)
+        .header(reqwest::header::USER_AGENT, "KoiPage Downloader/1.0")
         .header(RANGE, format!("bytes={start_offset}-{end}"))
         .send()
+        .await
         .map_err(|e| e.to_string())?
         .error_for_status()
         .map_err(|e| e.to_string())?;
@@ -449,22 +498,24 @@ fn download_chunk_attempt(
         .map_err(|e| e.to_string())?;
     file.seek(SeekFrom::Start(start_offset))
         .map_err(|e| e.to_string())?;
-    let mut buffer = [0u8; 64 * 1024];
     let expected_end = end + 1;
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Err("下载已取消".into());
         }
-        let count = response.read(&mut buffer).map_err(|e| e.to_string())?;
-        if count == 0 {
+        let next_chunk = tokio::time::timeout(READ_TIMEOUT, response.chunk())
+            .await
+            .map_err(|_| "分片读取超时".to_string())?
+            .map_err(|e| e.to_string())?;
+        let Some(chunk) = next_chunk else {
             break;
-        }
+        };
         let remaining = expected_end.saturating_sub(*current_offset) as usize;
         if remaining == 0 {
             break;
         }
-        let to_write = count.min(remaining);
-        file.write_all(&buffer[..to_write])
+        let to_write = chunk.len().min(remaining);
+        file.write_all(&chunk[..to_write])
             .map_err(|e| e.to_string())?;
         *current_offset += to_write as u64;
         let downloaded = completed.fetch_add(to_write as u64, Ordering::Relaxed) + to_write as u64;

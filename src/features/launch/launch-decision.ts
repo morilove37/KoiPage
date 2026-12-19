@@ -3,13 +3,12 @@ import type { PresetSet } from './preset-api';
 /**
  * Pure launch-routing rules, shared by the one-click launcher and its tests.
  *
- * Clicking "play" used to open the launch dialog whenever locale emulation was
- * on, because the dialog was the only place that knew how to launch a localized
- * game. That made the common case (locale emulation configured, everything
- * ready) take two clicks. The rules below keep the dialog for the cases where
- * the user really has to decide something — locale emulation off, Magpie needs
- * a restart, or the read-only preflight found a blocking problem — and allow a
- * one-click start otherwise.
+ * Clicking "play" should start the game directly whenever nothing needs the
+ * user's decision — whether locale emulation is enabled or disabled. The rules
+ * below keep the launch dialog only for the cases where the user really has to
+ * act — Magpie needs a restart, or the read-only preflight found a blocking
+ * problem — and allow a one-click start otherwise. Explicit "带选项启动"
+ * entries bypass this gate and always open the dialog.
  *
  * The module is plain TypeScript with type-only imports so `node --test` can
  * load it directly (same pattern as `player-state.ts`).
@@ -28,8 +27,6 @@ export interface PreflightSnapshot {
 }
 
 export type DialogReason =
-  /** Locale emulation is not in effect for this game. */
-  | 'locale-off'
   /** Magpie is running and this game's scaling mode requires a restart. */
   | 'magpie-restart'
   /** The read-only preflight reported at least one blocking error. */
@@ -54,17 +51,16 @@ export function magpieNeedsRestart(effective: Pick<LaunchProfileSnapshot, 'magpi
 /**
  * Decide whether the next click can start the game directly.
  *
- * Direct launch requires *all* of:
- *  - locale emulation actually takes effect (`effective.locale` is the value
- *    after resolving "inherit"/custom tool; the backend refuses to launch when
- *    a custom tool path is unusable, and the preflight reports that as an error);
+ * Direct launch requires:
  *  - Magpie does not need a restart;
  *  - the read-only preflight reports zero errors (`launch_preflight` checks the
  *    archived flag, the effective executable — including an active preset —,
  *    locale tool availability and script incompatibility).
  *
- * A missing preflight is not treated as "ready": we open the dialog, which
- * re-runs the check and shows why.
+ * Locale emulation being off or on does not force the dialog: the backend
+ * launches directly in both cases, and users who want to flip launch-time
+ * switches or presets use "带选项启动". A missing preflight is not treated as
+ * "ready": we open the dialog, which re-runs the check and shows why.
  */
 export function decideLaunchRoute(input: {
   effective: LaunchProfileSnapshot;
@@ -73,7 +69,6 @@ export function decideLaunchRoute(input: {
 }): LaunchRoute {
   const { effective, preflight, magpieRunning } = input;
   if (magpieNeedsRestart(effective, magpieRunning)) return { kind: 'dialog', reason: 'magpie-restart' };
-  if (!effective.locale) return { kind: 'dialog', reason: 'locale-off' };
   if (preflight === null) return { kind: 'dialog', reason: 'preflight-unavailable' };
   if (preflight.errors > 0) return { kind: 'dialog', reason: 'preflight-errors' };
   return { kind: 'direct' };

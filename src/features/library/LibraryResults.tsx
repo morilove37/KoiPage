@@ -489,6 +489,7 @@ export function LibraryResults({
                   tags={tagsForGame(game.id)}
                   onToggleFavorite={onToggleFavorite}
                   density={density}
+                  columns={columns}
                   selectable={selectMode}
                   selected={selectedIds.has(game.id)}
                   onToggleSelected={onToggleSelected}

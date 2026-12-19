@@ -243,7 +243,12 @@ pub async fn magpie_status(app: AppHandle) -> CmdResult<MagpieStatus> {
     let db = pool(&app).await?;
     let source = super::setting(&db, SOURCE_KEY).await?;
     let custom = super::setting(&db, PATH_KEY).await?;
-    Ok(build_status(&app, source.as_deref(), custom.as_deref()))
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        build_status(&app_clone, source.as_deref(), custom.as_deref())
+    })
+    .await
+    .map_err(|e| CmdError(format!("查询 Magpie 状态失败：{e}")))
 }
 
 /// `magpie_scaling_config` — scaling modes and the current default.
@@ -252,20 +257,25 @@ pub async fn magpie_status(app: AppHandle) -> CmdResult<MagpieStatus> {
 /// default is returned, so a fresh machine already shows the intended presets.
 #[tauri::command]
 pub async fn magpie_scaling_config(app: AppHandle) -> CmdResult<ScalingConfig> {
-    let (value, config_path, using_app_defaults) = match current_config_path(&app).await? {
-        Some(config) => (
-            read_config_value(&config)?,
-            Some(config.to_string_lossy().into_owned()),
-            false,
-        ),
-        None => (default_config_value()?, None, true),
-    };
-    Ok(ScalingConfig {
-        modes: scaling_modes(&value),
-        default_index: default_scaling_index(&value),
-        config_path,
-        using_app_defaults,
+    let config_opt = current_config_path(&app).await?;
+    tauri::async_runtime::spawn_blocking(move || -> CmdResult<ScalingConfig> {
+        let (value, config_path, using_app_defaults) = match config_opt {
+            Some(config) => (
+                read_config_value(&config)?,
+                Some(config.to_string_lossy().into_owned()),
+                false,
+            ),
+            None => (default_config_value()?, None, true),
+        };
+        Ok(ScalingConfig {
+            modes: scaling_modes(&value),
+            default_index: default_scaling_index(&value),
+            config_path,
+            using_app_defaults,
+        })
     })
+    .await
+    .map_err(|e| CmdError(format!("读取 Magpie 配置失败：{e}")))?
 }
 
 /// `magpie_scaling_set` — remember a default scaling mode and, when Magpie is
@@ -280,47 +290,51 @@ pub async fn magpie_scaling_set(app: AppHandle, mode: String) -> CmdResult<Scali
     }
 
     let exe = current_exe(&app).await?;
-    let config = match config_path(exe.as_deref()) {
-        Some(config) => config,
-        None => {
-            // First run: create Magpie's config from the bundled default so the
-            // chosen mode can be applied now instead of after Magpie writes one.
-            let target = default_config_file(exe.as_deref())
-                .ok_or_else(|| CmdError("无法找到 Magpie 配置目录".into()))?;
-            write_default_config(&target)?;
-            target
+    let exe_for_cfg = exe.clone();
+    let mode_for_check = mode.clone();
+    let config = tauri::async_runtime::spawn_blocking(move || -> CmdResult<PathBuf> {
+        let config = match config_path(exe_for_cfg.as_deref()) {
+            Some(config) => config,
+            None => {
+                let target = default_config_file(exe_for_cfg.as_deref())
+                    .ok_or_else(|| CmdError("无法找到 Magpie 配置目录".into()))?;
+                write_default_config(&target)?;
+                target
+            }
+        };
+        let value = read_config_value(&config)?;
+        if !scaling_modes(&value).iter().any(|item| item.name == mode_for_check) {
+            return Err(CmdError(format!(
+                "本机 Magpie 配置中没有名为「{mode_for_check}」的缩放模式"
+            )));
         }
-    };
+        Ok(config)
+    })
+    .await
+    .map_err(|e| CmdError(format!("检查 Magpie 配置失败：{e}")))??;
 
-    // Reject a mode that disappeared from the config instead of persisting a
-    // name that can never be applied.
-    let value = read_config_value(&config)?;
-    if !scaling_modes(&value).iter().any(|item| item.name == mode) {
-        return Err(CmdError(format!("本机 Magpie 配置中没有名为「{mode}」的缩放模式")));
-    }
     store_setting(&db, SCALING_MODE_KEY, &mode).await?;
 
     let config_path = Some(config.to_string_lossy().into_owned());
-    // Only a real Magpie of ours owns this file; an unrelated same-named process
-    // must not stop the write.
-    let mut managed = Vec::new();
-    if let Some(path) = exe.as_ref() {
-        push_unique(&mut managed, path.clone());
-    }
-    for path in detect_all() {
-        push_unique(&mut managed, path);
-    }
-    if !our_processes(running_processes(), &managed).is_empty() {
-        return Ok(ScalingSetResult {
-            applied: false,
-            reason: Some("running"),
-            config_path,
-        });
-    }
-    write_scaling_mode(&config, &mode)?;
+    let applied = tauri::async_runtime::spawn_blocking(move || -> CmdResult<bool> {
+        let mut managed = Vec::new();
+        if let Some(path) = exe.as_ref() {
+            push_unique(&mut managed, path.clone());
+        }
+        for path in detect_all() {
+            push_unique(&mut managed, path);
+        }
+        if !our_processes(running_processes(), &managed).is_empty() {
+            return Ok(false);
+        }
+        write_scaling_mode(&config, &mode)?;
+        Ok(true)
+    })
+    .await
+    .map_err(|e| CmdError(format!("写入 Magpie 配置失败：{e}")))??;
     Ok(ScalingSetResult {
-        applied: true,
-        reason: None,
+        applied,
+        reason: (!applied).then_some("running"),
         config_path,
     })
 }
@@ -334,20 +348,24 @@ pub async fn magpie_scaling_set(app: AppHandle, mode: String) -> CmdResult<Scali
 pub async fn magpie_scaling_reset(app: AppHandle) -> CmdResult<ScalingResetResult> {
     let db = pool(&app).await?;
     let custom = super::setting(&db, PATH_KEY).await?;
-    let managed = managed_magpie_paths(Some(&app), custom.as_deref());
-    if !our_processes(running_processes(), &managed).is_empty() {
-        return Err(CmdError("Magpie 正在运行，请先退出 Magpie 再恢复默认配置。".into()));
-    }
-    // Validate the bundled payload before touching the user's file.
-    default_config_value()?;
-
     let exe = current_exe(&app).await?;
-    let config = match config_path(exe.as_deref()) {
-        Some(config) => config,
-        None => default_config_file(exe.as_deref())
-            .ok_or_else(|| CmdError("无法找到 Magpie 配置目录".into()))?,
-    };
-    let backup = restore_default_config(&config)?;
+    let app_clone = app.clone();
+    let (config, backup) = tauri::async_runtime::spawn_blocking(move || -> CmdResult<(PathBuf, Option<PathBuf>)> {
+        let managed = managed_magpie_paths(Some(&app_clone), custom.as_deref());
+        if !our_processes(running_processes(), &managed).is_empty() {
+            return Err(CmdError("Magpie 正在运行，请先退出 Magpie 再恢复默认配置。".into()));
+        }
+        default_config_value()?;
+        let config = match config_path(exe.as_deref()) {
+            Some(config) => config,
+            None => default_config_file(exe.as_deref())
+                .ok_or_else(|| CmdError("无法找到 Magpie 配置目录".into()))?,
+        };
+        let backup = restore_default_config(&config)?;
+        Ok((config, backup))
+    })
+    .await
+    .map_err(|e| CmdError(format!("重置 Magpie 配置失败：{e}")))??;
     sqlx::query("DELETE FROM settings WHERE key = ?")
         .bind(SCALING_MODE_KEY)
         .execute(&db)

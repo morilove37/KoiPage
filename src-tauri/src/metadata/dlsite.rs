@@ -20,8 +20,20 @@ const BASE: &str = "https://www.dlsite.com";
 const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 const TIMEOUT_MESSAGE: &str = "DLsite 请求超时，请稍后重试";
 
+static BASE_URL: std::sync::LazyLock<Option<reqwest::Url>> =
+    std::sync::LazyLock::new(|| reqwest::Url::parse(BASE).ok());
+static SELECTORS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, Selector>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
 fn selector(css: &str) -> Selector {
-    Selector::parse(css).expect("CSS literals in this module are covered by tests")
+    let mut cache = SELECTORS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(sel) = cache.get(css) {
+        return sel.clone();
+    }
+    let parsed = Selector::parse(css).expect("CSS literals in this module are covered by tests");
+    cache.insert(css.to_string(), parsed.clone());
+    parsed
 }
 
 fn text(element: ElementRef<'_>) -> String {
@@ -42,7 +54,7 @@ fn absolute(value: &str) -> Option<String> {
     let value = value.trim();
     if value.is_empty() || value.starts_with("data:") { return None; }
     if value.starts_with("//") { return Some(format!("https:{value}")); }
-    reqwest::Url::parse(BASE).ok()?.join(value).ok().map(|url| url.to_string())
+    BASE_URL.as_ref()?.join(value).ok().map(|url| url.to_string())
 }
 
 /// Pull the largest candidate out of `:thumb-candidates`.

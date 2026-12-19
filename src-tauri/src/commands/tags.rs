@@ -52,13 +52,14 @@ pub async fn tag_update(
     color: Option<Option<String>>,
 ) -> CmdResult<Tag> {
     let pool = pool(&app).await?;
+    let mut tx = begin_write(&pool).await?;
 
     if let Some(name) = name.as_deref() {
         let name = required_string(name, "name")?;
         let clash: Option<(i64,)> = sqlx::query_as("SELECT id FROM tags WHERE name = ? AND id <> ?")
             .bind(&name)
             .bind(id)
-            .fetch_optional(&pool)
+            .fetch_optional(&mut *tx)
             .await?;
         if clash.is_some() {
             return Err(CmdError(format!("tag {name:?} already exists")));
@@ -66,7 +67,7 @@ pub async fn tag_update(
         let result = sqlx::query("UPDATE tags SET name = ? WHERE id = ?")
             .bind(&name)
             .bind(id)
-            .execute(&pool)
+            .execute(&mut *tx)
             .await?;
         if result.rows_affected() == 0 {
             return Err(not_found("tag", id));
@@ -77,7 +78,7 @@ pub async fn tag_update(
         let result = sqlx::query("UPDATE tags SET color = ? WHERE id = ?")
             .bind(optional_string(color.clone()))
             .bind(id)
-            .execute(&pool)
+            .execute(&mut *tx)
             .await?;
         if result.rows_affected() == 0 {
             return Err(not_found("tag", id));
@@ -86,9 +87,11 @@ pub async fn tag_update(
 
     let tag = sqlx::query_as::<_, Tag>("SELECT id, name, color FROM tags WHERE id = ?")
         .bind(id)
-        .fetch_optional(&pool)
+        .fetch_optional(&mut *tx)
         .await?;
-    tag.ok_or_else(|| not_found("tag", id))
+    let tag = tag.ok_or_else(|| not_found("tag", id))?;
+    tx.commit().await?;
+    Ok(tag)
 }
 
 /// `tag_delete` — removes a tag; `game_tags` rows cascade away.
@@ -118,7 +121,7 @@ pub async fn game_set_tags(app: AppHandle, game_id: i64, tag_ids: Vec<i64>) -> C
         return Err(not_found("game", game_id));
     }
 
-    let mut tx = pool.begin().await?;
+    let mut tx = begin_write(&pool).await?;
     sqlx::query("DELETE FROM game_tags WHERE game_id = ?")
         .bind(game_id)
         .execute(&mut *tx)

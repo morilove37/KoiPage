@@ -100,7 +100,7 @@ export function MetadataSearchForm({
 
       {lookupMode === 'id' ? (
         <form
-          className="flex flex-col gap-3 rounded-xl border border-border bg-muted/20 p-3.5"
+          className="motion-safe:animate-fade-in flex flex-col gap-3 rounded-xl border border-border bg-muted/20 p-3.5"
           onSubmit={(event) => {
             event.preventDefault();
             onSubmitIds();
@@ -183,7 +183,7 @@ export function MetadataSearchForm({
       ) : (
         <>
           <form
-            className="flex flex-col gap-2"
+            className="motion-safe:animate-fade-in flex flex-col gap-2"
             onSubmit={(event) => {
               event.preventDefault();
               onSubmit();

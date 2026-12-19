@@ -6,7 +6,7 @@
 - Rust stable（edition 2024）、MSVC 构建工具、Windows SDK。
 - Microsoft WebView2。
 
-安装依赖后执行 `pnpm tauri dev`，前端 Vite 固定使用 1420 端口。启动前避免占用该端口。
+安装依赖后执行 `pnpm tauri dev`，前端 Vite 固定使用 14200 端口（原 1420 常被代理软件占用）。启动前避免占用该端口。
 
 ## 验证
 

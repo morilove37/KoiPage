@@ -96,13 +96,13 @@ export function Button({
       className={cn(
         'rounded-md px-3 py-1.5 text-sm tap disabled:cursor-not-allowed disabled:opacity-50',
         variant === 'primary' &&
-          'bg-primary text-primary-foreground hover:opacity-90 [.glass_&]:bg-primary/85 [.glass_&]:backdrop-blur-md',
+          'bg-primary text-primary-foreground hover:opacity-90 [.glass_&]:bg-primary/85',
         variant === 'default' &&
-          'border border-border bg-background hover:bg-accent hover:text-accent-foreground [.glass_&]:bg-white/5 [.glass_&]:backdrop-blur-md',
+          'border border-border bg-background hover:bg-accent hover:text-accent-foreground [.glass_&]:bg-white/5',
         variant === 'danger' &&
-          'border border-destructive/40 text-destructive hover:bg-destructive/10 [.glass_&]:backdrop-blur-sm',
+          'border border-destructive/40 text-destructive hover:bg-destructive/10',
         variant === 'ghost' &&
-          'text-muted-foreground hover:bg-accent hover:text-accent-foreground [.glass_&]:backdrop-blur-sm',
+          'text-muted-foreground hover:bg-accent hover:text-accent-foreground',
       )}
     >
       {children}

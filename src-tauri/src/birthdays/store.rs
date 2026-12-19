@@ -52,7 +52,17 @@ pub async fn list_characters(db: &SqlitePool) -> CmdResult<Vec<Character>> {
 }
 
 pub async fn list_sync(db: &SqlitePool) -> CmdResult<Vec<SyncState>> {
-    let rows=sqlx::query("SELECT g.id,g.title,g.vndb_id,g.bangumi_id,s.source,s.external_id,s.status,s.synced_at,s.error FROM games g LEFT JOIN birthday_sync s ON s.game_id=g.id ORDER BY g.id").fetch_all(db).await?;
+    let rows = list_sync_rows(db).await?;
+    Ok(rows.into_iter().map(|(state, _)| state).collect())
+}
+
+async fn list_sync_rows(db: &SqlitePool) -> CmdResult<Vec<(SyncState, Option<String>)>> {
+    let rows = sqlx::query(
+        "SELECT g.id,g.title,g.vndb_id,g.bangumi_id,s.source,s.external_id,s.status,s.synced_at,s.attempted_at,s.error \
+         FROM games g LEFT JOIN birthday_sync s ON s.game_id=g.id ORDER BY g.id",
+    )
+    .fetch_all(db)
+    .await?;
     Ok(rows
         .into_iter()
         .map(|r| {
@@ -64,7 +74,8 @@ pub async fn list_sync(db: &SqlitePool) -> CmdResult<Vec<SyncState>> {
             let same = selected.as_ref().is_some_and(|(s, id)| {
                 Some(s) == previous.as_ref() && Some(id) == external.as_ref()
             });
-            SyncState {
+            let attempted_at = if same { r.get("attempted_at") } else { None };
+            let state = SyncState {
                 game_id: r.get("id"),
                 title: r.get("title"),
                 source: selected.as_ref().map(|(s, _)| s.clone()),
@@ -78,25 +89,18 @@ pub async fn list_sync(db: &SqlitePool) -> CmdResult<Vec<SyncState>> {
                 },
                 synced_at: if same { r.get("synced_at") } else { None },
                 error: if same { r.get("error") } else { None },
-            }
+            };
+            (state, attempted_at)
         })
         .collect())
 }
 
 pub async fn sync_work(db: &SqlitePool, force: bool) -> CmdResult<Vec<SyncWork>> {
     let mut out = vec![];
-    for s in list_sync(db).await? {
+    for (s, attempt) in list_sync_rows(db).await? {
         let (Some(source), Some(id)) = (s.source, s.external_id) else {
             continue;
         };
-        let attempt: Option<String> = sqlx::query_scalar(
-            "SELECT attempted_at FROM birthday_sync WHERE game_id=? AND source=? AND external_id=?",
-        )
-        .bind(s.game_id)
-        .bind(&source)
-        .bind(&id)
-        .fetch_optional(db)
-        .await?;
         let age = |value: Option<&str>| {
             value
                 .and_then(|s| {
@@ -147,7 +151,7 @@ pub async fn save_work_cancellable(
     if cancelled() {
         return Ok(false);
     }
-    let mut tx = db.begin().await?;
+    let mut tx = crate::commands::util::begin_write(db).await?;
     if cancelled() {
         return Ok(false);
     }

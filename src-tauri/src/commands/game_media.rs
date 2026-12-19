@@ -203,7 +203,7 @@ struct NewMedia {
 }
 
 async fn insert(db: &SqlitePool, game_id: i64, kind: Kind, items: Vec<NewMedia>) -> CmdResult<u64> {
-    let mut tx = db.begin().await?;
+    let mut tx = super::util::begin_write(db).await?;
     let count = insert_group(&mut tx, game_id, kind, items).await?;
     tx.commit().await?;
     Ok(count)
@@ -215,16 +215,29 @@ async fn insert_group(
     kind: Kind,
     items: Vec<NewMedia>,
 ) -> CmdResult<u64> {
+    if items.is_empty() {
+        return Ok(0);
+    }
+    let mut next_pos: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(position), 0) + 1 FROM game_media WHERE game_id = ?",
+    )
+    .bind(game_id)
+    .fetch_one(&mut *db)
+    .await?;
     let mut count = 0;
     for item in items {
-        count += sqlx::query(
+        let affected = sqlx::query(
             "INSERT INTO game_media (game_id, kind, source, title, album, value, web_url, disc, track, position)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM game_media WHERE game_id = ?))
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(game_id, kind, source, value) DO NOTHING",
         )
         .bind(game_id).bind(kind.as_str()).bind(item.source).bind(item.title).bind(item.album)
         .bind(item.value).bind(item.web_url).bind(item.disc.map(i64::from)).bind(item.track.map(i64::from))
-        .bind(game_id).execute(&mut *db).await?.rows_affected();
+        .bind(next_pos).execute(&mut *db).await?.rows_affected();
+        if affected > 0 {
+            next_pos += 1;
+            count += affected;
+        }
     }
     Ok(count)
 }
@@ -735,7 +748,7 @@ pub async fn game_media_scan_local(app: AppHandle, game_id: i64) -> CmdResult<Lo
     .await
     .map_err(|_| error("扫描游戏目录失败。"))??;
     let found = pv.len() + ost.len();
-    let mut tx = db.begin().await?;
+    let mut tx = super::util::begin_write(&db).await?;
     let pv = insert_group(&mut tx, game_id, Kind::Pv, pv).await?;
     let ost = insert_group(&mut tx, game_id, Kind::Ost, ost).await?;
     tx.commit().await?;
@@ -1002,7 +1015,7 @@ pub async fn game_media_add_candidate(
 ) -> CmdResult<u64> {
     let _resources = super::resource_storage::operation_guard()?;
     let db = pool(&app).await?;
-    let mut tx = db.begin().await?;
+    let mut tx = super::util::begin_write(&db).await?;
     let id: Option<String> = sqlx::query_scalar("SELECT vndb_id FROM games WHERE id = ?")
         .bind(game_id)
         .fetch_optional(&mut *tx)

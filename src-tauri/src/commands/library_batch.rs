@@ -55,7 +55,7 @@ async fn apply_batch(
     if status.is_none() && patch.favorite.is_none() && add.is_empty() && remove.is_empty() {
         return Err(CmdError("请选择修改内容".into()));
     }
-    let mut tx = pool.begin().await?;
+    let mut tx = super::util::begin_write(pool).await?;
     // Validate all references in the transaction; never apply a stale selection
     // to a subset. Any SQL failure rolls back every preceding change.
     //

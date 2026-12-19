@@ -186,11 +186,14 @@ export function gameCreate(input: GameInput): Promise<Game> {
 export function gameUpdate(id: number, patch: GamePatch): Promise<Game> {
   return mutating(
     () => ready.then(() => invoke<Game>('game_update', { id, patch })),
-    // `game_update` returns the row only; tag/tag-name edits change links and
-    // possibly tag rows, which the full refresh reads back.
-    game => (patch.tags !== undefined || (patch.tagNames && patch.tagNames.length > 0)
-      ? null
-      : [{ type: 'game-upsert', game }]),
+    game => {
+      if (patch.tagNames && patch.tagNames.length > 0) return null;
+      const mutations: LibraryMutation[] = [{ type: 'game-upsert', game }];
+      if (patch.tags !== undefined) {
+        mutations.push({ type: 'game-tags', gameId: id, tagIds: [...patch.tags] });
+      }
+      return mutations;
+    },
   );
 }
 
@@ -224,7 +227,41 @@ export interface DeleteGamesResult {
  * **files on disk are never touched**.
  */
 export function gamesDelete(ids: number[]): Promise<DeleteGamesResult> {
-  return mutating(() => ready.then(() => invoke<DeleteGamesResult>('games_delete', { ids })));
+  return mutating(
+    () => ready.then(() => invoke<DeleteGamesResult>('games_delete', { ids })),
+    result => {
+      const missing = new Set(result.missing);
+      const removed = new Set<number>();
+      for (const id of ids) {
+        if (!missing.has(id)) removed.add(id);
+      }
+      return Array.from(removed, id => ({ type: 'game-remove', id }));
+    },
+  );
+}
+
+/** Game IDs whose notes match `query` (backend-side search fallback). */
+export function gamesSearchNoteIds(query: string): Promise<number[]> {
+  return ready.then(() => invoke<number[]>('games_search_note_ids', { query }));
+}
+
+export interface GameTabCounts {
+  patches: number;
+  saves: number;
+  media: number;
+  routesTotal: number;
+  routesDone: number;
+  screenshots: number;
+}
+
+/** Single-roundtrip badge counts for GameDetailPage tabs. */
+export function gameTabCounts(gameId: number): Promise<GameTabCounts> {
+  return ready.then(() => invoke<GameTabCounts>('game_tab_counts', { gameId }));
+}
+
+/** Archived game IDs without fetching the whole settings table. */
+export function archivedGameIds(): Promise<number[]> {
+  return ready.then(() => invoke<number[]>('archived_game_ids'));
 }
 
 /** All `[gameId, tagId]` links, for rendering tag chips without N+1 queries. */

@@ -133,11 +133,17 @@ pub async fn diagnostics_export(app: AppHandle, path: String) -> CmdResult<Diagn
         Err(e) => out.push_str(&format!("日志读取失败: {e}\n")),
     }
 
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| error(format!("无法创建目录：{e}")))?;
-    }
-    std::fs::write(target, out.as_bytes()).map_err(|e| error(format!("无法写入诊断包：{e}")))?;
     let bytes = out.len() as u64;
+    let target_owned = target.to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || -> CmdResult<()> {
+        if let Some(parent) = target_owned.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| error(format!("无法创建目录：{e}")))?;
+        }
+        std::fs::write(&target_owned, out.as_bytes())
+            .map_err(|e| error(format!("无法写入诊断包：{e}")))
+    })
+    .await
+    .map_err(|e| error(format!("导出诊断包失败：{e}")))??;
     crate::logging::record("INFO", "diagnostics", &format!("诊断包已导出 {bytes} 字节"));
     Ok(DiagnosticsReport {
         path: path.clone(),
@@ -194,7 +200,10 @@ pub async fn db_maintain(app: AppHandle) -> CmdResult<MaintainReport> {
     let db = pool(&app).await?;
     let started = std::time::Instant::now();
 
-    let bytes_before = database_bytes(&directory);
+    let dir_before = directory.clone();
+    let bytes_before = tauri::async_runtime::spawn_blocking(move || database_bytes(&dir_before))
+        .await
+        .map_err(|e| error(format!("统计数据库大小失败：{e}")))?;
     let freelist_before: i64 = sqlx::query_scalar("PRAGMA freelist_count")
         .fetch_one(&db)
         .await
@@ -207,10 +216,6 @@ pub async fn db_maintain(app: AppHandle) -> CmdResult<MaintainReport> {
         .map_err(|e| error(format!("完整性检查失败：{e}")))?;
     let integrity_ok = integrity == "ok";
 
-    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
-        .execute(&db)
-        .await
-        .map_err(|e| error(format!("WAL 检查点失败：{e}")))?;
     sqlx::query("ANALYZE")
         .execute(&db)
         .await
@@ -223,8 +228,15 @@ pub async fn db_maintain(app: AppHandle) -> CmdResult<MaintainReport> {
             .await
             .map_err(|e| error(format!("数据库整理失败：{e}")))?;
     }
+    let _ = sqlx::query("PRAGMA optimize").execute(&db).await;
+    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(&db)
+        .await
+        .map_err(|e| error(format!("WAL 检查点失败：{e}")))?;
 
-    let bytes_after = database_bytes(&directory);
+    let bytes_after = tauri::async_runtime::spawn_blocking(move || database_bytes(&directory))
+        .await
+        .map_err(|e| error(format!("统计数据库大小失败：{e}")))?;
     let report = MaintainReport {
         bytes_before,
         bytes_after,

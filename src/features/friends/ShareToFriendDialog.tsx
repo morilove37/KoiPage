@@ -278,7 +278,7 @@ export function ShareToFriendDialog({
       open={open}
       onClose={sending ? () => {} : onClose}
       title={lockedFriend ? t('friends.share.toFriend', { name: lockedFriend.nickname }) : t('friends.share.title')}
-      className="sm:max-w-2xl"
+      className="sm:max-w-2xl" workspaceSize="large"
       footer={
         <>
           <div className="mr-auto min-w-0 flex-1" aria-live="polite">
@@ -414,7 +414,7 @@ export function ShareToFriendDialog({
 
         {/* 模式一：固定短句 */}
         {kind === 'phrase' ? (
-          <section className="space-y-3" aria-label={t('friends.share.phraseSection')}>
+          <section key="phrase" className="motion-safe:animate-fade-in space-y-3" aria-label={t('friends.share.phraseSection')}>
             <h3 className="text-xs font-semibold text-muted-foreground">{t('friends.share.phraseSection')}</h3>
             {(
               [
@@ -453,7 +453,7 @@ export function ShareToFriendDialog({
           </section>
         ) : (
           /* 模式二：推荐游戏 */
-          <section className="space-y-3">
+          <section key="game" className="motion-safe:animate-fade-in space-y-3">
             {initialGameId ? (
               <div className="space-y-2">
                 <h3 className="text-xs font-semibold text-muted-foreground">{t('friends.share.selectedGame')}</h3>

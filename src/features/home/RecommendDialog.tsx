@@ -85,7 +85,7 @@ export function RecommendDialog({
     <Dialog
       open={open}
       onClose={onClose}
-      className="max-w-2xl"
+      className="max-w-2xl" workspaceSize="medium"
       title={t("recommend.whatToPlayNext")}
       description={t("recommend.getSuggestionsBasedOnYourBacklog")}
       footer={
@@ -117,9 +117,9 @@ export function RecommendDialog({
         </div>
 
         {recommendations.length === 0 ? (
-          <p className="rounded-lg border border-dashed border-border py-10 text-center text-sm text-muted-foreground">{t("recommend.noGamesMatchThisFilterChange")} </p>
+          <p className="motion-safe:animate-fade-in rounded-lg border border-dashed border-border py-10 text-center text-sm text-muted-foreground">{t("recommend.noGamesMatchThisFilterChange")} </p>
         ) : (
-          <div className="space-y-2.5">
+          <div key={round} className="motion-safe:animate-fade-in space-y-2.5">
             {recommendations.map(({ game, reasons }) => (
               <div
                 key={game.id}

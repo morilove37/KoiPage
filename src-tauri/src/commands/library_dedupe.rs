@@ -393,7 +393,7 @@ pub(crate) async fn merge_games_tx(
         return Err(CmdError("请至少选择一个要合并的重复条目".into()));
     }
 
-    let mut tx = db.begin().await?;
+    let mut tx = super::util::begin_write(db).await?;
 
     let mut primary: FullMergeRow = sqlx::query_as(
         "SELECT id, title, original_title, developer, release_date, status, CAST(rating AS REAL) AS rating,
@@ -582,9 +582,14 @@ pub(crate) async fn merge_games_tx(
         for prefix in [
             "game_archived:",
             "game_cover:",
+            "game_disk_bytes:",
             "game_launch_presets_",
-            "game_launch_profile:",
+            "game_launch_profile_",
+            "game_nsfw:",
+            "game_nsfw_source:",
+            "game_save_backup:",
             "game_save_backup_last:",
+            "twodfan_autobind:",
         ] {
             sqlx::query("DELETE FROM settings WHERE key = ?")
                 .bind(format!("{prefix}{dup_id}"))

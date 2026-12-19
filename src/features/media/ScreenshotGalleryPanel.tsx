@@ -44,11 +44,14 @@ function formatShotTime(iso: string): string {
   });
 }
 
+const GALLERY_BATCH_SIZE = 48;
+
 export function ScreenshotGalleryPanel({ gameId }: ScreenshotGalleryPanelProps) {
   const t = useTranslate();
   const toast = useToast();
   const safeScreenshots = useAppStore((state) => state.safeMode.enabled && state.safeMode.blurScreenshots);
   const [shots, setShots] = useState<GameScreenshot[]>([]);
+  const [visibleCount, setVisibleCount] = useState(GALLERY_BATCH_SIZE);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -65,17 +68,31 @@ export function ScreenshotGalleryPanel({ gameId }: ScreenshotGalleryPanelProps) 
   shotsRef.current = shots;
   const metaDirty = isGalleryMetaDirty(activeShot, captionDraft, spoilerDraft);
 
+  const reloadSeq = useRef(0);
+  const aliveRef = useRef(true);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => { aliveRef.current = false; };
+  }, []);
+
+  useEffect(() => {
+    setVisibleCount(GALLERY_BATCH_SIZE);
+  }, [gameId]);
+
   const reload = useCallback(async () => {
+    const requestId = ++reloadSeq.current;
     setLoading(true);
     setError(null);
     try {
       await initDatabase();
       const rows = await invoke<GameScreenshot[]>('screenshots_list', { gameId });
+      if (!aliveRef.current || requestId !== reloadSeq.current) return;
       setShots(rows);
     } catch (cause) {
+      if (!aliveRef.current || requestId !== reloadSeq.current) return;
       setError(errorMessage(cause));
     } finally {
-      setLoading(false);
+      if (aliveRef.current && requestId === reloadSeq.current) setLoading(false);
     }
   }, [gameId]);
 
@@ -297,8 +314,9 @@ export function ScreenshotGalleryPanel({ gameId }: ScreenshotGalleryPanelProps) 
         ) : shots.length === 0 ? (
           <p className="rounded-lg border border-dashed border-border py-10 text-center text-xs text-muted-foreground">{t("screenshotGallery.noScreenshotsYetUseTheScreenshot")} </p>
         ) : (
+          <>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-            {shots.map((shot) => {
+            {shots.slice(0, visibleCount).map((shot) => {
               const src = coverSrc(shot.filePath);
               const blurred = shot.spoiler || safeScreenshots;
               return (
@@ -314,6 +332,7 @@ export function ScreenshotGalleryPanel({ gameId }: ScreenshotGalleryPanelProps) 
                         src={src}
                         alt={shot.caption || t("screenshotGallery.gameScreenshot")}
                         loading="lazy"
+                        decoding="async"
                         className={cn(
                           'h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.02]',
                           blurred && 'scale-110 blur-lg',
@@ -334,6 +353,19 @@ export function ScreenshotGalleryPanel({ gameId }: ScreenshotGalleryPanelProps) 
               );
             })}
           </div>
+          {shots.length > visibleCount ? (
+            <div className="flex justify-center pt-1">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setVisibleCount((count) => count + GALLERY_BATCH_SIZE)}
+              >
+                {t("libraryResults.loadMoreShowingOf", { count: visibleCount, v1: shots.length })}
+              </Button>
+            </div>
+          ) : null}
+          </>
         )}
       </CardContent>
 

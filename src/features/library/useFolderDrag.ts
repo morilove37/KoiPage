@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { HTMLAttributes, PointerEvent as ReactPointerEvent } from 'react';
 import type { BacklogDropTarget } from '@/features/backlog/useBacklogDrop';
 import { assignFolder, getFolderMode } from './folders';
@@ -158,12 +158,15 @@ export function useFolderDrag({folders,available,busy,scopeKey,commit,onError,ba
   const targetProps=(id:string):FolderDropProps=>({...sourceProps({kind:'folder',id}),
     'data-folder-drop':id,'data-drop-position':hint?.id===id?`${hint.valid?'valid':'invalid'}-${hint.position}`:undefined});
 
+  const handlersRef = useRef({ pointerDown, pointerMove, pointerUp, pointerCancel, lostCapture, clickCapture, gamesItem });
+  handlersRef.current = { pointerDown, pointerMove, pointerUp, pointerCancel, lostCapture, clickCapture, gamesItem };
+
   /**
    * D2：挂在结果列表容器（网格或列表区域）上的委托监听。
    * 通过 `event.target.closest('[data-game-entry]')` 找到被按下的卡片，卡片本身
    * 不再接收任何拖动回调 props，React.memo 才能真正跳过未变化卡片的渲染。
    */
-  const areaProps: FolderGameAreaProps = {
+  const areaProps = useMemo<FolderGameAreaProps>(() => ({
     onDragStart: event => event.preventDefault(),
     onPointerDown: event => {
       const hit = event.target as Element;
@@ -174,14 +177,14 @@ export function useFolderDrag({folders,available,busy,scopeKey,commit,onError,ba
       if (!Number.isFinite(id)) return;
       const state = latest.current;
       const ids = state.resolveGameIds ? state.resolveGameIds(id) : [id];
-      pointerDown(event, gamesItem(ids));
+      handlersRef.current.pointerDown(event, handlersRef.current.gamesItem(ids));
     },
-    onPointerMove: pointerMove,
-    onPointerUp: pointerUp,
-    onPointerCancel: pointerCancel,
-    onLostPointerCapture: lostCapture,
-    onClickCapture: clickCapture,
-  };
+    onPointerMove: event => handlersRef.current.pointerMove(event),
+    onPointerUp: event => handlersRef.current.pointerUp(event),
+    onPointerCancel: () => handlersRef.current.pointerCancel(),
+    onLostPointerCapture: event => handlersRef.current.lostCapture(event),
+    onClickCapture: event => handlersRef.current.clickCapture(event),
+  }), []);
 
   return {targetProps,gameProps:(ids:number[])=>sourceProps({kind:'games',ids}),areaProps,
     hint:dragged?(hint?.text??(dragged.kind==='folder'?'拖到文件夹中间移入，拖到左右边缘排序。':'拖到游戏类型的文件夹以加入分类。')):null};

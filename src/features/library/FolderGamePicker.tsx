@@ -47,7 +47,7 @@ export function FolderGamePicker({ folder, games, busy, onClose, onSave }: {
           const next = new Set(current); matching.forEach(game => next.delete(game.id)); return next;
         })}>{t("folderGamePicker.deselectResults")}</Button>
       </div>
-      <div className="max-h-80 overflow-y-auto rounded-lg border border-border divide-y divide-border" aria-label={t("folderGamePicker.availableGames")}>
+      <div className="h-[min(20rem,42vh)] overflow-y-auto [scrollbar-gutter:stable] rounded-lg border border-border divide-y divide-border" aria-label={t("folderGamePicker.availableGames")}>
         {matching.map(game => <label key={game.id} className="flex cursor-pointer items-center gap-3 px-3 py-3 hover:bg-accent/50">
           <input type="checkbox" aria-label={t("folderGamePicker.select", { count: game.title })} checked={selected.has(game.id)} disabled={locked} onChange={() => setSelected(current => {
             const next = new Set(current); if (next.has(game.id)) next.delete(game.id); else next.add(game.id); return next;

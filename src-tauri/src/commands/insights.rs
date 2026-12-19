@@ -383,47 +383,29 @@ pub async fn library_recap(app: AppHandle, year: Option<i64>) -> CmdResult<Recap
     let created_filter =
         "created_at >= ? AND created_at < ? AND strftime('%Y', created_at, 'localtime') = ?";
 
-    let (sessions, seconds): (i64, i64) = sqlx::query_as(&format!(
-        "SELECT COUNT(*), CAST(COALESCE(SUM(duration_seconds), 0) AS INTEGER) \
-         FROM play_sessions WHERE {range_filter}"
-    ))
-    .bind(&start_utc)
-    .bind(&end_utc)
-    .bind(&year_text)
-    .fetch_one(&db)
-    .await?;
-
-    let games_played: i64 = sqlx::query_scalar(&format!(
-        "SELECT COUNT(DISTINCT game_id) FROM play_sessions WHERE {range_filter}"
-    ))
-    .bind(&start_utc)
-    .bind(&end_utc)
-    .bind(&year_text)
-    .fetch_one(&db)
-    .await?;
+    let (sessions, seconds, games_played, active_days): (i64, i64, i64, i64) =
+        sqlx::query_as(&format!(
+            "SELECT COUNT(*), \
+                    CAST(COALESCE(SUM(duration_seconds), 0) AS INTEGER), \
+                    COUNT(DISTINCT game_id), \
+                    COUNT(DISTINCT date(started_at, 'localtime')) \
+             FROM play_sessions WHERE {range_filter}"
+        ))
+        .bind(&start_utc)
+        .bind(&end_utc)
+        .bind(&year_text)
+        .fetch_one(&db)
+        .await?;
 
     // Completion is a current-state fact, not a dated event, so it counts every
     // game that is completed now rather than "completed during this year".
-    let games_completed: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM games WHERE status = 'completed'")
-            .fetch_one(&db)
-            .await?;
     // `created_at` is written by the same UTC clock, so it needs the same
     // treatment as `started_at` (same widened UTC window + exact local check).
-    let games_added: i64 = sqlx::query_scalar(&format!(
-        "SELECT COUNT(*) FROM games WHERE {created_filter}"
-    ))
-    .bind(&start_utc)
-    .bind(&end_utc)
-    .bind(&year_text)
-    .fetch_one(&db)
-    .await?;
-
-    // Fully bounded by the UTC range AND the exact local-year check; no
-    // `IS NOT NULL` relaxation on the raw column any more.
-    let active_days: i64 = sqlx::query_scalar(&format!(
-        "SELECT COUNT(DISTINCT date(started_at, 'localtime')) \
-         FROM play_sessions WHERE {range_filter} AND date(started_at, 'localtime') IS NOT NULL"
+    let (games_completed, games_added): (i64, i64) = sqlx::query_as(&format!(
+        "SELECT \
+           CAST(COALESCE(SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END), 0) AS INTEGER), \
+           CAST(COALESCE(SUM(CASE WHEN {created_filter} THEN 1 ELSE 0 END), 0) AS INTEGER) \
+         FROM games"
     ))
     .bind(&start_utc)
     .bind(&end_utc)

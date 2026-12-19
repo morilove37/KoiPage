@@ -188,24 +188,28 @@ pub(super) async fn launch_game_impl(app: AppHandle, game_id: i64) -> CmdResult<
         .map(str::trim)
         .filter(|p| !p.is_empty())
         .map(Path::new);
-    let hint = LaunchTargetHint {
-        game_exe: (!script).then_some(exe_path.as_path()),
-        entry_path: Some(exe_path.as_path()),
-        install_path,
-    };
-    let mut child = TrackedChild::spawn(&mut command, hint).map_err(|e| {
-        CmdError(format!(
-            "启动失败 {}: {e}",
-            program.to_string_lossy()
-        ))
-    })?;
+    let game_exe_owned = (!script).then(|| exe_path.clone());
+    let entry_path_owned = exe_path.clone();
+    let install_path_owned = install_path.map(PathBuf::from);
+    let program_display = program.to_string_lossy().into_owned();
+    let mut child = tauri::async_runtime::spawn_blocking(move || {
+        let hint_ref = LaunchTargetHint {
+            game_exe: game_exe_owned.as_deref(),
+            entry_path: Some(entry_path_owned.as_path()),
+            install_path: install_path_owned.as_deref(),
+        };
+        TrackedChild::spawn(&mut command, hint_ref)
+    })
+    .await
+    .map_err(|e| CmdError(format!("启动线程异常 {program_display}: {e}")))?
+    .map_err(|e| CmdError(format!("启动失败 {program_display}: {e}")))?;
     let pid = child.id();
 
     // Session is opened *after* a successful spawn so a failed launch does not
     // leave a dangling open session behind.
     let started_at = now_iso8601();
     let session_result: CmdResult<i64> = async {
-    let mut tx = db.begin().await?;
+    let mut tx = crate::commands::util::begin_write(&db).await?;
     let session_id: i64 = sqlx::query_scalar(
         "INSERT INTO play_sessions (game_id, started_at, ended_at, duration_seconds) \
          VALUES (?, ?, NULL, 0) RETURNING id",

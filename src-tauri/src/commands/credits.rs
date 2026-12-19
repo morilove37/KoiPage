@@ -680,22 +680,40 @@ async fn resolve_bangumi_zh_names(
     }
     let cutoff = cutoff_iso(NAME_CACHE_TTL_SECONDS);
     let mut missing: Vec<(&'static str, i64)> = Vec::new();
+    // Batch cache lookup per kind using `json_each` instead of N round trips.
+    let mut person_ids = Vec::new();
+    let mut char_ids = Vec::new();
     for &(kind, id) in entities {
-        let id_str = id.to_string();
-        let cached: Option<(String,)> = sqlx::query_as(
-            "SELECT zh_name FROM credit_name_cache \
-             WHERE source='bangumi' AND kind=? AND entity_id=? AND fetched_at >= ?",
-        )
-        .bind(kind)
-        .bind(&id_str)
-        .bind(&cutoff)
-        .fetch_optional(db)
-        .await
-        .ok()
-        .flatten();
-        if let Some((zh,)) = cached {
-            out.insert((kind.to_string(), id_str), zh);
+        if kind == "character" {
+            char_ids.push(id.to_string());
         } else {
+            person_ids.push(id.to_string());
+        }
+    }
+    for (kind, ids) in [("person", person_ids), ("character", char_ids)] {
+        if ids.is_empty() {
+            continue;
+        }
+        if let Ok(json) = serde_json::to_string(&ids)
+            && let Ok(rows) = sqlx::query_as::<_, (String, String)>(
+                "SELECT entity_id, zh_name FROM credit_name_cache \
+                 WHERE source='bangumi' AND kind=? AND fetched_at >= ? \
+                 AND entity_id IN (SELECT value FROM json_each(?))",
+            )
+            .bind(kind)
+            .bind(&cutoff)
+            .bind(json)
+            .fetch_all(db)
+            .await
+        {
+            for (entity_id, zh) in rows {
+                out.insert((kind.to_string(), entity_id), zh);
+            }
+        }
+    }
+    for &(kind, id) in entities {
+        let key = (kind.to_string(), id.to_string());
+        if !out.contains_key(&key) {
             missing.push((kind, id));
         }
     }
@@ -727,6 +745,7 @@ async fn resolve_bangumi_zh_names(
 
         let mut rate_limited = false;
         let now = now_iso8601();
+        let mut to_upsert: Vec<(&'static str, String, String)> = Vec::new();
         for handle in handles {
             let Ok((kind, id, result)) = handle.await else {
                 continue;
@@ -735,21 +754,29 @@ async fn resolve_bangumi_zh_names(
                 Err(()) => rate_limited = true,
                 Ok(Some(zh)) => {
                     let id_str = id.to_string();
-                    let _ = sqlx::query(
-                        "INSERT INTO credit_name_cache(source,kind,entity_id,zh_name,fetched_at) \
-                         VALUES('bangumi',?,?,?,?) \
-                         ON CONFLICT(source,kind,entity_id) DO UPDATE SET zh_name=excluded.zh_name, fetched_at=excluded.fetched_at",
-                    )
-                    .bind(kind)
-                    .bind(&id_str)
-                    .bind(&zh)
-                    .bind(&now)
-                    .execute(db)
-                    .await;
-                    out.insert((kind.to_string(), id_str), zh);
+                    out.insert((kind.to_string(), id_str.clone()), zh.clone());
+                    to_upsert.push((kind, id_str, zh));
                 }
                 Ok(None) => {}
             }
+        }
+        if !to_upsert.is_empty()
+            && let Ok(mut tx) = super::util::begin_write(db).await
+        {
+            for (kind, id_str, zh) in to_upsert {
+                let _ = sqlx::query(
+                    "INSERT INTO credit_name_cache(source,kind,entity_id,zh_name,fetched_at) \
+                     VALUES('bangumi',?,?,?,?) \
+                     ON CONFLICT(source,kind,entity_id) DO UPDATE SET zh_name=excluded.zh_name, fetched_at=excluded.fetched_at",
+                )
+                .bind(kind)
+                .bind(&id_str)
+                .bind(&zh)
+                .bind(&now)
+                .execute(&mut *tx)
+                .await;
+            }
+            let _ = tx.commit().await;
         }
         if rate_limited {
             // Stop the round instead of hammering the limiter; the caller marks

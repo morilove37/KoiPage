@@ -24,7 +24,7 @@ pub async fn play_session_start(app: AppHandle, game_id: i64) -> CmdResult<PlayS
     }
 
     let started_at = now_iso8601();
-    let mut tx = pool.begin().await?;
+    let mut tx = begin_write(&pool).await?;
 
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO play_sessions (game_id, started_at, ended_at, duration_seconds) \
@@ -125,18 +125,34 @@ async fn recent_sessions(
             return Err(CmdError("历史记录翻页位置无效".into()));
         }
     }
-    // A timestamp + id cursor avoids skipped/duplicated rows when a new play
-    // finishes between page reads, including sessions sharing the same time.
+    // Branch on `game_id.is_some()` so SQLite uses `idx_play_sessions_game_started`
+    // directly when filtering by game instead of treating `? IS NULL OR game_id = ?`
+    // as an unindexable OR predicate.
+    if let Some(gid) = game_id {
+        return Ok(sqlx::query_as::<_, PlaySession>(
+            "SELECT id, game_id, started_at, ended_at, duration_seconds FROM play_sessions \
+             WHERE game_id = ? \
+             AND (? IS NULL OR started_at < ? OR (started_at = ? AND id < ?)) \
+             ORDER BY started_at DESC, id DESC LIMIT ?",
+        )
+        .bind(gid)
+        .bind(before_started_at).bind(before_started_at).bind(before_started_at).bind(before_id)
+        .bind(limit.clamp(1, 1000)).fetch_all(pool).await?);
+    }
     Ok(sqlx::query_as::<_, PlaySession>(
         "SELECT id, game_id, started_at, ended_at, duration_seconds FROM play_sessions \
-         WHERE (? IS NULL OR game_id = ?) \
-         AND (? IS NULL OR started_at < ? OR (started_at = ? AND id < ?)) \
+         WHERE (? IS NULL OR started_at < ? OR (started_at = ? AND id < ?)) \
          ORDER BY started_at DESC, id DESC LIMIT ?",
     )
-    .bind(game_id).bind(game_id)
     .bind(before_started_at).bind(before_started_at).bind(before_started_at).bind(before_id)
     .bind(limit.clamp(1, 1000)).fetch_all(pool).await?)
 }
+
+/// Maximum span (in days) accepted by `play_sessions_list` period queries.
+/// Must cover all frontend period windows (including the home insight
+/// lookback and DST shifts). Cross-checked by `scripts/check-ipc-contract.mjs`
+/// and `tests/home-play-time.test.mjs`.
+pub(crate) const MAX_PERIOD_DAYS: i64 = 90;
 
 async fn sessions_in_period(
     pool: &sqlx::SqlitePool,
@@ -147,20 +163,49 @@ async fn sessions_in_period(
     use time::format_description::well_known::Rfc3339;
     let parse = |value: &str| time::OffsetDateTime::parse(value, &Rfc3339)
         .map_err(|_| CmdError("统计范围的时间格式无效".into()));
-    let span = parse(end)? - parse(start)?;
-    if span <= time::Duration::ZERO || span > time::Duration::days(40) {
-        return Err(CmdError("统计范围必须大于 0 且不超过 40 天".into()));
+    let start_dt = parse(start)?;
+    let end_dt = parse(end)?;
+    let span = end_dt - start_dt;
+    if span <= time::Duration::ZERO || span > time::Duration::days(MAX_PERIOD_DAYS) {
+        return Err(CmdError(format!(
+            "统计范围必须大于 0 且不超过 {MAX_PERIOD_DAYS} 天"
+        )));
     }
+    // Widen the sargable `started_at` upper bound by 1 day to accommodate explicit
+    // timezone offsets (e.g. +14:00) stored in ISO8601 strings; the exact overlap
+    // check still uses `julianday(...)`.
+    let upper_bound = (end_dt + time::Duration::days(1))
+        .to_offset(time::UtcOffset::UTC)
+        .format(&Rfc3339)
+        .unwrap_or_else(|_| end.to_string());
     // Do not apply the recent-list limit: a busy month can exceed 1,000 sessions.
     // julianday handles both Z timestamps and equivalent explicit UTC offsets.
+    if let Some(gid) = game_id {
+        return Ok(sqlx::query_as::<_, PlaySession>(
+            "SELECT id, game_id, started_at, ended_at, duration_seconds FROM play_sessions \
+             WHERE game_id = ? AND ended_at IS NOT NULL AND duration_seconds > 0 \
+             AND started_at < ? \
+             AND julianday(ended_at) > julianday(started_at) \
+             AND julianday(started_at) < julianday(?) AND julianday(ended_at) > julianday(?) \
+             ORDER BY started_at DESC, id DESC",
+        )
+        .bind(gid)
+        .bind(&upper_bound)
+        .bind(end)
+        .bind(start)
+        .fetch_all(pool).await?);
+    }
     Ok(sqlx::query_as::<_, PlaySession>(
         "SELECT id, game_id, started_at, ended_at, duration_seconds FROM play_sessions \
          WHERE ended_at IS NOT NULL AND duration_seconds > 0 \
+         AND started_at < ? \
          AND julianday(ended_at) > julianday(started_at) \
          AND julianday(started_at) < julianday(?) AND julianday(ended_at) > julianday(?) \
-         AND (? IS NULL OR game_id = ?) ORDER BY started_at DESC, id DESC",
+         ORDER BY started_at DESC, id DESC",
     )
-    .bind(end).bind(start).bind(game_id).bind(game_id)
+    .bind(&upper_bound)
+    .bind(end)
+    .bind(start)
     .fetch_all(pool).await?)
 }
 
@@ -205,6 +250,20 @@ mod period_tests {
         ] {
             assert!(sessions_in_period(&pool, None, start, end).await.is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn period_accepts_up_to_max_period_days_and_rejects_beyond() {
+        let pool = database().await;
+        // 63-day home insight lookback window.
+        assert!(sessions_in_period(&pool, None, "2026-08-15T00:00:00Z", "2026-10-17T00:00:00Z").await.is_ok());
+        // Exact MAX_PERIOD_DAYS (90-day) window.
+        assert!(sessions_in_period(&pool, None, "2026-07-19T00:00:00Z", "2026-10-17T00:00:00Z").await.is_ok());
+        // MAX_PERIOD_DAYS + 1 second must be rejected with the dynamic limit message.
+        let err = sessions_in_period(&pool, None, "2026-07-18T23:59:59Z", "2026-10-17T00:00:00Z")
+            .await
+            .unwrap_err();
+        assert!(err.0.contains("不超过 90 天"), "unexpected error: {}", err.0);
     }
 
     #[tokio::test]

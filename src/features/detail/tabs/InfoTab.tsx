@@ -1,3 +1,4 @@
+import { flushSync } from 'react-dom';
 import { useTranslate } from "@/lib/i18n";
 /**
  * 「基本信息」分区。
@@ -21,6 +22,19 @@ import type { GameDetail, Tag } from '@/types/game';
 import { DetailLoadStatus } from './shared';
 import { formatDateTime } from './form-state';
 import type { FormState } from './form-state';
+
+function togglePreview(id: string, toggle: () => void) {
+  const panel = document.getElementById(id);
+  if (!panel || !window.matchMedia('(prefers-reduced-motion: no-preference)').matches) return toggle();
+  const from = panel.getBoundingClientRect().height;
+  panel.getAnimations().filter(a => a.id === 'preview-height').forEach(a => a.cancel());
+  flushSync(toggle);
+  const to = panel.getBoundingClientRect().height;
+  if (from !== to) panel.animate(
+    [{ height: from + 'px', overflow: 'clip' }, { height: to + 'px', overflow: 'clip' }],
+    { id: 'preview-height', duration: 190, easing: 'ease-out' },
+  );
+}
 
 export interface InfoTabProps {
   game: GameDetail;
@@ -200,9 +214,9 @@ export function InfoTab(props: InfoTabProps) {
             <div className="space-y-3">
               {description ? (
                 <>
-                  <p id="game-description" className={cn('max-w-[72ch] whitespace-pre-wrap break-words text-sm leading-7', longDescription && !expandedDescription && 'line-clamp-6')}>{description}</p>
+                  <div id="description-preview"><p id="game-description" className={cn('max-w-[72ch] whitespace-pre-wrap break-words text-sm leading-7', longDescription && !expandedDescription && 'line-clamp-6')}>{description}</p></div>
                   {longDescription ? (
-                    <Button size="sm" variant="ghost" className="px-0 text-primary" aria-expanded={expandedDescription} aria-controls="game-description" onClick={onToggleDescription}>
+                    <Button size="sm" variant="ghost" className="px-0 text-primary" aria-expanded={expandedDescription} aria-controls="game-description" onClick={() => togglePreview('description-preview', onToggleDescription)}>
                       {expandedDescription ? t("info.collapseSynopsis") : t("info.expandSynopsis")}
                     </Button>
                   ) : null}
@@ -278,13 +292,13 @@ export function InfoTab(props: InfoTabProps) {
                     <span className="text-muted-foreground">{t("info.gameTags")} {previewTags.length}</span>
                     <button type="button" className="rounded-md px-2 py-1 text-primary hover:bg-primary/10 focus-visible:ring-2 focus-visible:ring-ring" onClick={props.onManageTags}>{t("info.manageTags")}</button>
                   </div>
-                  <div id="game-tag-preview" className="flex flex-wrap gap-1.5" aria-label={t("info.gameTags2")}>
+                  <div id="game-tag-preview" className="flex content-start flex-wrap gap-1.5" aria-label={t("info.gameTags2")}>
                     {visibleTags.map(tag => (
                       <Badge key={tag.id} color={tag.color} variant="outline" className="max-w-full whitespace-normal [overflow-wrap:anywhere]">{translateTag(tag.name)}</Badge>
                     ))}
                   </div>
                   {hiddenTagCount > 0 ? (
-                    <Button size="sm" variant="ghost" className="px-0 text-primary" aria-expanded={expandedTags} aria-controls="game-tag-preview" onClick={onToggleTags}>
+                    <Button size="sm" variant="ghost" className="px-0 text-primary" aria-expanded={expandedTags} aria-controls="game-tag-preview" onClick={() => togglePreview('game-tag-preview', onToggleTags)}>
                       {expandedTags ? t("info.collapseTags") : t("info.moreTags", { count: hiddenTagCount })}
                     </Button>
                   ) : null}

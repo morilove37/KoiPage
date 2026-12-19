@@ -200,7 +200,6 @@ fn extract_archive_for_patch(
     let mut command = Command::new(&seven_zip);
     command
         .arg("x")
-        .arg(&first)
         .arg(format!("-o{}", target_dir.display()))
         .arg("-y")
         .arg("-bso1")
@@ -209,6 +208,8 @@ fn extract_archive_for_patch(
         command.arg(format!("-p{pw}"));
     }
     command
+        .arg("--")
+        .arg(&first)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -476,158 +477,196 @@ pub async fn inspect_patch(
     db: &sqlx::Pool<sqlx::Sqlite>,
     req: PatchInspectRequest,
 ) -> CmdResult<PatchInspectResult> {
-    cleanup_stale_staging(app);
+    let app_for_cleanup = app.clone();
+    let _ = tokio::task::spawn_blocking(move || cleanup_stale_staging(&app_for_cleanup)).await;
 
     let game = crate::commands::games::game_get(app.clone(), req.game_id).await?;
-    let install_dir = checked_install_dir(&game.game.install_path)?;
+    let install_path = game.game.install_path.clone();
+    let install_dir = tokio::task::spawn_blocking(move || checked_install_dir(&install_path))
+        .await
+        .map_err(|e| CmdError(format!("检查安装目录中断：{e}")))??;
 
-    let (meta, staging_id) = if let Some(existing_id) = req
-        .staging_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let meta = load_staging_meta(app, existing_id)?;
-        if meta.game_id != req.game_id {
-            return Err(CmdError("暂存会话不属于当前游戏".into()));
-        }
-        (meta, existing_id.to_string())
-    } else {
-        if req.paths.is_empty() {
-            return Err(CmdError("请先选择或拖入补丁文件/压缩包".into()));
-        }
-        let sid = unique_id("stage");
-        let dir = staging_dir(app, &sid)?;
-        let raw_dir = dir.join("raw");
-        fs::create_dir_all(&dir)
-            .map_err(|e| CmdError(format!("无法创建补丁暂存目录：{e}")))?;
-
-        let first_path = PathBuf::from(req.paths[0].trim());
-        let suggested_name = clean_patch_display_name(
-            first_path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("本地补丁"),
-        );
-
-        let meta = if req.paths.len() == 1 && first_path.is_dir() {
-            // Check directory safety without duplicating potentially huge local folders.
-            let meta_dir = fs::symlink_metadata(&first_path)
-                .map_err(|e| CmdError(format!("无法读取补丁文件夹：{e}")))?;
-            if is_link(&meta_dir) {
-                return Err(CmdError("出于安全考虑，不支持符号链接补丁目录".into()));
+    let app_for_stage = app.clone();
+    let req_for_stage = req.clone();
+    let staged = tokio::task::spawn_blocking(move || -> CmdResult<Result<(StagingMeta, String), PatchInspectResult>> {
+        let (meta, staging_id) = if let Some(existing_id) = req_for_stage
+            .staging_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let meta = load_staging_meta(&app_for_stage, existing_id)?;
+            if meta.game_id != req_for_stage.game_id {
+                return Err(CmdError("暂存会话不属于当前游戏".into()));
             }
-            StagingMeta {
-                staging_id: sid.clone(),
-                game_id: req.game_id,
-                suggested_name,
-                content_root: first_path.to_string_lossy().into_owned(),
-                owns_content: false,
-            }
-        } else if req.paths.iter().any(|p| is_archive_path(Path::new(p.trim()))) {
-            let archive_path = req
-                .paths
-                .iter()
-                .map(|p| PathBuf::from(p.trim()))
-                .find(|p| is_archive_path(p))
-                .unwrap();
-            let extract_res = extract_archive_for_patch(
-                app,
-                &archive_path,
-                &raw_dir,
-                req.password.as_deref(),
-            )?;
-            if let Err((status, message)) = extract_res {
-                let _ = fs::remove_dir_all(&dir);
-                return Ok(PatchInspectResult {
-                    status,
-                    staging_id: String::new(),
-                    message: Some(message),
-                    detected_mode: PatchInstallMode::Overlay,
-                    suggested_name,
-                    suggested_category: PatchCategory::Other,
-                    subroots: Vec::new(),
-                    selected_subroot: None,
-                    strip_root_suggested: false,
-                    strip_root_applied: false,
-                    readmes: Vec::new(),
-                    planned_files: Vec::new(),
-                    conflicts: Vec::new(),
-                    detected_launchers: Vec::new(),
-                    delta_candidates: Vec::new(),
-                    installer_exe: None,
-                    total_bytes: 0,
-                });
-            }
-            StagingMeta {
-                staging_id: sid.clone(),
-                game_id: req.game_id,
-                suggested_name,
-                content_root: raw_dir.to_string_lossy().into_owned(),
-                owns_content: true,
-            }
+            (meta, existing_id.to_string())
         } else {
-            // Loose files dropped together.
-            fs::create_dir_all(&raw_dir)
+            if req_for_stage.paths.is_empty() {
+                return Err(CmdError("请先选择或拖入补丁文件/压缩包".into()));
+            }
+            let sid = unique_id("stage");
+            let dir = staging_dir(&app_for_stage, &sid)?;
+            let raw_dir = dir.join("raw");
+            fs::create_dir_all(&dir)
                 .map_err(|e| CmdError(format!("无法创建补丁暂存目录：{e}")))?;
-            for raw_p in &req.paths {
-                let src = PathBuf::from(raw_p.trim());
-                let meta_src = fs::symlink_metadata(&src)
-                    .map_err(|e| CmdError(format!("无法访问补丁文件 {}：{e}", src.display())))?;
-                if is_link(&meta_src) || !meta_src.is_file() {
-                    return Err(CmdError(format!("不支持的补丁文件项：{}", src.display())));
-                }
-                let fname = src
+
+            let first_path = PathBuf::from(req_for_stage.paths[0].trim());
+            let suggested_name = clean_patch_display_name(
+                first_path
                     .file_name()
                     .and_then(|n| n.to_str())
-                    .ok_or_else(|| CmdError("补丁文件名无效".into()))?;
-                let safe_name = normalize_rel_path(fname)?;
-                fs::copy(&src, raw_dir.join(safe_name))
-                    .map_err(|e| CmdError(format!("复制补丁文件失败：{e}")))?;
-            }
-            StagingMeta {
-                staging_id: sid.clone(),
-                game_id: req.game_id,
-                suggested_name,
-                content_root: raw_dir.to_string_lossy().into_owned(),
-                owns_content: true,
-            }
-        };
+                    .unwrap_or("本地补丁"),
+            );
 
-        save_staging_meta(&dir, &meta)?;
-        (meta, sid)
+            let meta = if req_for_stage.paths.len() == 1 && first_path.is_dir() {
+                let meta_dir = fs::symlink_metadata(&first_path)
+                    .map_err(|e| CmdError(format!("无法读取补丁文件夹：{e}")))?;
+                if is_link(&meta_dir) {
+                    return Err(CmdError("出于安全考虑，不支持符号链接补丁目录".into()));
+                }
+                StagingMeta {
+                    staging_id: sid.clone(),
+                    game_id: req_for_stage.game_id,
+                    suggested_name,
+                    content_root: first_path.to_string_lossy().into_owned(),
+                    owns_content: false,
+                }
+            } else if req_for_stage.paths.iter().any(|p| is_archive_path(Path::new(p.trim()))) {
+                let archive_path = req_for_stage
+                    .paths
+                    .iter()
+                    .map(|p| PathBuf::from(p.trim()))
+                    .find(|p| is_archive_path(p))
+                    .unwrap();
+                let extract_res = extract_archive_for_patch(
+                    &app_for_stage,
+                    &archive_path,
+                    &raw_dir,
+                    req_for_stage.password.as_deref(),
+                )?;
+                if let Err((status, message)) = extract_res {
+                    let _ = fs::remove_dir_all(&dir);
+                    return Ok(Err(PatchInspectResult {
+                        status,
+                        staging_id: String::new(),
+                        message: Some(message),
+                        detected_mode: PatchInstallMode::Overlay,
+                        suggested_name,
+                        suggested_category: PatchCategory::Other,
+                        subroots: Vec::new(),
+                        selected_subroot: None,
+                        strip_root_suggested: false,
+                        strip_root_applied: false,
+                        readmes: Vec::new(),
+                        planned_files: Vec::new(),
+                        conflicts: Vec::new(),
+                        detected_launchers: Vec::new(),
+                        delta_candidates: Vec::new(),
+                        installer_exe: None,
+                        total_bytes: 0,
+                    }));
+                }
+                StagingMeta {
+                    staging_id: sid.clone(),
+                    game_id: req_for_stage.game_id,
+                    suggested_name,
+                    content_root: raw_dir.to_string_lossy().into_owned(),
+                    owns_content: true,
+                }
+            } else {
+                fs::create_dir_all(&raw_dir)
+                    .map_err(|e| CmdError(format!("无法创建补丁暂存目录：{e}")))?;
+                for raw_p in &req_for_stage.paths {
+                    let src = PathBuf::from(raw_p.trim());
+                    let meta_src = fs::symlink_metadata(&src)
+                        .map_err(|e| CmdError(format!("无法访问补丁文件 {}：{e}", src.display())))?;
+                    if is_link(&meta_src) || !meta_src.is_file() {
+                        return Err(CmdError(format!("不支持的补丁文件项：{}", src.display())));
+                    }
+                    let fname = src
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .ok_or_else(|| CmdError("补丁文件名无效".into()))?;
+                    let safe_name = normalize_rel_path(fname)?;
+                    fs::copy(&src, raw_dir.join(safe_name))
+                        .map_err(|e| CmdError(format!("复制补丁文件失败：{e}")))?;
+                }
+                StagingMeta {
+                    staging_id: sid.clone(),
+                    game_id: req_for_stage.game_id,
+                    suggested_name,
+                    content_root: raw_dir.to_string_lossy().into_owned(),
+                    owns_content: true,
+                }
+            };
+
+            save_staging_meta(&dir, &meta)?;
+            (meta, sid)
+        };
+        Ok(Ok((meta, staging_id)))
+    })
+    .await
+    .map_err(|e| CmdError(format!("补丁检查线程中断：{e}")))??;
+
+    let (meta, staging_id) = match staged {
+        Ok(pair) => pair,
+        Err(early) => return Ok(early),
     };
 
     let content_root = PathBuf::from(&meta.content_root);
-    let mut raw_files = Vec::new();
-    collect_files_recursive(&content_root, &content_root, &mut raw_files)?;
-    raw_files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    let install_for_scan = install_dir.clone();
+    let req_subroot = req.subroot.clone();
+    let req_strip = req.strip_root;
+    let suggested_name_for_guess = meta.suggested_name.clone();
+    let (
+        subroots,
+        selected_subroot,
+        strip_root_suggested,
+        strip_root_applied,
+        effective_files,
+        readmes,
+        suggested_category,
+    ) = tokio::task::spawn_blocking(move || -> CmdResult<_> {
+        let mut raw_files = Vec::new();
+        collect_files_recursive(&content_root, &content_root, &mut raw_files)?;
+        raw_files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
 
-    let (subroots, strip_root_suggested) = analyze_root_layout(&raw_files, &install_dir);
-    let selected_subroot = req
-        .subroot
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && subroots.iter().any(|r| r == s))
-        .map(str::to_string)
-        .or_else(|| subroots.first().cloned());
+        let (subroots, strip_root_suggested) = analyze_root_layout(&raw_files, &install_for_scan);
+        let selected_subroot = req_subroot
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && subroots.iter().any(|r| r == s))
+            .map(str::to_string)
+            .or_else(|| subroots.first().cloned());
 
-    let strip_root_applied = if selected_subroot.is_some() {
-        false
-    } else {
-        req.strip_root.unwrap_or(strip_root_suggested)
-    };
+        let strip_root_applied = if selected_subroot.is_some() {
+            false
+        } else {
+            req_strip.unwrap_or(strip_root_suggested)
+        };
 
-    let effective_files =
-        resolve_staged_files(&content_root, selected_subroot.as_deref(), strip_root_applied)?;
+        let effective_files =
+            resolve_staged_files(&content_root, selected_subroot.as_deref(), strip_root_applied)?;
 
-    let readmes = read_readmes(&effective_files);
-    let readme_blob = readmes
-        .iter()
-        .map(|r| r.content.as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
-    let suggested_category = guess_category(&meta.suggested_name, &readme_blob);
+        let readmes = read_readmes(&effective_files);
+        let readme_blob = readmes
+            .iter()
+            .map(|r| r.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let suggested_category = guess_category(&suggested_name_for_guess, &readme_blob);
+        Ok((
+            subroots,
+            selected_subroot,
+            strip_root_suggested,
+            strip_root_applied,
+            effective_files,
+            readmes,
+            suggested_category,
+        ))
+    })
+    .await
+    .map_err(|e| CmdError(format!("扫描补丁文件中断：{e}")))??;
 
     // Query existing enabled patch file owners for conflict detection.
     let owners = super::store::enabled_file_owners(db, req.game_id, None).await?;

@@ -1,10 +1,11 @@
 import { summariseNames } from "./tag-summary";
 import { useToast } from '@/components/Toast';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { pinyinReadyVersion, subscribePinyinReady } from "@/lib/pinyin-search";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 
 import { useTranslate } from "@/lib/i18n";
+import { zhCollator } from "@/lib/collator";
 import { useLocalizedTags } from "@/lib/localization";
 import { tagCreate, tagDelete, tagUpdate } from "@/lib/db";
 import { useAppStore } from "@/store/app";
@@ -67,6 +68,7 @@ export function useTagsPageState() {
   const [showCreate, setShowCreate] = useState(false);
   const [sort, setSort] = useState("default");
   const [search, setSearch] = useState("");
+  const deferredSearch = useDeferredValue(search);
   /**
    * Several keywords combine as a union by default: tag names are short, so an
    * intersection of two words is usually empty and looks like a broken search.
@@ -74,12 +76,12 @@ export function useTagsPageState() {
    */
   const [searchMode, setSearchMode] = useState<TagSearchMode>(() => readTagSearchMode());
   const pinyinReady = useSyncExternalStore(subscribePinyinReady, pinyinReadyVersion, () => 0);
-  const keywords = useMemo(() => tagQueryKeywords(search), [search]);
+  const keywords = useMemo(() => tagQueryKeywords(deferredSearch), [deferredSearch]);
   const searching = keywords.length > 0;
   const visibleTags = useMemo(() => {
     void pinyinReady;
-    return filterTagsByQuery(tags, search, tagLabel, searchMode);
-  }, [tags, search, tagLabel, searchMode, pinyinReady]);
+    return filterTagsByQuery(tags, deferredSearch, tagLabel, searchMode);
+  }, [tags, deferredSearch, tagLabel, searchMode, pinyinReady]);
 
   const [newName, setNewName] = useState("");
   const [creating, setCreating] = useState(false);
@@ -196,11 +198,10 @@ export function useTagsPageState() {
 
   const sortedTags = useMemo(() => {
     if (sort === "default") return visibleTags;
-    const names = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
     return [...visibleTags].sort((a, b) => {
       const difference = (usageCount.get(a.id) ?? 0) - (usageCount.get(b.id) ?? 0);
       if (sort !== "name" && difference) return sort === "most" ? -difference : difference;
-      return names.compare(tagLabel(a.name), tagLabel(b.name)) || a.id - b.id;
+      return zhCollator.compare(tagLabel(a.name), tagLabel(b.name)) || a.id - b.id;
     });
   }, [visibleTags, sort, usageCount, tagLabel]);
   const maxUsage = useMemo(() => tags.reduce((max, tag) => Math.max(max, usageCount.get(tag.id) ?? 0), 1), [tags, usageCount]);
@@ -235,7 +236,7 @@ export function useTagsPageState() {
       else map.set(tagId, [game]);
     }
     for (const list of map.values()) {
-      list.sort((a, b) => a.title.localeCompare(b.title, "zh-Hans-CN") || a.id - b.id);
+      list.sort((a, b) => zhCollator.compare(a.title, b.title) || a.id - b.id);
     }
     return map;
   }, [games, links]);
@@ -284,7 +285,7 @@ export function useTagsPageState() {
     if (keywordGroups.length === 0) return [];
     return filterGamesByGroups(games, links, keywordGroups, searchMode)
       .slice()
-      .sort((a, b) => a.title.localeCompare(b.title, "zh-Hans-CN") || a.id - b.id);
+      .sort((a, b) => zhCollator.compare(a.title, b.title) || a.id - b.id);
   }, [games, links, keywordGroups, searchMode]);
 
   const filterGamesByKeywords = () => {
@@ -311,13 +312,25 @@ export function useTagsPageState() {
     return map;
   }, [tags, tagLabel]);
 
+  /** Precomputed gameId -> resolved Tag[] so memoized GameCard/GameRow keep stable refs. */
+  const gameTagsMap = useMemo(() => {
+    const map = new Map<number, Tag[]>();
+    for (const [gameId, ids] of tagsByGame) {
+      const resolved: Tag[] = [];
+      for (const tagId of ids) {
+        const tag = tagById.get(tagId);
+        if (tag) resolved.push(tag);
+      }
+      if (resolved.length > 0) map.set(gameId, resolved);
+    }
+    return map;
+  }, [tagsByGame, tagById]);
+  const EMPTY_TAGS: Tag[] = useMemo(() => [], []);
+
   /** The tag chips a game card/row shows, in the user's language. */
   const gameTags = useCallback(
-    (gameId: number) =>
-      (tagsByGame.get(gameId) ?? [])
-        .map((tagId) => tagById.get(tagId))
-        .filter((tag): tag is Tag => tag !== undefined),
-    [tagsByGame, tagById],
+    (gameId: number) => gameTagsMap.get(gameId) ?? EMPTY_TAGS,
+    [gameTagsMap, EMPTY_TAGS],
   );
 
   const toggleExpanded = useCallback((tagId: number) => {

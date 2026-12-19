@@ -56,7 +56,7 @@ export default function ScanDialog(props: ScanDialogProps) {
         if (event.target === event.currentTarget && !busy) onClose();
       }}
     >
-      <div className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-border bg-card text-card-foreground shadow-2xl">
+      <div className="flex h-[min(42.75rem,90vh)] max-h-full w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-border bg-card text-card-foreground shadow-2xl">
         <header className="flex shrink-0 items-center gap-3 px-5 pt-5 pb-2">
           {tab === "local" && reviewing && !automatic && <Button variant="ghost" size="sm" disabled={busy} onClick={restart} title="清空本次选择，重新选取文件" aria-label="重新选择文件"><GeometryIcon name="arrow-left" /></Button>}
           <div className="min-w-0 flex-1">
@@ -104,6 +104,7 @@ export default function ScanDialog(props: ScanDialogProps) {
           />
         </div>
 
+        <div key={tab} className="flex min-h-0 flex-1 flex-col motion-safe:animate-fade-in">
         {tab === "archived" ? (
           <ArchivedImportStep error={error} archivedStatus={archivedStatus} setArchivedStatus={setArchivedStatus}
             archivedText={archivedText} setError={setError} setArchivedText={setArchivedText}
@@ -135,7 +136,9 @@ export default function ScanDialog(props: ScanDialogProps) {
           />
         ) : (
           <>
-        <div key={automatic ? "batch" : reviewing ? "results" : "source"} className="min-h-0 overflow-y-auto">
+        <div key={automatic ? "batch" : reviewing ? "results" : "source"} className={reviewing || scanning
+          ? "min-h-0 flex-1 overflow-y-auto"
+          : "flex min-h-0 flex-1 flex-col overflow-y-auto [&>*]:shrink-0"}>
           {!reviewing && !scanning && <ScanSourceStep scanning={scanning} busy={busy} pickExecutables={pickExecutables} pickDirectory={pickDirectory}
             defaultPath={defaultPath} rootPath={rootPath} setRootPath={setRootPath}
             maxDepth={maxDepth} setMaxDepth={setMaxDepth} runScan={runScan} roots={roots}
@@ -238,6 +241,7 @@ export default function ScanDialog(props: ScanDialogProps) {
         </footer>}
           </>
         )}
+        </div>
       </div>
       {scanFolderTipDialog}
     </div>

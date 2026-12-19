@@ -177,7 +177,7 @@ export function FilesTab({
                 <p className="text-[11px] leading-relaxed text-muted-foreground">{t("files.detectedSavePathFilled")}</p>
               </div>
             ) : null}
-            <details className="rounded-lg border border-border">
+            <details data-disclosure className="rounded-lg border border-border">
               <summary className="cursor-pointer rounded-lg px-3 py-2.5 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{t("files.advancedLaunchSettings")}</summary>
               <div className="space-y-3 border-t border-border p-3">
                 <div className="grid gap-3 sm:grid-cols-2">

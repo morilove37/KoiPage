@@ -14,7 +14,21 @@ const TIMEOUT_MESSAGE: &str = "2DFan 请求超时，请稍后重试";
 /// Every call site passes a compile-time constant, and an invalid one is an
 /// authoring error caught by the scraper tests, so this stays a single checked
 /// panic rather than a runtime branch on every parse.
-pub(crate) fn selector(css: &str) -> Selector { Selector::parse(css).expect("CSS literals in this module are covered by tests") }
+static BASE_URL: std::sync::LazyLock<Option<reqwest::Url>> =
+    std::sync::LazyLock::new(|| reqwest::Url::parse(BASE).ok());
+static SELECTORS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, Selector>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+pub(crate) fn selector(css: &str) -> Selector {
+    let mut cache = SELECTORS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(sel) = cache.get(css) {
+        return sel.clone();
+    }
+    let parsed = Selector::parse(css).expect("CSS literals in this module are covered by tests");
+    cache.insert(css.to_string(), parsed.clone());
+    parsed
+}
 pub(crate) fn text(element: ElementRef<'_>) -> String {
     element.text().collect::<Vec<_>>().join(" ").split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -22,7 +36,7 @@ pub(crate) fn first_text(root: ElementRef<'_>, css: &str) -> Option<String> {
     root.select(&selector(css)).map(text).find(|s| !s.is_empty())
 }
 pub(crate) fn absolute_url(value: &str) -> Option<String> {
-    let url = reqwest::Url::parse(BASE).ok()?.join(value).ok()?;
+    let url = BASE_URL.as_ref()?.join(value).ok()?;
     matches!(url.scheme(), "http" | "https").then(|| url.to_string())
 }
 fn score(value: f64) -> Option<f64> {

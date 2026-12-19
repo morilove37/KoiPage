@@ -86,17 +86,24 @@ async fn apply_order(db: &Pool<Sqlite>, order: &[i64]) -> CmdResult<usize> {
     let mut tx = super::util::begin_write(&db).await?;
     // The same ORDER BY the paged list uses, so "where the row is now" matches
     // what the user is looking at.
-    let current: Vec<i64> = sqlx::query_scalar(
-        "SELECT id FROM games \
+    let current_rows: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT id, sort_order FROM games \
          ORDER BY CASE WHEN sort_order = 0 THEN 1 ELSE 0 END, sort_order, \
                   title COLLATE NOCASE ASC, id ASC",
     )
     .fetch_all(&mut *tx)
     .await?;
+    let current_pos: std::collections::HashMap<i64, i64> =
+        current_rows.iter().copied().collect();
+    let current: Vec<i64> = current_rows.into_iter().map(|(id, _)| id).collect();
     let merged = merge_subset_order(&current, order);
     for (index, id) in merged.iter().enumerate() {
+        let next_pos = (index as i64) + 1;
+        if current_pos.get(id).copied() == Some(next_pos) {
+            continue;
+        }
         sqlx::query("UPDATE games SET sort_order = ? WHERE id = ?")
-            .bind((index as i64) + 1)
+            .bind(next_pos)
             .bind(id)
             .execute(&mut *tx)
             .await?;

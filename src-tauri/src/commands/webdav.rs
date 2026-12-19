@@ -120,7 +120,7 @@ pub async fn webdav_config_save(
 
 // Header = version marker, random 128-bit salt, random 96-bit nonce.
 // Authenticate the remote object name too, including game, date and digest.
-fn crypt(mut data: Vec<u8>, secret: &str, name: &str, seal: bool) -> CmdResult<Vec<u8>> {
+fn crypt(data: Vec<u8>, secret: &str, name: &str, seal: bool) -> CmdResult<Vec<u8>> {
     let bad = || err("加密口令错误或备份损坏");
     let mut header = [0u8; 36];
     if seal {
@@ -133,7 +133,6 @@ fn crypt(mut data: Vec<u8>, secret: &str, name: &str, seal: bool) -> CmdResult<V
             return Err(bad());
         }
         header.copy_from_slice(&data[..36]);
-        data.drain(..36);
     }
     let mut raw = [0; 32];
     pbkdf2::derive(
@@ -148,17 +147,24 @@ fn crypt(mut data: Vec<u8>, secret: &str, name: &str, seal: bool) -> CmdResult<V
     let nonce = aead::Nonce::try_assume_unique_for_key(&header[24..]).map_err(|_| bad())?;
     let aad = aead::Aad::from(name.as_bytes());
     if seal {
-        key.seal_in_place_append_tag(nonce, aad, &mut data)
+        let mut out = Vec::with_capacity(36 + data.len() + aead::AES_256_GCM.tag_len());
+        out.extend_from_slice(&header);
+        out.extend_from_slice(&data);
+        let tag = key
+            .seal_in_place_separate_tag(nonce, aad, &mut out[36..])
             .map_err(|_| bad())?;
-        data.splice(..0, header);
+        out.extend_from_slice(tag.as_ref());
+        Ok(out)
     } else {
+        let mut buf = data;
         let len = key
-            .open_in_place(nonce, aad, &mut data)
+            .open_in_place(nonce, aad, &mut buf[36..])
             .map_err(|_| bad())?
             .len();
-        data.truncate(len);
+        buf.copy_within(36..36 + len, 0);
+        buf.truncate(len);
+        Ok(buf)
     }
-    Ok(data)
 }
 
 fn parse_list(xml: &[u8]) -> CmdResult<Vec<String>> {
@@ -293,18 +299,21 @@ impl Dav {
         }
         self.base.join(name).map_err(err)
     }
-    fn transform(&self, data: Vec<u8>, name: &str, seal: bool) -> CmdResult<Vec<u8>> {
+    async fn transform(&self, data: Vec<u8>, name: &str, seal: bool) -> CmdResult<Vec<u8>> {
         if name.ends_with(".enc") {
             let pass =
                 read_secret(&self.c.target("key")?)?.ok_or_else(|| err("请先保存加密口令"))?;
-            crypt(data, &pass, name, seal)
+            let name = name.to_string();
+            tauri::async_runtime::spawn_blocking(move || crypt(data, &pass, &name, seal))
+                .await
+                .map_err(|e| err(format!("加解密线程异常：{e}")))?
         } else {
             Ok(data)
         }
     }
     async fn put(&self, name: &str, data: Vec<u8>) -> CmdResult<()> {
         let url = self.object(name)?;
-        let body = self.transform(data, name, true)?;
+        let body = self.transform(data, name, true).await?;
         Self::checked(
             self.request(b"PUT", url)
                 .header("If-None-Match", "*")
@@ -315,7 +324,7 @@ impl Dav {
     }
     async fn get(&self, name: &str) -> CmdResult<Vec<u8>> {
         let bytes = Self::read(self.request(b"GET", self.object(name)?), LIMIT).await?;
-        let data = self.transform(bytes, name, false)?;
+        let data = self.transform(bytes, name, false).await?;
         if name.split('.').nth(2) != Some(hash(&data).as_str()) {
             return Err(err("下载校验失败"));
         }
@@ -380,7 +389,9 @@ pub async fn webdav_sync_library_backup(
     match action.as_str() {
         "upload" => {
             backup::backup_create(app, path, Some(false)).await?;
-            let data = fs::read(file).map_err(err)?;
+            let data = tauri::async_runtime::spawn_blocking(move || fs::read(file).map_err(err))
+                .await
+                .map_err(|e| err(format!("读取备份文件线程异常：{e}")))??;
             let name = d.name("library", OffsetDateTime::now_utc().unix_timestamp(), &data);
             d.put(&name, data).await?;
             files.insert(0, name);
@@ -390,8 +401,13 @@ pub async fn webdav_sync_library_backup(
                 .filter(|n| files.contains(n))
                 .ok_or_else(|| err("远端备份不存在"))?;
             let data = d.get(&name).await?;
-            let digest = hash(&data);
-            fs::write(file, data).map_err(err)?;
+            let digest = tauri::async_runtime::spawn_blocking(move || -> CmdResult<String> {
+                let digest = hash(&data);
+                fs::write(file, data).map_err(err)?;
+                Ok(digest)
+            })
+            .await
+            .map_err(|e| err(format!("写入备份文件线程异常：{e}")))??;
             backup::backup_restore_prepare(app, path, true, digest).await?;
         }
         _ => return Err(err("请确认恢复操作")),
@@ -416,34 +432,40 @@ pub async fn webdav_sync_game_saves(app: AppHandle, game_id: Option<i64>) -> Cmd
     let files = d.list().await?;
     let running = app.state::<crate::launcher::RunningGames>();
     let root = save_backups::storage_root(&app).await?;
+    let mut title_counts: std::collections::HashMap<&str, usize> =
+        std::collections::HashMap::with_capacity(games.len());
+    for (_, title) in &games {
+        *title_counts.entry(title.trim()).or_insert(0) += 1;
+    }
     let (mut up, mut down, mut same) = (0, 0, 0);
     for (id, title) in &games {
         if game_id.is_some_and(|g| g != *id) {
             continue;
         }
-        if title.trim().is_empty()
-            || games
-                .iter()
-                .filter(|(_, t)| t.trim() == title.trim())
-                .count()
-                > 1
-        {
+        let trimmed_title = title.trim();
+        if trimmed_title.is_empty() || title_counts.get(trimmed_title).copied().unwrap_or(0) > 1 {
             return Err(err(format!("游戏标题为空或重复，请先区分「{title}」")));
         }
-        let key = hash(title.trim().as_bytes());
+        let key = hash(trimmed_title.as_bytes());
         let prefix = format!("{key}.");
         let mut remote = files
             .iter()
             .filter(|n| n.starts_with(&prefix) && valid_name(n));
         let latest = remote.next();
         let dir = root.join(id.to_string());
-        let local = {
+        // Check metadata-only local timestamp before exporting/hashing payloads.
+        let local_date = {
             let _guard = running.1.lock().await;
-            save_backups::export_latest(&dir)?
+            let dir_for_check = dir.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                save_backups::latest_snapshot_created_at(&dir_for_check)
+            })
+            .await
+            .map_err(|e| err(format!("读取本地快照信息失败：{e}")))??
         };
-        let local_time = local
-            .as_ref()
-            .map(|(date, _)| stamp(date))
+        let local_time = local_date
+            .as_deref()
+            .map(stamp)
             .transpose()?
             .unwrap_or(0);
         let remote_time = latest
@@ -465,11 +487,27 @@ pub async fn webdav_sync_game_saves(app: AppHandle, game_id: Option<i64>) -> Cmd
                     .map_err(err)?;
                 let data = d.get(name).await?;
                 let _guard = running.1.lock().await;
-                save_backups::import_cloud(&dir, &date, &data)?;
+                let dir_for_import = dir.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    save_backups::import_cloud(&dir_for_import, &date, &data)
+                })
+                .await
+                .map_err(|e| err(format!("导入云端存档线程异常：{e}")))??;
                 down += 1;
                 continue;
             }
         }
+        let local = if local_date.is_some() {
+            let _guard = running.1.lock().await;
+            let dir_for_export = dir.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                save_backups::export_latest(&dir_for_export)
+            })
+            .await
+            .map_err(|e| err(format!("导出本地存档线程异常：{e}")))??
+        } else {
+            None
+        };
         if let Some((_, data)) = local {
             let name = d.name(&key, local_time, &data);
             if remote_time == local_time {

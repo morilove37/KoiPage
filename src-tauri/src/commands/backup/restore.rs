@@ -61,6 +61,20 @@ pub(super) async fn stage_restore(
             sqlx::query("INSERT INTO settings(key,value) VALUES('save_backup_storage_root',?)")
                 .bind(saves.to_string_lossy().as_ref()).execute(&mut *tx).await?;
         }
+        let has_birthdays: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name='birthday_characters'",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        let prefs_raw: Vec<(String, String)> = sqlx::query_as(
+            "SELECT key,value FROM settings WHERE key GLOB 'game_cover:*' OR key GLOB 'society_logo:*'",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut prefs: Vec<(String, Option<serde_json::Value>, bool)> = prefs_raw
+            .into_iter()
+            .map(|(k, raw)| (k, serde_json::from_str::<serde_json::Value>(&raw).ok(), false))
+            .collect();
         for (i, entry) in m.entries.iter().enumerate().skip(1) {
             if entry.path.starts_with("saves/") {
                 let dest = asset_root.join(&entry.path);
@@ -83,12 +97,7 @@ pub(super) async fn stage_restore(
                 .bind(source)
                 .execute(&mut *tx)
                 .await?;
-            let exists: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM sqlite_master WHERE name='birthday_characters'",
-            )
-            .fetch_one(&mut *tx)
-            .await?;
-            if exists > 0 {
+            if has_birthdays > 0 {
                 for column in ["avatar_path", "override_avatar"] {
                     sqlx::query(&format!(
                         "UPDATE birthday_characters SET {column}=? WHERE {column}=?"
@@ -106,45 +115,45 @@ pub(super) async fn stage_restore(
             .bind(source)
             .execute(&mut *tx)
             .await?;
-            let prefs: Vec<(String, String)> =
-                sqlx::query_as("SELECT key,value FROM settings WHERE key GLOB 'game_cover:*' OR key GLOB 'society_logo:*'")
-                    .fetch_all(&mut *tx)
-                    .await?;
-            for (key, value) in prefs {
-                if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&value) {
-                    let mut changed = false;
-                    if key.starts_with("society_logo:") && value.get("path").and_then(|v| v.as_str()) == Some(source.as_str()) {
-                        value["path"] = serde_json::Value::String(dest.to_string());
-                        changed = true;
-                    }
-                    if value
-                        .get("customPath")
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                        == Some(source.as_str())
-                    {
-                        value["customPath"] = serde_json::Value::String(dest.to_string());
-                        changed = true;
-                    }
-                    // Crop coordinates belong to this image's identity. Restored
-                    // images move together with their source/custom cover paths.
-                    if value
-                        .get("crop")
-                        .and_then(|v| v.get("path"))
-                        .and_then(|v| v.as_str())
-                        == Some(source.as_str())
-                    {
-                        value["crop"]["path"] = serde_json::Value::String(dest.to_string());
-                        changed = true;
-                    }
-                    if changed {
-                        sqlx::query("UPDATE settings SET value=? WHERE key=?")
-                            .bind(value.to_string())
-                            .bind(key)
-                            .execute(&mut *tx)
-                            .await?;
-                    }
+            for (key, value_opt, dirty) in &mut prefs {
+                let Some(value) = value_opt.as_mut() else { continue };
+                let mut changed = false;
+                if key.starts_with("society_logo:") && value.get("path").and_then(|v| v.as_str()) == Some(source.as_str()) {
+                    value["path"] = serde_json::Value::String(dest.to_string());
+                    changed = true;
                 }
+                if value
+                    .get("customPath")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    == Some(source.as_str())
+                {
+                    value["customPath"] = serde_json::Value::String(dest.to_string());
+                    changed = true;
+                }
+                // Crop coordinates belong to this image's identity. Restored
+                // images move together with their source/custom cover paths.
+                if value
+                    .get("crop")
+                    .and_then(|v| v.get("path"))
+                    .and_then(|v| v.as_str())
+                    == Some(source.as_str())
+                {
+                    value["crop"]["path"] = serde_json::Value::String(dest.to_string());
+                    changed = true;
+                }
+                if changed {
+                    *dirty = true;
+                }
+            }
+        }
+        for (key, value_opt, dirty) in prefs {
+            if dirty && let Some(value) = value_opt {
+                sqlx::query("UPDATE settings SET value=? WHERE key=?")
+                    .bind(value.to_string())
+                    .bind(key)
+                    .execute(&mut *tx)
+                    .await?;
             }
         }
         tx.commit().await?;

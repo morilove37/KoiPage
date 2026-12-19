@@ -9,7 +9,7 @@ $ownsMutex = $false
 
 function Test-AppFrontend {
     try {
-        $page = Invoke-WebRequest -Uri 'http://127.0.0.1:1420' -UseBasicParsing -TimeoutSec 2
+        $page = Invoke-WebRequest -Uri 'http://127.0.0.1:14200' -UseBasicParsing -TimeoutSec 2
         return $page.Content.Contains('/src/main.tsx') -and $page.Content.Contains('KoiPage')
     } catch {
         return $false

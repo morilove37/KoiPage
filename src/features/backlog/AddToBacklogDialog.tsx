@@ -132,7 +132,7 @@ export function AddToBacklogDialog({ open, queued, onClose, onSubmit }: {
             取消选择
           </Button>
         </div>
-        <div className="max-h-80 overflow-y-auto rounded-lg border border-border divide-y divide-border" aria-label="可加入待玩的游戏">
+        <div className="h-[min(20rem,42vh)] overflow-y-auto [scrollbar-gutter:stable] rounded-lg border border-border divide-y divide-border" aria-label="可加入待玩的游戏">
           {matching.map((game) => (
             <label key={game.id} className="flex cursor-pointer items-center gap-3 px-3 py-3 hover:bg-accent/50">
               <input

@@ -19,7 +19,7 @@ const FIELD_CLASS = cn(
   "focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30",
   // Glass theme: an opaque `bg-background` field would punch a hole in the
   // frosted pane it sits on, so the well becomes translucent.
-  "[.glass_&]:bg-[hsl(var(--glass-soft))] [.glass_&]:backdrop-blur-sm",
+  "[.glass_&]:bg-[hsl(var(--glass-soft))]",
   "disabled:cursor-not-allowed disabled:opacity-50",
 );
 

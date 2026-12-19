@@ -403,7 +403,6 @@ fn extract_blocking(
     let mut command = Command::new(&seven_zip);
     command
         .arg("x")
-        .arg(&first)
         .arg(format!("-o{}", target.display()))
         .arg("-y")
         .arg("-bso1")
@@ -413,6 +412,8 @@ fn extract_blocking(
         command.arg(format!("-p{password}"));
     }
     command
+        .arg("--")
+        .arg(&first)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -478,6 +479,14 @@ fn extract_blocking(
         .unwrap_or(false);
 
     if success {
+        if let Err(reason) = verify_extracted_containment(&target) {
+            let _ = std::fs::remove_dir_all(&target);
+            return Ok(ExtractResult::failed(
+                ExtractStatus::Failed,
+                archive_label,
+                Some(reason),
+            ));
+        }
         // The user asked for the original archives to be cleaned up after a
         // successful extraction. Move them to the Recycle Bin so the action is
         // recoverable; a cleanup failure must never fail the extraction itself.
@@ -717,19 +726,58 @@ pub(crate) enum Probe {
     PasswordProblem,
 }
 
+fn verify_extracted_containment(target: &Path) -> Result<(), String> {
+    let root = target
+        .canonicalize()
+        .map_err(|e| format!("无法校验解压目录：{e}"))?;
+    let mut stack = vec![root.clone()];
+    while let Some(dir) = stack.pop() {
+        let entries = std::fs::read_dir(&dir)
+            .map_err(|e| format!("无法检查解压结果：{e}"))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("无法检查解压条目：{e}"))?;
+            let path = entry.path();
+            let meta = std::fs::symlink_metadata(&path)
+                .map_err(|e| format!("无法读取解压条目属性：{e}"))?;
+            if meta.file_type().is_symlink() {
+                return Err("压缩包包含不安全的符号链接，已拒绝并清理。".to_string());
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                if meta.file_attributes() & 0x400 != 0 {
+                    return Err("压缩包包含不安全的重解析点，已拒绝并清理。".to_string());
+                }
+            }
+            let canon = path
+                .canonicalize()
+                .map_err(|e| format!("无法校验解压文件路径：{e}"))?;
+            if !canon.starts_with(&root) {
+                return Err("压缩包包含越界路径，已拒绝并清理。".to_string());
+            }
+            if meta.is_dir() {
+                stack.push(path);
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn probe_archive(seven_zip: &Path, archive: &Path, password: Option<&str>) -> Probe {
     let mut command = Command::new(seven_zip);
     command
         .arg("l")
         .arg("-slt")
-        .arg(archive)
-        .arg("-y")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .arg("-y");
     if let Some(password) = password.map(str::trim).filter(|value| !value.is_empty()) {
         command.arg(format!("-p{password}"));
     }
+    command
+        .arg("--")
+        .arg(archive)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

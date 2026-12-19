@@ -55,12 +55,16 @@ export interface LocaleSource {
  * `locale` 决定写入 `zh-CN` 还是 `en` 字段，`one` 写入 `enOne`。
  */
 export function registerLocale(locale: Locale, source: LocaleSource): void {
+  let changed = false;
   for (const [key, value] of Object.entries(source.strings)) {
     if (typeof value !== "string") continue;
     if (!Object.prototype.hasOwnProperty.call(DICTIONARY, key)) {
       DICTIONARY[key] = { "zh-CN": "", en: "" };
     }
-    DICTIONARY[key][locale] = value;
+    if (DICTIONARY[key][locale] !== value) {
+      DICTIONARY[key][locale] = value;
+      changed = true;
+    }
   }
   if (source.one) {
     for (const [key, value] of Object.entries(source.one)) {
@@ -68,10 +72,16 @@ export function registerLocale(locale: Locale, source: LocaleSource): void {
       if (!Object.prototype.hasOwnProperty.call(DICTIONARY, key)) {
         DICTIONARY[key] = { "zh-CN": "", en: "" };
       }
-      DICTIONARY[key].enOne = value;
+      if (DICTIONARY[key].enOne !== value) {
+        DICTIONARY[key].enOne = value;
+        changed = true;
+      }
     }
   }
-  useLocaleStore.setState(state => ({ dictionaryRevision: state.dictionaryRevision + 1 }));
+  const activeLocale = useLocaleStore.getState().locale;
+  if (changed && (locale === activeLocale || locale === DEFAULT_LOCALE)) {
+    useLocaleStore.setState(state => ({ dictionaryRevision: state.dictionaryRevision + 1 }));
+  }
 }
 
 /** 已加载（或正在加载）的语种模块，避免重复请求。 */
@@ -95,9 +105,9 @@ export function ensureLocale(locale: Locale): Promise<void> {
   if (!loader) return Promise.resolve();
   const promise = loader()
     .then(source => {
-      // 模块副作用与已注册的 zh-CN 词条合并后统一写入，保持词条对象稳定。
+      // 仅注册当前新加载的语种，避免重复写入已注册语种。
       registeredSources.set(locale, source);
-      applyRegisteredSources();
+      registerLocale(locale, source);
       loadedLocales.add(locale);
     })
     .catch(cause => {
@@ -114,17 +124,6 @@ export function isLocaleLoaded(locale: Locale): boolean {
 }
 
 const registeredSources = new Map<Locale, LocaleSource>();
-
-/**
- * 把已经加载的各语种写进 DICTIONARY。按 `en` 的键集合为准并不丢键：
- * zh-CN 与 en 文件键集合一致，这里对两边都遍历，缺失字段保持原值。
- */
-function applyRegisteredSources(): void {
-  const zh = registeredSources.get("zh-CN");
-  if (zh) registerLocale("zh-CN", zh);
-  const en = registeredSources.get("en");
-  if (en) registerLocale("en", en);
-}
 
 /** 仅测试用：清空加载状态（不删 DICTIONARY 中的现有词条）。 */
 export function resetLocaleLoaderForTests(): void {
@@ -162,7 +161,7 @@ export const useLocaleStore = create<LocaleState>(() => ({
 // 默认语种同步注册（必须在 useLocaleStore 声明之后：registerLocale 会 bump 版本）。
 registeredSources.set("zh-CN", { strings: ZH_CN_STRINGS });
 loadedLocales.add("zh-CN");
-applyRegisteredSources();
+registerLocale("zh-CN", { strings: ZH_CN_STRINGS });
 
 /** `{name}` / `{count}` placeholders; deliberately not a general expression syntax. */
 const PLACEHOLDER = /\{(\w+)\}/g;

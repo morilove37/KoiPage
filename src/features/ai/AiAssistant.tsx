@@ -47,8 +47,8 @@ function loadPanelWidth() {
 function savePanelWidth(value: number) {
   try { window.localStorage.setItem(PANEL_WIDTH_KEY, String(Math.round(value))); } catch { /* 无痕模式下忽略 */ }
 }
-export function AiAssistant({ collapsed }: { collapsed: boolean }) {
-  const [open, setOpen] = useState(false); const [draft, setDraft] = useState('');
+export function AiAssistant({ collapsed, defaultOpen = false }: { collapsed: boolean; defaultOpen?: boolean }) {
+  const [open, setOpen] = useState(defaultOpen); const [draft, setDraft] = useState('');
   const [entries, setEntries] = useState<Entry[]>([]); const [busy, setBusy] = useState(false);
   const [width, setWidth] = useState(loadPanelWidth);
   const [usage, setUsage] = useState<UsageTotals>(EMPTY_USAGE);

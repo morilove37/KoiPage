@@ -582,8 +582,8 @@ pub async fn screenshots_list(app: AppHandle, game_id: i64) -> CmdResult<Vec<Gam
     .fetch_all(&db)
     .await?;
 
-    for row in &rows {
-        crate::allow_asset_file(&app, &row.file_path);
+    if let Ok(root) = screenshots_root(&app) {
+        let _ = app.asset_protocol_scope().allow_directory(&root, true);
     }
     Ok(rows)
 }
@@ -639,7 +639,7 @@ pub async fn screenshot_import(
     }
 
     let dir = game_screenshots_dir(&app, game_id)?;
-    let mut created = Vec::new();
+    let mut imported_paths = Vec::new();
     for raw in paths {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -653,8 +653,34 @@ pub async fn screenshot_import(
             .map_err(|e| CmdError(format!("导入图片线程异常：{e}")))??;
 
         let path_str = dest.to_string_lossy().into_owned();
-        crate::allow_asset_file(&app, &path_str);
-        created.push(insert_screenshot_row(&db, game_id, &path_str, "", false).await?);
+        imported_paths.push(path_str);
+    }
+    let mut tx = super::util::begin_write(&db).await?;
+    let mut created = Vec::with_capacity(imported_paths.len());
+    let created_at = now_iso8601();
+    for path_str in imported_paths {
+        let res = sqlx::query(
+            "INSERT INTO game_screenshots (game_id, file_path, caption, spoiler, created_at)
+             VALUES (?, ?, '', 0, ?)",
+        )
+        .bind(game_id)
+        .bind(&path_str)
+        .bind(&created_at)
+        .execute(&mut *tx)
+        .await?;
+        let id = res.last_insert_rowid();
+        created.push(GameScreenshot {
+            id,
+            game_id,
+            file_path: path_str,
+            caption: String::new(),
+            spoiler: false,
+            created_at: created_at.clone(),
+        });
+    }
+    tx.commit().await?;
+    if let Ok(root) = screenshots_root(&app) {
+        let _ = app.asset_protocol_scope().allow_directory(&root, true);
     }
     Ok(created)
 }

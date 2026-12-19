@@ -409,7 +409,7 @@ pub async fn import_games(app: AppHandle, path: String) -> CmdResult<ImportResul
     let mut imported = 0usize;
     let mut skipped = 0usize;
 
-    let mut tx = db.begin().await?;
+    let mut tx = crate::commands::util::begin_write(&db).await?;
     for game in games {
         let title = game.title.trim();
         let install_path = game.install_path.trim();

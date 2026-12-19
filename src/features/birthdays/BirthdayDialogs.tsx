@@ -122,7 +122,7 @@ export function BirthdayListDialog({ snapshot, now, onClose, onSelect, onChanged
   }
   const failures = failedBirthdaySync(snapshot.sync); const unmatched = snapshot.sync.filter(s => s.status === 'unmatched');
   const scopeCount: Record<BirthdayListScope, number> = counts;
-  return <Dialog open onClose={() => { if (!busy && !retrying) onClose(); }} title={t('birthday.dialog.title')} description={t('birthday.dialog.description')} className="birthday-dialog max-w-xl"
+  return <Dialog open onClose={() => { if (!busy && !retrying) onClose(); }} title={t('birthday.dialog.title')} description={t('birthday.dialog.description')} className="birthday-dialog max-w-xl" workspaceSize="large"
     footer={<div className="flex w-full flex-wrap items-center gap-2"><Button size="sm" variant="outline" disabled={busy || retrying || running} onClick={() => void transfer(true)}>{t('birthday.dialog.import')}</Button><Button size="sm" variant="outline" disabled={busy || retrying || snapshot.characters.length === 0} onClick={() => void transfer(false)}>{t('birthday.dialog.export')}</Button><Button size="sm" className="ml-auto" disabled={busy || retrying} onClick={onClose}>{t('birthday.dialog.close')}</Button></div>}>
     <div className="space-y-3">
       <Input aria-label={t('birthday.dialog.searchLabel')} placeholder={t('birthday.dialog.searchPlaceholder')} value={search} onChange={e => { setSearch(e.target.value); setLimit(40); }} />
@@ -130,9 +130,9 @@ export function BirthdayListDialog({ snapshot, now, onClose, onSelect, onChanged
         {BIRTHDAY_LIST_SCOPES.map(key => <Button key={key} size="sm" variant={scope === key ? 'secondary' : 'ghost'} aria-pressed={scope === key} onClick={() => { setScope(key); setLimit(40); }}>{t(`birthday.dialog.scope.${key}`, { count: scopeCount[key] })}</Button>)}
         <span className="ml-auto self-center text-xs text-muted-foreground">{t('birthday.dialog.count', { count: ordered.length })}</span>
       </div>
-      <div className="divide-y divide-border overflow-hidden rounded-lg border border-border">{ordered.slice(0, limit).map(c => <BirthdayRow key={c.id} character={c} now={now} onClick={() => onSelect(c.id)} />)}{ordered.length === 0 ? <p className="p-6 text-center text-xs text-muted-foreground">{t(scope === 'hidden' ? 'birthday.dialog.emptyHidden' : scope === 'incomplete' ? 'birthday.dialog.emptyIncomplete' : scope === 'favorite' ? 'birthday.dialog.emptyFavorite' : 'birthday.dialog.empty')}</p> : null}</div>
+      <div key={scope} className="motion-safe:animate-fade-in divide-y divide-border overflow-hidden rounded-lg border border-border">{ordered.slice(0, limit).map(c => <BirthdayRow key={c.id} character={c} now={now} onClick={() => onSelect(c.id)} />)}{ordered.length === 0 ? <p className="p-6 text-center text-xs text-muted-foreground">{t(scope === 'hidden' ? 'birthday.dialog.emptyHidden' : scope === 'incomplete' ? 'birthday.dialog.emptyIncomplete' : scope === 'favorite' ? 'birthday.dialog.emptyFavorite' : 'birthday.dialog.empty')}</p> : null}</div>
       {ordered.length > limit ? <Button size="sm" variant="ghost" onClick={() => setLimit(n => n + 40)}>{t('birthday.dialog.more')}</Button> : null}
-      {failures.length > 0 ? <details open={retrying || undefined} className="rounded-md border border-border p-3 text-xs">
+      {failures.length > 0 ? <details data-disclosure open={retrying || undefined} className="rounded-md border border-border p-3 text-xs">
         <summary className="cursor-pointer text-muted-foreground">{t('birthday.dialog.failures', { count: failures.length })}</summary>
         <div className="mt-2 space-y-2">
           <div className="flex justify-end"><Button size="sm" variant="outline" loading={retrying} disabled={busy || retrying || running} onClick={() => void retrySync('all')}>{t('birthday.dialog.retryAll', { count: failures.length })}</Button></div>
@@ -144,7 +144,7 @@ export function BirthdayListDialog({ snapshot, now, onClose, onSelect, onChanged
           <p className="text-[11px] text-muted-foreground">{t('birthday.dialog.retryNote')}</p>
         </div>
       </details> : null}
-      {unmatched.length > 0 ? <details className="rounded-md border border-border p-3 text-xs"><summary className="cursor-pointer text-muted-foreground">{unmatched.length} 部作品需要先匹配游戏资料</summary><div className="mt-2 flex flex-col gap-2">{unmatched.map(s => <Link key={s.gameId} to={`/library/${s.gameId}`} onClick={onClose} className="text-primary hover:underline">{s.title} ↗</Link>)}</div></details> : null}
+      {unmatched.length > 0 ? <details data-disclosure className="rounded-md border border-border p-3 text-xs"><summary className="cursor-pointer text-muted-foreground">{unmatched.length} 部作品需要先匹配游戏资料</summary><div className="mt-2 flex flex-col gap-2">{unmatched.map(s => <Link key={s.gameId} to={`/library/${s.gameId}`} onClick={onClose} className="text-primary hover:underline">{s.title} ↗</Link>)}</div></details> : null}
       <p className="text-[11px] text-muted-foreground">导出包含头像、生日修正与隐藏设置，导入后按作品来源关联到当前游戏库。数据库备份也会保留生日资料及修正。</p>
       {busy || retrying ? <p role="status" className="text-xs text-muted-foreground">{busy ? t('birthday.dialog.transferBusy') : t('birthday.dialog.retryRunning')}</p> : null}{message ? <p role="status" className="text-xs text-primary">{message}</p> : null}{error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null}
     </div>

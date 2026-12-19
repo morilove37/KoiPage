@@ -104,14 +104,7 @@ pub async fn run<C: Api>(
     for row in &eligible {
         if let Some(subject) = row.subject_id() { *counts.entry(subject).or_default() += 1; }
     }
-    for old in eligible {
-        let row = match store::row(db, old.game_id).await {
-            Ok(row) => row,
-            Err(_) => {
-                report.skipped += 1;
-                continue;
-            }
-        };
+    for row in eligible {
         let Some(subject) = row.subject_id().filter(|_| row.enabled != 0) else {
             report.skipped += 1;
             continue;
@@ -131,7 +124,7 @@ pub async fn run<C: Api>(
             api,
             account,
             private_new,
-            &row,
+            row,
             indexed.get(&subject).copied(),
         )
         .await

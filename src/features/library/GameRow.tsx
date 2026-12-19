@@ -40,6 +40,8 @@ export interface GameRowProps {
    * 宽度——加列、改档位时只改 `library-columns.ts` 一处。
    */
   density?: ListDensity;
+  /** Memoized column definitions shared from `LibraryResults`. */
+  columns?: readonly ListColumn[];
   /** When true, a selection checkbox replaces the row's navigation. */
   selectable?: boolean;
   selected?: boolean;
@@ -93,6 +95,7 @@ export const GameRow = memo(function GameRow({
   tags,
   onToggleFavorite,
   density = 'wide',
+  columns: passedColumns,
   selectable = false,
   selected = false,
   onToggleSelected,
@@ -116,7 +119,7 @@ export const GameRow = memo(function GameRow({
   const { archived } = useGameInstallation(game.id);
   const navigate = useNavigate();
   const select = (shiftKey = false) => onToggleSelected?.(game.id, shiftKey);
-  const columns = listColumns(density, { selectMode: selectable, t });
+  const columns = passedColumns ?? listColumns(density, { selectMode: selectable, t });
   const canDrag = dragEnabled || Boolean(dragInteraction);
   const stacked = density !== 'wide';
   /**

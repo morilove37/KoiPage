@@ -299,7 +299,7 @@ function CommandPaletteBody({
         id={LISTBOX_ID}
         role="listbox"
         aria-label={t("commandPalette.commandResults")}
-        className="max-h-80 overflow-y-auto overscroll-contain p-1"
+        className="h-[min(20rem,60vh)] overflow-y-auto overscroll-contain [scrollbar-gutter:stable] p-1"
       >
         {results.length === 0 ? (
           <p className="px-3 py-6 text-center text-xs text-muted-foreground">{t("commandPalette.noMatches")}</p>

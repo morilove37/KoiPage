@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { create } from 'zustand';
-import { ready, settingsGetAll } from '@/lib/db';
+import { archivedGameIds as fetchArchivedGameIds, ready, settingsGetAll } from '@/lib/db';
 import { invoke } from '@/lib/logging';
 import { archivedGameIds } from './model';
 
@@ -25,10 +25,12 @@ export function loadInstallationState(): Promise<void> {
   }).finally(() => { hydration = null; });
   return hydration;
 }
-/** Re-read the archive flags from settings (e.g. after the health check auto-archived games). */
+/** Re-read the archive flags via the dedicated IPC command. */
 export async function refreshInstallationState(): Promise<void> {
-  const settings = await settingsGetAll();
-  useInstallationStore.setState({ archived: archivedGameIds(settings), loaded: true, error: null });
+  const ids = await fetchArchivedGameIds();
+  const archived: Record<number, boolean> = {};
+  for (const id of ids) archived[id] = true;
+  useInstallationStore.setState({ archived, loaded: true, error: null });
 }
 /** Optimistically reflect an archive flag written by another command (e.g. archived game_create). */
 export function markGameArchived(gameId: number, archived: boolean): void {

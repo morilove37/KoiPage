@@ -89,7 +89,8 @@ test('F3: glass blobs no longer use large blur filters and hue drift is gone', (
   const blobs = css.slice(css.indexOf('.lg-blobs'), css.indexOf('/* ── 恋页背景'));
   assert.ok(blobs.length > 0);
   const blobBlock = blobs.slice(0, blobs.indexOf('.glass'));
-  assert.equal(/filter:\s*none/.test(blobBlock), true);
+  const blobBlockNoComments = blobBlock.replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.equal(/filter:\s*blur\s*\(/.test(blobBlockNoComments), false);
   assert.match(blobBlock, /transparent 8\d%/);
   assert.equal(/shadowBlur\s*=/.test(css), false);
   assert.equal(/hue-drift/.test(css) && /animate-hue-drift/.test(css), false);

@@ -240,11 +240,11 @@ fn digest_file(path: &Path, limit: u64) -> CmdResult<(u64, String)> {
     }
     Ok((total, format!("{:x}", hasher.finalize())))
 }
-fn collect(
+fn collect_metadata(
     source: &Path,
     relative: &str,
     dirs: &mut Vec<String>,
-    entries: &mut Vec<Entry>,
+    entries: &mut Vec<(String, u64)>,
     total: &mut u64,
 ) -> CmdResult<()> {
     let m = fs::symlink_metadata(source).map_err(error)?;
@@ -272,16 +272,17 @@ fn collect(
             if !safe_relative(&rel) {
                 return Err(error("存档含不安全文件名"));
             }
-            collect(&child.path(), &rel, dirs, entries, total)?;
+            collect_metadata(&child.path(), &rel, dirs, entries, total)?;
         }
     } else if m.is_file() {
-        let (size, sha256) = digest_file(source, MAX_BYTES - *total)?;
-        *total += size;
-        entries.push(Entry {
-            path: relative.into(),
-            size,
-            sha256,
-        });
+        let size = m.len();
+        *total = total
+            .checked_add(size)
+            .ok_or_else(|| error("存档大小溢出"))?;
+        if *total > MAX_BYTES {
+            return Err(error("存档超过 1 GB 限制"));
+        }
+        entries.push((relative.into(), size));
         if dirs.len() + entries.len() > MAX_FILES {
             return Err(error("存档超过 10000 个文件或目录"));
         }
@@ -289,6 +290,36 @@ fn collect(
         return Err(error("存档包含非常规文件"));
     }
     Ok(())
+}
+
+fn copy_and_hash(from: &Path, target: &Path, limit: u64) -> CmdResult<(u64, String)> {
+    checked_path(from, false)?;
+    if !fs::metadata(from).map_err(error)?.is_file() {
+        return Err(error("存档含有非常规文件"));
+    }
+    let mut input = fs::File::open(from).map_err(error)?;
+    let mut output = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(target)
+        .map_err(error)?;
+    let mut hasher = Sha256::new();
+    let mut total = 0u64;
+    let mut buffer = [0u8; 65536];
+    loop {
+        let n = input.read(&mut buffer).map_err(error)?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        if total > limit {
+            return Err(error("存档在备份过程中发生变化，请重试"));
+        }
+        output.write_all(&buffer[..n]).map_err(error)?;
+        hasher.update(&buffer[..n]);
+    }
+    output.sync_all().map_err(error)?;
+    Ok((total, format!("{:x}", hasher.finalize())))
 }
 /// Cleanup only after inspecting the whole owned tree; never follow reparse points.
 fn remove_owned(path: &Path) -> CmdResult<()> {
@@ -326,20 +357,20 @@ pub(crate) fn create_snapshot(source: &Path, root: &Path, reason: BackupReason) 
     }
     let directory = source.is_dir();
     let mut directories = vec![];
-    let mut entries = vec![];
+    let mut planned = vec![];
     let mut bytes = 0;
-    collect(
+    collect_metadata(
         &source,
         if directory { "" } else { "save" },
         &mut directories,
-        &mut entries,
+        &mut planned,
         &mut bytes,
     )?;
     let snapshot = Snapshot {
         id: unique("save"),
         created_at: super::util::now_iso8601(),
         reason,
-        files: entries.len(),
+        files: planned.len(),
         bytes,
         source_path: source.to_string_lossy().into_owned(),
     };
@@ -347,50 +378,41 @@ pub(crate) fn create_snapshot(source: &Path, root: &Path, reason: BackupReason) 
     fs::create_dir(&dest).map_err(error)?;
     let result = (|| {
         fs::create_dir(dest.join("files")).map_err(error)?;
-        for (i, entry) in entries.iter().enumerate() {
+        let mut entries = Vec::with_capacity(planned.len());
+        for (i, (rel, expected_size)) in planned.iter().enumerate() {
             let from = if directory {
-                source.join(&entry.path)
+                source.join(rel)
             } else {
                 source.clone()
             };
-            checked_path(&from, false)?;
             let target = dest.join("files").join(i.to_string());
-            let mut input = fs::File::open(from).map_err(error)?;
-            let mut output = fs::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(&target)
-                .map_err(error)?;
-            let copied = std::io::copy(&mut (&mut input).take(entry.size + 1), &mut output)
-                .map_err(error)?;
-            output.sync_all().map_err(error)?;
-            if copied != entry.size
-                || digest_file(&target, MAX_BYTES)? != (entry.size, entry.sha256.clone())
-            {
+            let (copied, sha256) = copy_and_hash(&from, &target, *expected_size)?;
+            if copied != *expected_size {
                 return Err(error("存档在备份过程中发生变化，请重试"));
             }
+            entries.push(Entry {
+                path: rel.clone(),
+                size: copied,
+                sha256,
+            });
         }
-        // Check the tree once more so files added/removed while copying cannot
-        // silently produce an incomplete snapshot.
+        // Check the tree structure/sizes once more so files added/removed/resized
+        // while copying cannot silently produce an incomplete snapshot.
         let mut after_dirs = vec![];
-        let mut after_entries = vec![];
+        let mut after_planned = vec![];
         let mut after_bytes = 0;
-        collect(
+        collect_metadata(
             &source,
             if directory { "" } else { "save" },
             &mut after_dirs,
-            &mut after_entries,
+            &mut after_planned,
             &mut after_bytes,
         )?;
         directories.sort();
         after_dirs.sort();
-        after_entries.sort_by(|a, b| a.path.cmp(&b.path));
-        let mut before_entries: Vec<_> = entries.iter().collect();
-        before_entries.sort_by(|a, b| a.path.cmp(&b.path));
-        if directories != after_dirs
-            || before_entries != after_entries.iter().collect::<Vec<_>>()
-            || bytes != after_bytes
-        {
+        planned.sort();
+        after_planned.sort();
+        if directories != after_dirs || planned != after_planned || bytes != after_bytes {
             return Err(error("存档目录在备份过程中变化，请重试"));
         }
         let manifest = Manifest {
@@ -405,7 +427,7 @@ pub(crate) fn create_snapshot(source: &Path, root: &Path, reason: BackupReason) 
             &dest.join("manifest.json"),
             &serde_json::to_vec(&manifest).map_err(error)?,
         )?;
-        read_manifest(&dest)?;
+        read_manifest_metadata(&dest)?;
         Ok(snapshot)
     })();
     if result.is_err() {
@@ -413,7 +435,7 @@ pub(crate) fn create_snapshot(source: &Path, root: &Path, reason: BackupReason) 
     }
     result
 }
-fn read_manifest(dir: &Path) -> CmdResult<Manifest> {
+fn read_manifest_metadata(dir: &Path) -> CmdResult<Manifest> {
     checked_path(dir, false)?;
     let path = dir.join("manifest.json");
     checked_path(&path, false)?;
@@ -454,16 +476,30 @@ fn read_manifest(dir: &Path) -> CmdResult<Manifest> {
         total = total
             .checked_add(e.size)
             .ok_or_else(|| error("备份大小溢出"))?;
-        if total > MAX_BYTES
-            || digest_file(&dir.join("files").join(i.to_string()), MAX_BYTES)?
-                != (e.size, e.sha256.clone())
-        {
+        let payload = dir.join("files").join(i.to_string());
+        let meta = fs::symlink_metadata(&payload).map_err(|_| error("备份文件缺失或校验失败"))?;
+        if total > MAX_BYTES || is_link(&meta) || !meta.is_file() || meta.len() != e.size {
             return Err(error("备份文件缺失或校验失败"));
         }
     }
     if total != m.snapshot.bytes || (!m.directory && m.entries.len() != 1) {
         return Err(error("备份计数无效"));
     }
+    Ok(m)
+}
+fn verify_manifest_payloads(dir: &Path, m: &Manifest) -> CmdResult<()> {
+    for (i, e) in m.entries.iter().enumerate() {
+        if digest_file(&dir.join("files").join(i.to_string()), MAX_BYTES)?
+            != (e.size, e.sha256.clone())
+        {
+            return Err(error("备份文件缺失或校验失败"));
+        }
+    }
+    Ok(())
+}
+fn read_manifest(dir: &Path) -> CmdResult<Manifest> {
+    let m = read_manifest_metadata(dir)?;
+    verify_manifest_payloads(dir, &m)?;
     Ok(m)
 }
 // Length-prefixed manifest followed by numbered payloads in manifest order.
@@ -530,7 +566,7 @@ fn list_snapshots(root: &Path) -> CmdResult<Vec<Snapshot>> {
         if !p.join("manifest.json").exists() {
             continue;
         }
-        match read_manifest(&p) {
+        match read_manifest_metadata(&p) {
             Ok(manifest) => result.push(manifest.snapshot),
             Err(e) => crate::logging::record(
                 "WARN",
@@ -545,6 +581,21 @@ fn list_snapshots(root: &Path) -> CmdResult<Vec<Snapshot>> {
             .then_with(|| b.id.cmp(&a.id))
     });
     Ok(result)
+}
+pub(crate) fn count_snapshots(root: &Path) -> i64 {
+    if !root.exists() {
+        return 0;
+    }
+    let Ok(entries) = fs::read_dir(root) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|e| e.path().join("manifest.json").is_file())
+        .count() as i64
+}
+pub(crate) fn latest_snapshot_created_at(root: &Path) -> CmdResult<Option<String>> {
+    Ok(list_snapshots(root)?.into_iter().next().map(|s| s.created_at))
 }
 fn trim_automatic(root: &Path, keep: u32) -> CmdResult<()> {
     for snapshot in list_snapshots(root)?
@@ -696,6 +747,42 @@ pub(crate) fn valid_transfer_path(path: &str) -> bool {
         (parts.len() == 5 && parts[3] == "files" && number(parts[4]))
 }
 
+/// Estimate snapshot count, file count, and total payload bytes using metadata only (no hashing).
+pub(crate) fn transfer_files_estimate(root: &Path, game_ids: &[i64], limit: u64) -> CmdResult<(usize, usize, u64)> {
+    if !root.exists() {
+        return Ok((0, 0, 0));
+    }
+    checked_path(root, false)?;
+    let mut total = 0u64;
+    let mut snapshots = 0usize;
+    let mut files = 0usize;
+    for id in game_ids {
+        let game_root = root.join(id.to_string());
+        if !game_root.exists() {
+            continue;
+        }
+        checked_path(&game_root, false)?;
+        for entry in fs::read_dir(&game_root).map_err(error)? {
+            let dir = entry.map_err(error)?.path();
+            let manifest_path = dir.join("manifest.json");
+            if !manifest_path.exists() {
+                continue;
+            }
+            let manifest = read_manifest_metadata(&dir)?;
+            let manifest_len = fs::metadata(&manifest_path).map_err(error)?.len();
+            total = total
+                .checked_add(manifest_len + manifest.snapshot.bytes)
+                .ok_or_else(|| error("迁移体积溢出"))?;
+            if total > limit {
+                return Err(error("包含存档快照后备份超过 1 GB 限制"));
+            }
+            files += manifest.entries.len() + 1;
+            snapshots += 1;
+        }
+    }
+    Ok((snapshots, files, total))
+}
+
 /// Export committed manifests and their numbered binary payloads only.
 pub(crate) fn transfer_files(root: &Path, game_ids: &[i64], limit: u64) -> CmdResult<(usize, Vec<(String, Vec<u8>)>)> {
     if !root.exists() { return Ok((0, vec![])); }
@@ -843,7 +930,11 @@ pub async fn save_backup_create(app: AppHandle, game_id: i64) -> CmdResult<Snaps
     let _guard = state.1.lock().await;
     deny_running(&state)?;
     let (source, root) = game_paths(&app, game_id, false).await?;
-    create_snapshot(&source, &root, BackupReason::Manual)
+    tauri::async_runtime::spawn_blocking(move || {
+        create_snapshot(&source, &root, BackupReason::Manual)
+    })
+    .await
+    .map_err(|e| error(format!("备份线程异常：{e}")))?
 }
 
 /// Create a manual snapshot before disk cleanup when the game has a configured save path.
@@ -859,7 +950,11 @@ pub(crate) async fn backup_before_cleanup(app: &AppHandle, game_id: i64) -> CmdR
         return Ok(None);
     }
     let (source, root) = game_paths(app, game_id, false).await?;
-    let snapshot = create_snapshot(&source, &root, BackupReason::Manual)?;
+    let snapshot = tauri::async_runtime::spawn_blocking(move || {
+        create_snapshot(&source, &root, BackupReason::Manual)
+    })
+    .await
+    .map_err(|e| error(format!("备份线程异常：{e}")))??;
     Ok(Some(snapshot))
 }
 #[tauri::command]
@@ -867,7 +962,9 @@ pub async fn save_backup_list(app: AppHandle, game_id: i64) -> CmdResult<Vec<Sna
     let state = app.state::<RunningGames>();
     let _guard = state.1.lock().await;
     let root = storage_root(&app).await?.join(game_id.to_string());
-    list_snapshots(&root)
+    tauri::async_runtime::spawn_blocking(move || list_snapshots(&root))
+        .await
+        .map_err(|e| error(format!("读取备份列表失败：{e}")))?
 }
 #[tauri::command]
 pub async fn save_backup_restore(
@@ -879,7 +976,9 @@ pub async fn save_backup_restore(
     let _guard = state.1.lock().await;
     deny_running(&state)?;
     let (source, root) = game_paths(&app, game_id, true).await?;
-    restore_snapshot(&source, &root, &snapshot_id)
+    tauri::async_runtime::spawn_blocking(move || restore_snapshot(&source, &root, &snapshot_id))
+        .await
+        .map_err(|e| error(format!("恢复备份线程异常：{e}")))?
 }
 #[tauri::command]
 pub async fn save_backup_delete(
@@ -894,13 +993,20 @@ pub async fn save_backup_delete(
     }
     let root = storage_root(&app).await?.join(game_id.to_string());
     let target = root.join(snapshot_id);
-    remove_owned(&target)
+    tauri::async_runtime::spawn_blocking(move || remove_owned(&target))
+        .await
+        .map_err(|e| error(format!("删除备份线程异常：{e}")))?
 }
 #[tauri::command]
 pub async fn save_backup_directory(app: AppHandle, game_id: i64) -> CmdResult<String> {
     let root = storage_root(&app).await?.join(game_id.to_string());
-    ensure_root(&root)?;
-    Ok(root.to_string_lossy().into_owned())
+    let out = tauri::async_runtime::spawn_blocking(move || {
+        ensure_root(&root)?;
+        Ok::<_, CmdError>(root.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|e| error(format!("创建备份目录失败：{e}")))??;
+    Ok(out)
 }
 /// Caller MUST hold RunningGames.1. No registry check: an exiting game's entry may remain.
 pub async fn auto_backup(
@@ -918,8 +1024,14 @@ pub async fn auto_backup(
         return Ok(None);
     }
     let (source, root) = game_paths(app, game_id, false).await?;
-    let snapshot = create_snapshot(&source, &root, reason)?;
-    trim_automatic(&root, config.keep_automatic)?;
+    let keep = config.keep_automatic;
+    let snapshot = tauri::async_runtime::spawn_blocking(move || {
+        let snapshot = create_snapshot(&source, &root, reason)?;
+        trim_automatic(&root, keep)?;
+        Ok::<_, CmdError>(snapshot)
+    })
+    .await
+    .map_err(|e| error(format!("自动备份线程异常：{e}")))??;
     Ok(Some(snapshot))
 }
 
@@ -1025,17 +1137,21 @@ pub async fn save_backup_diff(
         }
     }
     let root = storage_root(&app).await?.join(game_id.to_string());
-    let before = read_manifest(&root.join(&before_id))?;
-    let after = read_manifest(&root.join(&after_id))?;
-    let (added, removed, changed, unchanged) = compare(&before, &after);
-    Ok(SnapshotDiff {
-        before: before.snapshot,
-        after: after.snapshot,
-        added,
-        removed,
-        changed,
-        unchanged,
+    tauri::async_runtime::spawn_blocking(move || {
+        let before = read_manifest_metadata(&root.join(&before_id))?;
+        let after = read_manifest_metadata(&root.join(&after_id))?;
+        let (added, removed, changed, unchanged) = compare(&before, &after);
+        Ok::<_, CmdError>(SnapshotDiff {
+            before: before.snapshot,
+            after: after.snapshot,
+            added,
+            removed,
+            changed,
+            unchanged,
+        })
     })
+    .await
+    .map_err(|e| error(format!("比较备份线程异常：{e}")))?
 }
 
 /// `save_backup_inspect` — one snapshot's file list, for the detail drawer.
@@ -1060,18 +1176,22 @@ pub async fn save_backup_files(
         return Err(error("备份标识无效"));
     }
     let root = storage_root(&app).await?.join(game_id.to_string());
-    let manifest = read_manifest(&root.join(snapshot_id))?;
-    let mut files: Vec<SnapshotFile> = manifest
-        .entries
-        .into_iter()
-        .map(|entry| SnapshotFile {
-            path: entry.path,
-            size: entry.size,
-            sha256: entry.sha256,
-        })
-        .collect();
-    files.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.path.cmp(&b.path)));
-    Ok(files)
+    tauri::async_runtime::spawn_blocking(move || {
+        let manifest = read_manifest_metadata(&root.join(snapshot_id))?;
+        let mut files: Vec<SnapshotFile> = manifest
+            .entries
+            .into_iter()
+            .map(|entry| SnapshotFile {
+                path: entry.path,
+                size: entry.size,
+                sha256: entry.sha256,
+            })
+            .collect();
+        files.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.path.cmp(&b.path)));
+        Ok::<_, CmdError>(files)
+    })
+    .await
+    .map_err(|e| error(format!("读取备份文件列表失败：{e}")))?
 }
 
 #[cfg(test)]

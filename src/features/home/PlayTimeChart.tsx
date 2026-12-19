@@ -39,7 +39,22 @@ function useChartSessions(bounds: ReturnType<typeof playTimeWindow>, refreshKey:
   return { sessions, error, loading };
 }
 
-export function PlayTimeChart({ games, refreshKey }: { games: Game[]; refreshKey: string }) {
+export interface PlayTimeOverviewData {
+  sessions: PlaySession[];
+  now: Date;
+  loading: boolean;
+  error: string | null;
+}
+
+export function PlayTimeChart({
+  games,
+  refreshKey,
+  overviewData,
+}: {
+  games: Game[];
+  refreshKey: string;
+  overviewData?: PlayTimeOverviewData;
+}) {
   const t = useTranslate();
   const PERIODS = [
     { value: "day", label: t("playTimeChart.today") },
@@ -62,9 +77,14 @@ export function PlayTimeChart({ games, refreshKey }: { games: Game[]; refreshKey
   const isCurrent = selectedWindow.start === currentWindow.start;
   // The overview runs through today, and every series clips at the current time.
   const needsHistory = selectedWindow.start < overviewWindow.start;
-  const overview = useChartSessions(overviewWindow, refreshKey, attempt, setNow);
+  const usingSharedOverview = Boolean(overviewData && attempt === 0 && !needsHistory);
+  const fetchedOverview = useChartSessions(overviewWindow, refreshKey, attempt, setNow, !overviewData || attempt > 0);
+  const overview = (overviewData && attempt === 0)
+    ? { sessions: overviewData.sessions, loading: overviewData.loading, error: overviewData.error }
+    : fetchedOverview;
   const history = useChartSessions(selectedWindow, refreshKey, attempt, setNow, needsHistory);
   const { sessions, loading, error } = needsHistory ? history : overview;
+  const effectiveNow = usingSharedOverview && overviewData ? overviewData.now : now;
 
   useEffect(() => {
     // Nothing on screen changes while the window is hidden; the scheduler
@@ -73,8 +93,8 @@ export function PlayTimeChart({ games, refreshKey }: { games: Game[]; refreshKey
   }, []);
 
   const locale = useLocaleStore(state => state.locale);
-  const summary = useMemo(() => buildPlayTimeSummary(overview.sessions, now, now, locale), [overview.sessions, now, locale]);
-  const selectedSummary = useMemo(() => isCurrent ? summary : buildPlayTimeSummary(sessions, now, selectedAnchor, locale), [isCurrent, summary, sessions, now, selectedAnchor, locale]);
+  const summary = useMemo(() => buildPlayTimeSummary(overview.sessions, effectiveNow, effectiveNow, locale), [overview.sessions, effectiveNow, locale]);
+  const selectedSummary = useMemo(() => isCurrent ? summary : buildPlayTimeSummary(sessions, effectiveNow, selectedAnchor, locale), [isCurrent, summary, sessions, effectiveNow, selectedAnchor, locale]);
   const current = selectedSummary[period];
   const gamesById = useMemo(() => new Map(games.map(game => [game.id, game])), [games]);
   const maximum = chartMaximum(Math.max(0, ...current.buckets.map(bucket => bucket.seconds)));
@@ -164,11 +184,11 @@ export function PlayTimeChart({ games, refreshKey }: { games: Game[]; refreshKey
         {current.totalSeconds === 0 ? <p className="mt-2 text-center text-xs text-muted-foreground">{periodLabel} · {t("playTimeChart.noCompletedSessionsYetPlaytimeUpdates")}</p> : null}
         <section aria-label={t("playTimeChart.gamesPlayed", { count: rangeLabel })} className="mt-4 border-t border-border pt-3">
           <h3 className="text-xs font-semibold">{periodLabel} · {t("playTimeChart.gamesPlayed2")} <span className="font-normal text-muted-foreground">{t("playTimeChart.clickForPlayHistory")}</span></h3>
-          {current.games.length ? <ul className="mt-2 max-h-56 divide-y divide-border overflow-y-auto">{current.games.map(entry => {
+          {current.games.length ? <ul key={period} className="mt-2 h-56 divide-y divide-border overflow-y-auto [scrollbar-gutter:stable] motion-safe:animate-fade-in">{current.games.map(entry => {
             const game = gamesById.get(entry.gameId);
             const content = <><div className="home-mini-cover home-mini-cover-small"><CoverImage gameId={game?.id} path={game?.coverPath ?? null} thumbnail alt="" fallbackText="" className="h-full w-full object-cover" /></div><span title={game?.title} className="min-w-0 flex-1 truncate text-xs">{game?.title ?? t("monthlyReview.removedGame")}</span><span className="shrink-0 text-xs font-medium tabular-nums">{duration(entry.seconds)}</span></>;
             return <li key={entry.gameId} data-play-time-game={entry.gameId} data-seconds={entry.seconds}>{game ? <Link to={`/library/${game.id}?tab=history`} className="flex items-center gap-2.5 rounded px-1 py-2 hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{content}</Link> : <div className="flex items-center gap-2.5 px-1 py-2">{content}</div>}</li>;
-          })}</ul> : <p className="mt-2 text-xs text-muted-foreground">{t("playTimeChart.noCompletedSessionsInThisPeriod")}</p>}
+          })}</ul> : <p className="mt-2 h-56 text-xs text-muted-foreground motion-safe:animate-fade-in">{t("playTimeChart.noCompletedSessionsInThisPeriod")}</p>}
         </section>
       </div>}
     <p className="mt-3 text-[10px] leading-relaxed text-muted-foreground">{t("playTimeChart.completedSessionsUseLocalTimeAnd")}</p>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Badge } from '@/components/ui/badge';
 import { Button, buttonClassName } from '@/components/ui/button';
@@ -14,8 +14,9 @@ import { useStatusLabel } from '@/features/i18n/status-label';
 import { errorMessage } from '@/features/io/io';
 import { createGameFromMetadata } from '@/features/metadata/create-game';
 import { FIELD_ORDER, hasFieldData, titleFor } from '@/features/metadata/fields';
-import MetadataDialog from '@/features/metadata/MetadataDialog';
 import { loadCoverPreferences } from '@/features/covers/store';
+
+const MetadataDialog = lazy(() => import('@/features/metadata/MetadataDialog'));
 import { ensureLibraryData, refreshLibraryData, upsertCachedGame, useLibraryDataStore } from '@/features/library/data-store';
 import * as api from './api';
 import type { ReportReason } from './api';
@@ -596,19 +597,21 @@ export function InteractPanel({ interact, friends, peerId, onSelect, onOpenShare
       {!active && olderButton}
 
       {bangumiDraft ? (
-        <MetadataDialog
-          open
-          draft={bangumiDraft.draft}
-          installPath=""
-          initialQuery={bangumiDraft.initialQuery}
-          autoSearchOnOpen
-          onClose={() => setBangumiDraft(null)}
-          onCreated={created => {
-            upsertCachedGame(created);
-            void refreshLibraryData();
-            toast(t('friends.interact.addedToWishlist', { title: created.title }));
-          }}
-        />
+        <Suspense fallback={null}>
+          <MetadataDialog
+            open
+            draft={bangumiDraft.draft}
+            installPath=""
+            initialQuery={bangumiDraft.initialQuery}
+            autoSearchOnOpen
+            onClose={() => setBangumiDraft(null)}
+            onCreated={created => {
+              upsertCachedGame(created);
+              void refreshLibraryData();
+              toast(t('friends.interact.addedToWishlist', { title: created.title }));
+            }}
+          />
+        </Suspense>
       ) : null}
 
       <ReportDialog

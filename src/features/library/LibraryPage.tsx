@@ -1,3 +1,4 @@
+import { lazy, Suspense, useMemo } from 'react';
 import { PersistentToast, ToastNotice, useToast } from "@/components/Toast";
 import { useTranslate } from "@/lib/i18n";
 import { Button } from '@/components/ui/button';
@@ -15,10 +16,13 @@ import { LibraryEmptyState } from './LibraryEmptyState';
 import { LibraryDialogs } from './LibraryDialogs';
 import { BatchFolderDialog, DeleteGamesDialog, QuickTagEditDialog } from './LibraryOrganizeDialogs';
 import { BacklogDisclosure } from '@/features/backlog/BacklogDisclosure';
-import { ShareToFriendDialog } from '@/features/friends/ShareToFriendDialog';
 import { useLibraryPageState } from "./useLibraryPageState";
 import { LibraryQuickFilters } from "./LibraryQuickFilters";
 import { useCreditsSyncStatus } from "./useCreditsSyncStatus";
+
+const ShareToFriendDialog = lazy(() =>
+  import('@/features/friends/ShareToFriendDialog').then((module) => ({ default: module.ShareToFriendDialog })),
+);
 
 /**
  * `history.state.idx` 作为文件夹进出的深度标记写进 DOM，供过渡动画判断方向。
@@ -48,7 +52,7 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
     foldersLoaded, loading, refreshing, loadError, paging, hasMorePages, loadingMore, loadingAll,
     pagedTotal, error, setError, customMode, folderOverview, pickerFolderId, setPickerFolderId,
     movingFolderId, setMovingFolderId, folderTarget, setFolderTarget, setLibraryFilters,
-    saveLibraryPreset, deleteLibraryPreset, search, favoriteOnly, activeTagIds, installation,
+    saveLibraryPreset, deleteLibraryPreset, search, deferredSearch, favoriteOnly, activeTagIds, installation,
     tagMode, statuses, rootRef, animateResults, holdResultMotion, stopResultMotion, setFilter,
     setSearch, setFavoriteOnly, setStatuses, setDevelopers, setActiveTagIds, setTagMode,
     toggleTagFilter, batchBusy, batchStatus, setBatchStatus, batchTag, setBatchTag,
@@ -68,6 +72,15 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
     organizeDialog, organizeDeleting, closeOrganizeDialog, confirmOrganizeFolder,
     confirmOrganizeDelete, setOrganizeDialog, tagsByGame,
   } = state;
+
+  const developerOptions = useMemo(
+    () => societyFolders.filter(folder => folder.value).map(folder => ({ value: folder.value, label: folder.name })),
+    [societyFolders],
+  );
+  const quickTagGames = useMemo(
+    () => (organizeDialog?.games ?? []).map((game) => ({ id: game.id, title: game.title, tagIds: tagsByGame.get(game.id) ?? [] })),
+    [organizeDialog?.games, tagsByGame],
+  );
 
   return (
     <div
@@ -223,7 +236,7 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
           personFilter={state.personFilter}
           onPersonChange={value => setFilter('person', value)}
           developerNames={developerNames}
-          developerOptions={societyFolders.filter(folder => folder.value).map(folder => ({ value: folder.value, label: folder.name }))}
+          developerOptions={developerOptions}
           activeTagIds={activeTagIds}
           tagMode={tagMode}
           tagOptions={tagFilterOptions}
@@ -320,7 +333,7 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
           loadingMore={loadingMore || loadingAll}
           revealSentinel={revealSentinel}
           onRevealMore={revealMore}
-          searchNeedle={search}
+          searchNeedle={deferredSearch}
         />
       )}
 
@@ -397,7 +410,7 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
       />
       <QuickTagEditDialog
         open={organizeDialog?.kind === 'tags'}
-        games={(organizeDialog?.games ?? []).map((game) => ({ id: game.id, title: game.title, tagIds: tagsByGame.get(game.id) ?? [] }))}
+        games={quickTagGames}
         tags={tags}
         busy={batchBusy}
         onClose={closeOrganizeDialog}
@@ -412,12 +425,16 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
         onCancel={closeOrganizeDialog}
         onConfirm={() => { void confirmOrganizeDelete(); }}
       />
-      <ShareToFriendDialog
-        open={shareToFriendGameId !== null}
-        initialKind="game_share"
-        initialGameId={shareToFriendGameId}
-        onClose={() => setShareToFriendGameId(null)}
-      />
+      {shareToFriendGameId !== null ? (
+        <Suspense fallback={null}>
+          <ShareToFriendDialog
+            open
+            initialKind="game_share"
+            initialGameId={shareToFriendGameId}
+            onClose={() => setShareToFriendGameId(null)}
+          />
+        </Suspense>
+      ) : null}
     </div>
   );
 }

@@ -65,7 +65,7 @@ function gamesListPage(input: { cursor: string | null; limit?: number; knownTota
     status: null,
     favoriteOnly: null,
   };
-  if (input.cursor !== null && typeof input.knownTotal === 'number' && Number.isFinite(input.knownTotal) && input.knownTotal >= 0) {
+  if (typeof input.knownTotal === 'number' && Number.isFinite(input.knownTotal) && input.knownTotal >= 0) {
     args.knownTotal = Math.floor(input.knownTotal);
   }
   return invoke<GamePage>('games_list_page', args);
@@ -81,8 +81,8 @@ const MAX_PAGES_PER_READ = 200;
  * 明明只是改了部游戏的状态，回来却发现列表缩回 200 行、滚动位置回顶。
  * 所以按目标行数逐页补读，直到够数或没有下一页。
  */
-async function readPages(targetRows: number): Promise<GamePage> {
-  const first = await gamesListPage({ cursor: null });
+async function readPages(targetRows: number, knownTotal?: number | null): Promise<GamePage> {
+  const first = await gamesListPage({ cursor: null, knownTotal });
   const rows = [...first.rows];
   let nextCursor = first.nextCursor;
   let pages = 1;
@@ -332,16 +332,19 @@ export function refreshLibraryData(): Promise<void> {
    * 一次再纠正」。代价是刷新多一次本地 SQLite 聚合查询（微秒级）。
    */
   const read = (async () => {
+    // Start stats, tags and tag-links concurrently; kick off games read as soon
+    // as stats resolves without waiting for tags/links.
+    const tagsPromise = tagsList();
+    const linksPromise = gamesTagsGet();
     const stats = await gamesStats();
     const paged = state.paging || shouldStartPaging(stats.total);
     const targetRows = state.games.length > 0 && !state.paging
       ? Math.max(state.games.length, stats.total)
       : state.games.length;
-    const [tags, links, page] = await Promise.all([
-      tagsList(),
-      gamesTagsGet(),
-      paged ? readPages(targetRows) : gamesList().then((games): GamePage => ({ rows: games, nextCursor: null, total: games.length })),
-    ]);
+    const pagePromise = paged
+      ? readPages(targetRows, stats.total)
+      : gamesList().then((games): GamePage => ({ rows: games, nextCursor: null, total: games.length }));
+    const [page, tags, links] = await Promise.all([pagePromise, tagsPromise, linksPromise]);
     return { games: page.rows, tags, links, stats, nextCursor: page.nextCursor, total: page.total };
   })();
 

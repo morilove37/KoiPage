@@ -207,7 +207,10 @@ pub async fn auto_backup_settings_set(
 /// `auto_backup_list` — copies currently on disk, newest first.
 #[tauri::command]
 pub async fn auto_backup_list(app: AppHandle) -> CmdResult<Vec<AutoBackupEntry>> {
-    Ok(entries(&directory(&app)?))
+    let dir = directory(&app)?;
+    tauri::async_runtime::spawn_blocking(move || entries(&dir))
+        .await
+        .map_err(|e| error(format!("读取自动备份列表失败：{e}")))
 }
 
 /// `auto_backup_run` — take a copy now, unless one was already taken today.
@@ -223,18 +226,22 @@ pub async fn auto_backup_run(app: AppHandle, force: Option<bool>) -> CmdResult<A
 #[tauri::command]
 pub async fn auto_backup_delete(app: AppHandle, path: String) -> CmdResult<()> {
     let root = directory(&app)?;
-    let target = Path::new(&path);
-    // Only files inside the managed directory: this command takes a path from the
-    // frontend, and a stale entry must not be able to delete anything else.
-    let canonical_root = root.canonicalize().map_err(|e| error(format!("备份目录不可用：{e}")))?;
-    let canonical = target
-        .canonicalize()
-        .map_err(|e| error(format!("备份文件不存在：{e}")))?;
-    if !canonical.starts_with(&canonical_root) {
-        return Err(error("只能删除自动备份目录中的文件"));
-    }
-    std::fs::remove_file(&canonical).map_err(|e| error(format!("无法删除备份：{e}")))?;
-    Ok(())
+    tauri::async_runtime::spawn_blocking(move || -> CmdResult<()> {
+        let target = Path::new(&path);
+        // Only files inside the managed directory: this command takes a path from the
+        // frontend, and a stale entry must not be able to delete anything else.
+        let canonical_root = root.canonicalize().map_err(|e| error(format!("备份目录不可用：{e}")))?;
+        let canonical = target
+            .canonicalize()
+            .map_err(|e| error(format!("备份文件不存在：{e}")))?;
+        if !canonical.starts_with(&canonical_root) {
+            return Err(error("只能删除自动备份目录中的文件"));
+        }
+        std::fs::remove_file(&canonical).map_err(|e| error(format!("无法删除备份：{e}")))?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| error(format!("删除自动备份失败：{e}")))?
 }
 
 /// Shared by the command and the startup task.
@@ -273,15 +280,27 @@ pub(crate) async fn run(app: &AppHandle, force: bool) -> CmdResult<AutoBackupRun
     }
 
     let directory = directory(app)?;
-    std::fs::create_dir_all(&directory)
-        .map_err(|e| error(format!("无法创建备份目录：{e}")))?;
+    let dir_for_create = directory.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        std::fs::create_dir_all(&dir_for_create)
+            .map_err(|e| error(format!("无法创建备份目录：{e}")))
+    })
+    .await
+    .map_err(|e| error(format!("创建自动备份目录失败：{e}")))??;
     let target = directory.join(format!("auto-{}.koibak", stamp(time::OffsetDateTime::now_utc())));
     let temp_root = super::data_storage::database_directory(app)?;
     super::backup::create_archive(&db, &target, &temp_root).await?;
 
-    let bytes = std::fs::metadata(&target).map(|meta| meta.len()).unwrap_or(0);
+    let target_for_meta = target.clone();
+    let keep = settings.keep;
+    let (bytes, pruned) = tauri::async_runtime::spawn_blocking(move || {
+        let bytes = std::fs::metadata(&target_for_meta).map(|meta| meta.len()).unwrap_or(0);
+        let pruned = prune(&directory, keep);
+        (bytes, pruned)
+    })
+    .await
+    .map_err(|e| error(format!("整理自动备份失败：{e}")))?;
     super::settings::settings_set_impl(&db, LAST_KEY, Some(super::util::now_iso8601())).await?;
-    let pruned = prune(&directory, settings.keep);
     crate::logging::record(
         "INFO",
         "auto-backup",

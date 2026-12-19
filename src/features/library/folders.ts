@@ -1,3 +1,5 @@
+import { zhCollator } from '../../lib/collator.ts';
+
 export interface LibraryFolder { id: string; name: string; gameIds: number[]; parentId?: string; contentMode?: 'folders' | 'games' }
 export const FOLDERS_KEY = 'library.custom-folders.v1';
 
@@ -34,7 +36,7 @@ export function groupBySociety(games: readonly SocietyGame[]): Array<{ name: str
     name: key === 'alcothoneycomb' ? honeyComb : value || '未知社团',
     value,
     gameIds,
-  })).sort((a, b) => !a.value ? 1 : !b.value ? -1 : a.name.localeCompare(b.name, 'zh-Hans-CN'));
+  })).sort((a, b) => !a.value ? 1 : !b.value ? -1 : zhCollator.compare(a.name, b.name));
 }
 
 export function parseFolders(raw: string | null): LibraryFolder[] {

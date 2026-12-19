@@ -32,13 +32,38 @@ pub struct PortableCharacter {
     pub works: Vec<String>,
 }
 pub async fn export_data(db: &SqlitePool) -> CmdResult<PortableFile> {
-    let mut records = vec![];
+    use std::collections::HashMap;
+    let active_chars = store::list_characters(db).await?;
+    if active_chars.is_empty() {
+        return Ok(PortableFile {
+            version: 1,
+            characters: vec![],
+        });
+    }
+    let char_rows = sqlx::query("SELECT * FROM birthday_characters")
+        .fetch_all(db)
+        .await?;
+    let mut rows_by_id: HashMap<String, sqlx::sqlite::SqliteRow> =
+        HashMap::with_capacity(char_rows.len());
+    for row in char_rows {
+        rows_by_id.insert(row.get("id"), row);
+    }
+    let link_rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT DISTINCT character_id, external_game_id FROM birthday_game_characters \
+         WHERE game_id IN (SELECT id FROM games)",
+    )
+    .fetch_all(db)
+    .await?;
+    let mut works_by_char: HashMap<String, Vec<String>> = HashMap::new();
+    for (char_id, ext_game_id) in link_rows {
+        works_by_char.entry(char_id).or_default().push(ext_game_id);
+    }
+    let mut records = Vec::with_capacity(active_chars.len());
     let mut image_bytes = 0usize;
-    for c in store::list_characters(db).await? {
-        let row = sqlx::query("SELECT * FROM birthday_characters WHERE id=?")
-            .bind(&c.id)
-            .fetch_one(db)
-            .await?;
+    for c in active_chars {
+        let Some(row) = rows_by_id.remove(&c.id) else {
+            continue;
+        };
         let read =
             |path: Option<String>| path.and_then(|s| avatars::read_image(Path::new(&s)).ok());
         let avatar = read(row.get("avatar_path"));
@@ -50,7 +75,7 @@ pub async fn export_data(db: &SqlitePool) -> CmdResult<PortableFile> {
                 "生日资料的头像过多，无法导出为单个文件（头像合计最多 12 MB）".into(),
             ));
         }
-        let works:Vec<String>=sqlx::query_scalar("SELECT DISTINCT external_game_id FROM birthday_game_characters WHERE character_id=? AND game_id IN (SELECT id FROM games)").bind(&c.id).fetch_all(db).await?;
+        let works = works_by_char.remove(&c.id).unwrap_or_default();
         records.push(PortableCharacter {
             source: c.source,
             external_id: c.external_id,
@@ -119,20 +144,32 @@ pub async fn import_data(
 ) -> CmdResult<usize> {
     validate(&data)?;
     let works = store::list_sync(db).await?;
-    let mut tx = db.begin().await?;
+    let avatar_dir = avatar_dir.to_path_buf();
     let count = data.characters.len();
-    for c in data.characters {
+    // Save avatar images outside the SQLite write transaction so disk I/O never
+    // blocks concurrent writers or stalls inside BEGIN IMMEDIATE.
+    let prepared = tauri::async_runtime::spawn_blocking(move || {
+        let mut out = Vec::with_capacity(data.characters.len());
+        for c in data.characters {
+            let avatar = c
+                .avatar
+                .as_deref()
+                .map(|b| avatars::save_image(&avatar_dir, b))
+                .transpose()?;
+            let override_avatar = c
+                .override_avatar
+                .as_deref()
+                .map(|b| avatars::save_image(&avatar_dir, b))
+                .transpose()?;
+            out.push((c, avatar, override_avatar));
+        }
+        Ok::<_, CmdError>(out)
+    })
+    .await
+    .map_err(|e| CmdError(format!("导入头像任务失败：{e}")))??;
+    let mut tx = crate::commands::util::begin_write(db).await?;
+    for (c, avatar, override_avatar) in prepared {
         let id = format!("{}:{}", c.source, c.external_id);
-        let avatar = c
-            .avatar
-            .as_deref()
-            .map(|b| avatars::save_image(avatar_dir, b))
-            .transpose()?;
-        let override_avatar = c
-            .override_avatar
-            .as_deref()
-            .map(|b| avatars::save_image(avatar_dir, b))
-            .transpose()?;
         sqlx::query("INSERT INTO birthday_characters(id,source,external_id,name,original_name,birthday_month,birthday_day,birthday_raw,avatar_path,override_name,override_month,override_day,override_date,override_avatar,hidden) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,original_name=excluded.original_name,birthday_month=excluded.birthday_month,birthday_day=excluded.birthday_day,birthday_raw=excluded.birthday_raw,avatar_path=COALESCE(excluded.avatar_path,birthday_characters.avatar_path),override_name=excluded.override_name,override_month=excluded.override_month,override_day=excluded.override_day,override_date=excluded.override_date,override_avatar=excluded.override_avatar,hidden=excluded.hidden")
             .bind(&id).bind(&c.source).bind(&c.external_id).bind(&c.name).bind(&c.original_name).bind(c.month).bind(c.day).bind(&c.raw).bind(avatar)
             .bind(&c.override_name).bind(c.override_month).bind(c.override_day).bind(c.override_date).bind(override_avatar).bind(c.hidden).execute(&mut *tx).await?;

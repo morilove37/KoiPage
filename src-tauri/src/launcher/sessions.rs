@@ -26,12 +26,7 @@ async fn refresh(tx: &mut Transaction<'_, Sqlite>, game: i64, delta: i64) -> Cmd
 }
 
 pub async fn settle(db: &Pool<Sqlite>, id: i64, duration: Option<i64>) -> CmdResult<i64> {
-    let mut tx = db.begin().await?;
-    // Acquire SQLite's writer lock before reading; concurrent callers cannot both credit.
-    sqlx::query("UPDATE play_sessions SET duration_seconds=duration_seconds WHERE id=?")
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = crate::commands::util::begin_write(db).await?;
     let row: PlaySession = sqlx::query_as(
         "SELECT id,game_id,started_at,ended_at,duration_seconds FROM play_sessions WHERE id=?",
     )
@@ -128,12 +123,12 @@ pub async fn save(db: &Pool<Sqlite>, input: SessionInput) -> CmdResult<i64> {
     if end_time > time::OffsetDateTime::now_utc() {
         return Err(CmdError("游玩记录的开始和结束时间不能晚于现在".into()));
     }
-    let mut tx = db.begin().await?;
-    let matched = sqlx::query("UPDATE games SET updated_at=updated_at WHERE id=?")
+    let mut tx = crate::commands::util::begin_write(db).await?;
+    let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM games WHERE id=?")
         .bind(input.game_id)
-        .execute(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await?;
-    if matched.rows_affected() == 0 {
+    if exists.is_none() {
         return Err(not_found("game", input.game_id));
     }
     let (id, old) = if let Some(id) = input.id {
@@ -187,7 +182,7 @@ pub async fn play_session_save(app: AppHandle, input: SessionInput) -> CmdResult
 }
 
 pub async fn delete(db: &Pool<Sqlite>, id: i64) -> CmdResult<()> {
-    let mut tx = db.begin().await?;
+    let mut tx = crate::commands::util::begin_write(db).await?;
     let row: Option<(i64, Option<String>, i64)> = sqlx::query_as(
         "DELETE FROM play_sessions WHERE id=? RETURNING game_id,ended_at,duration_seconds",
     )

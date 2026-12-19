@@ -146,6 +146,6 @@ export function BangumiSyncSettings() {
         {!item.conflict && item.enabled && <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => pauseAction(item.gameId)}>{t('bangumiSync.conflict.pause')}</Button>}
       </div>)}
     </div>}
-    {unbound.length > 0 && <details className="text-sm"><summary className="cursor-pointer">{t('bangumiSync.unbound.summary', { count: unbound.length })}</summary><p className="my-2 text-xs text-muted-foreground">{t('bangumiSync.unbound.hint')}</p><div className="flex max-h-48 flex-col gap-2 overflow-y-auto">{unbound.map(item => <Link className="text-primary underline" key={item.gameId} to={`/library/${item.gameId}`}>{item.title}</Link>)}</div></details>}
+    {unbound.length > 0 && <details data-disclosure className="text-sm"><summary className="cursor-pointer">{t('bangumiSync.unbound.summary', { count: unbound.length })}</summary><p className="my-2 text-xs text-muted-foreground">{t('bangumiSync.unbound.hint')}</p><div className="flex max-h-48 flex-col gap-2 overflow-y-auto">{unbound.map(item => <Link className="text-primary underline" key={item.gameId} to={`/library/${item.gameId}`}>{item.title}</Link>)}</div></details>}
   </div>;
 }

@@ -394,7 +394,7 @@ export function MultiSelect({
             "text-foreground outline-none",
             "transition-[border-color,box-shadow,background-color] duration-160 ease-smooth",
             "focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30",
-            "[.glass_&]:bg-[hsl(var(--glass-soft))] [.glass_&]:backdrop-blur-sm",
+            "[.glass_&]:bg-[hsl(var(--glass-soft))]",
             "h-9 px-3 text-sm",
           )}
         >

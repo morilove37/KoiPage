@@ -82,9 +82,26 @@
 .detail-cover-menu summary { cursor: pointer; font-size: 12px; padding: 8px; border-radius: 8px; color: var(--detail-ink); }
 .detail-cover-menu summary::-webkit-details-marker { display: none; }
 .detail-cover-menu summary:hover { background: var(--detail-tint); }
-.detail-cover-menu[open] { flex-basis: 100%; }
-.detail-cover-menu[open] summary { width: fit-content; padding-left: 0; }
-.detail-cover-menu [data-cover-controls] { margin-top: 4px; }
+.detail-hero:has(.detail-cover-menu[open]) { z-index: 13; }
+.detail-actions:has(.detail-cover-menu) { position: relative; }
+.detail-cover-menu[open] summary { background: var(--detail-tint); }
+.detail-cover-menu [data-cover-controls] {
+  position: absolute;
+  z-index: 21;
+  width: min(320px, 100%);
+  left: clamp(0px, var(--cover-left, 0px), 100% - 320px);
+  top: calc(100% + 6px);
+  margin: 0;
+  padding: 14px;
+  max-height: 55vh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid hsl(var(--border));
+  border-radius: 14px;
+  background: hsl(var(--card));
+  color: hsl(var(--foreground));
+  box-shadow: 0 8px 30px rgb(0 0 0 / 16%);
+}
 .detail-navigation { position: sticky; top: 0; z-index: 12; border-radius: 16px; background: hsl(var(--background)); }
 /* A short section still fills the viewport beneath the sticky navigation.
    Otherwise Chromium clamps scrollTop and brings the cover back into view. */
@@ -250,13 +267,13 @@
 }
 .detail-route-progress::-webkit-progress-bar { background: var(--detail-tint); border-radius: 6px; }
 .detail-route-progress::-webkit-progress-value { background: hsl(var(--primary)); border-radius: 6px; }
-.detail-route-list > li, .detail-backups ul > li, #history-timeline > li {
+.detail-route-list > li, .detail-backups ul > li, #history-timeline ol > li {
   border-radius: 11px;
   padding: 12px;
 }
 .detail-route-list > li + li { margin-top: 5px; }
 .detail-route-list > li:nth-child(odd) { background-color: hsl(var(--muted) / .35); }
-[data-detail-panel] :is(.detail-route-list, .detail-backups ul, #history-timeline) > li:hover { background-color: var(--detail-tint); }
+[data-detail-panel] :is(.detail-route-list, .detail-backups ul, #history-timeline ol) > li:hover { background-color: var(--detail-tint); }
 [data-detail-panel] :is(.detail-empty, [data-card-content] > .border-dashed) {
   border: 1px dashed var(--panel-line);
   background-color: hsl(var(--muted) / .25);
@@ -272,3 +289,64 @@
   padding: var(--panel-pad);
 }
 .grid > [data-history-stat] p.tabular-nums { font-size: clamp(16px,2cqw,21px); }
+.history-content { container-type: inline-size; }
+.history-body #history-timeline ol > li[data-selected="true"] { background: var(--detail-tint); box-shadow: inset 3px 0 hsl(var(--primary)); }
+.history-body > section { min-width: 0; }
+.history-body #history-timeline ol > li { padding: 4px 8px; }
+#history-timeline .history-dot {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: hsl(var(--primary) / .35);
+}
+#history-timeline [data-selected="true"] .history-dot {
+  background: hsl(var(--primary));
+  box-shadow: 0 0 0 3px var(--detail-tint);
+}
+.history-overview > [data-history-stat] { overflow-wrap: anywhere; }
+@container (width >= 940px) {
+  .history-overview:has([data-history-stat="average"]) {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .history-body { grid-template-columns: minmax(390px, 2fr) minmax(0, 3fr); }
+  .history-body #history-timeline { max-height: 17rem; }
+}
+@container (width < 480px) {
+  .history-content .history-overview { grid-template-columns: 1fr; }
+}
+
+/* Polish pass: calmer headings, steadier stats, clearer sticky navigation. */
+.detail-hero h1 { text-wrap: balance; }
+.detail-info #game-description { text-wrap: pretty; }
+.detail-stats dd, .detail-stats dd button { white-space: nowrap; }
+.detail-stats > div { min-width: 0; }
+.detail-navigation { box-shadow: 0 10px 14px -14px hsl(var(--foreground) / .28); }
+.detail-hero .detail-primary:not(:disabled):hover { box-shadow: 0 8px 20px -6px hsl(var(--primary) / .75); }
+.detail-hero .detail-primary:not(:disabled):active { box-shadow: 0 3px 10px -4px hsl(var(--primary) / .6); }
+[data-detail-panel] [data-card-header] h3 { letter-spacing: -.01em; }
+@media (prefers-reduced-motion: no-preference) {
+  .detail-hero .detail-primary { transition: box-shadow 180ms var(--ease-out-expo), background-color 150ms, transform 150ms; }
+  .detail-route-list > li, .detail-backups ul > li, #history-timeline ol > li { transition: background-color 150ms; }
+}
+
+/* Detail sub-navigation: roomier tabs, readable badges on the active slider,
+   and a hover surface for inactive tabs. */
+.detail-navigation [role="tablist"] { padding: 4px; border-radius: 14px; }
+.detail-navigation [role="tab"] { padding-inline: 14px; font-weight: 500; letter-spacing: .005em; }
+.detail-navigation [role="tab"] > span { gap: 7px; }
+.detail-navigation [role="tab"] svg { opacity: .78; transition: opacity 160ms; }
+.detail-navigation [role="tab"]:hover svg,
+.detail-navigation [role="tab"][aria-selected="true"] svg { opacity: 1; }
+.detail-navigation [role="tab"][aria-selected="false"]:hover { background: var(--detail-tint); color: hsl(var(--foreground)); }
+.detail-navigation [role="tab"][aria-selected="true"] { text-shadow: 0 1px 1px hsl(0 0% 0% / .12); }
+.detail-navigation [data-tab-count] { transition: background-color 160ms, color 160ms; }
+.detail-navigation [role="tab"][aria-selected="true"] [data-tab-count] {
+  background: rgb(255 255 255 / .24);
+  color: inherit;
+}
+.detail-navigation [data-tab-draft-dot] { box-shadow: 0 0 0 2px hsl(var(--background) / .85); }
+.detail-navigation [role="tab"][aria-selected="true"] [data-tab-draft-dot] { box-shadow: 0 0 0 2px hsl(var(--primary)); }
+@container (width < 630px) {
+  .detail-navigation [role="tab"] { padding-inline: 10px; }
+}

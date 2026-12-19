@@ -38,7 +38,15 @@ const splash = document.getElementById('startup-splash');
 const initialPage = pageForPath(location.pathname) ?? home;
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 const fadeMs = reducedMotion ? 0 : 320;
-const theater = startStartupTheater(splash, { reducedMotion });
+const theater = isOverlayRoute
+  ? {
+      finished: Promise.resolve(),
+      finishNow: () => {},
+      markAppReady: () => {},
+      isComplete: () => true,
+      destroy: () => {},
+    }
+  : startStartupTheater(splash, { reducedMotion });
 const opening = theater.finished;
 
 function idleTurn(): Promise<void> {

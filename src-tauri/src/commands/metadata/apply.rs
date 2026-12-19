@@ -141,6 +141,8 @@ async fn apply_detail_policy(
         }
     }
 
+    let mut tx = crate::commands::util::begin_write(pool).await?;
+
     if sets.is_empty() {
         // Nothing to write to the row itself; only tags will change below.
     } else {
@@ -155,7 +157,7 @@ async fn apply_detail_policy(
                 Binding::Real(value) => statement.bind(value),
             };
         }
-        let result = statement.bind(game_id).execute(pool).await?;
+        let result = statement.bind(game_id).execute(&mut *tx).await?;
         if result.rows_affected() == 0 {
             return Err(CmdError(format!("游戏 {game_id} 不存在")));
         }
@@ -169,7 +171,7 @@ async fn apply_detail_policy(
         if replace {
             sqlx::query("DELETE FROM game_tags WHERE game_id = ?")
                 .bind(game_id)
-                .execute(pool)
+                .execute(&mut *tx)
                 .await?;
         }
         for name in &detail.tags {
@@ -177,22 +179,27 @@ async fn apply_detail_policy(
             if trimmed.is_empty() {
                 continue;
             }
-            // `INSERT OR IGNORE` then read back: works whether or not it existed.
-            sqlx::query("INSERT OR IGNORE INTO tags (name) VALUES (?)")
-                .bind(trimmed)
-                .execute(pool)
-                .await?;
-            let tag_id: Option<i64> = sqlx::query_scalar("SELECT id FROM tags WHERE name = ?")
-                .bind(trimmed)
-                .fetch_optional(pool)
-                .await?;
+            // Resolve aliases first so merged tags map to the canonical tag.
+            let tag_id = match crate::commands::library_order::resolve_tag_id(&mut tx, trimmed).await? {
+                Some(id) => Some(id),
+                None => {
+                    sqlx::query("INSERT OR IGNORE INTO tags (name) VALUES (?)")
+                        .bind(trimmed)
+                        .execute(&mut *tx)
+                        .await?;
+                    sqlx::query_scalar("SELECT id FROM tags WHERE name = ?")
+                        .bind(trimmed)
+                        .fetch_optional(&mut *tx)
+                        .await?
+                }
+            };
             if let Some(tag_id) = tag_id {
                 let inserted = sqlx::query(
                     "INSERT OR IGNORE INTO game_tags (game_id, tag_id) VALUES (?, ?)",
                 )
                 .bind(game_id)
                 .bind(tag_id)
-                .execute(pool)
+                .execute(&mut *tx)
                 .await?;
                 tags_added += inserted.rows_affected() as usize;
             }
@@ -207,9 +214,11 @@ async fn apply_detail_policy(
         )
         .bind(format!("game_nsfw_source:{game_id}"))
         .bind(if nsfw { "1" } else { "0" })
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
     }
+
+    tx.commit().await?;
 
     Ok(AppliedMetadata {
         game_id,

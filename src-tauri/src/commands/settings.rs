@@ -98,12 +98,25 @@ pub async fn background_asset_grant(app: AppHandle, path: String) -> CmdResult<(
         return Err(CmdError("background image path is empty".into()));
     }
 
-    let file = std::path::Path::new(trimmed);
+    let file = std::path::Path::new(trimmed)
+        .canonicalize()
+        .map_err(|_| CmdError(format!("找不到背景图片文件：{trimmed}")))?;
     if !file.is_file() {
         return Err(CmdError(format!("找不到背景图片文件：{trimmed}")));
     }
+    let ext = file
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| value.to_ascii_lowercase())
+        .unwrap_or_default();
+    const ALLOWED_EXTS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif", "bmp", "avif"];
+    if !ALLOWED_EXTS.contains(&ext.as_str()) {
+        return Err(CmdError(format!(
+            "不支持的背景图片格式（仅允许 png/jpg/jpeg/webp/gif/bmp/avif）：{trimmed}"
+        )));
+    }
 
     app.asset_protocol_scope()
-        .allow_file(file)
+        .allow_file(&file)
         .map_err(|error| CmdError(format!("无法读取背景图片 {trimmed}：{error}")))
 }

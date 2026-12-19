@@ -193,12 +193,39 @@ function toSnake(name) {
   return name.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
 }
 
+function checkPlaySessionPeriodLimit(problems) {
+  const rustFile = join(RUST, "commands", "play_sessions.rs");
+  const tsFile = join(SRC, "features", "home", "play-time.ts");
+  const rustText = stripRustComments(readFileSync(rustFile, "utf8"));
+  const tsText = readFileSync(tsFile, "utf8");
+  const maxMatch = rustText.match(/\bconst\s+MAX_PERIOD_DAYS\s*:\s*i64\s*=\s*(\d+)\s*;/);
+  const lookbackMatch = tsText.match(/\bexport\s+const\s+HOME_SESSION_LOOKBACK_DAYS\s*=\s*(\d+)\s*;/);
+  if (!maxMatch) {
+    problems.push(`[period limit] MAX_PERIOD_DAYS not found in ${rustFile.replace(ROOT + "\\", "")}`);
+    return;
+  }
+  if (!lookbackMatch) {
+    problems.push(`[period limit] HOME_SESSION_LOOKBACK_DAYS not found in ${tsFile.replace(ROOT + "\\", "")}`);
+    return;
+  }
+  const maxDays = Number(maxMatch[1]);
+  const lookbackDays = Number(lookbackMatch[1]);
+  // +1 day for end-of-today boundary and +1 day DST safety margin.
+  if (lookbackDays + 2 > maxDays) {
+    problems.push(
+      `[period limit] HOME_SESSION_LOOKBACK_DAYS (${lookbackDays}) + 2 exceeds MAX_PERIOD_DAYS (${maxDays})`,
+    );
+  }
+  return { maxDays, lookbackDays };
+}
+
 function main() {
   const registered = registeredCommands();
   const rust = rustCommands();
   const calls = frontendCalls();
 
   const problems = [];
+  const periodLimit = checkPlaySessionPeriodLimit(problems);
 
   // (1) frontend calls a command that is not registered.
   const calledNames = new Set(calls.map((c) => c.name));
@@ -244,6 +271,9 @@ function main() {
   console.log(`registered commands : ${registered.size}`);
   console.log(`#[tauri::command] fns: ${rust.size}`);
   console.log(`frontend invoke sites: ${calls.length}`);
+  if (periodLimit) {
+    console.log(`period limit check  : lookback ${periodLimit.lookbackDays}d + 2d <= max ${periodLimit.maxDays}d`);
+  }
 
   if (problems.length === 0) {
     console.log("\nOK — frontend and Rust agree on commands and parameters.");

@@ -114,7 +114,7 @@ export function TagsTab({
             </div>
           ) : null}
           <div className="flex flex-col gap-2">
-            <details className="group rounded-md border border-border" data-tag-picker
+            <details data-disclosure className="group rounded-md border border-border" data-tag-picker
               onToggle={event => setPickerOpen(event.currentTarget.open)}>
               <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 rounded-md px-3 py-2 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
                 <span className="font-medium">{t("tags.availableTags")}</span>

@@ -15,11 +15,23 @@ import { useTranslate } from '@/lib/i18n';
 import type { Game, GameStatus } from '@/types/game';
 
 import { gameContextActions, isContextMenuCurrent, contextMenuTargets } from './context-menu';
-import type { GameContextActionId, GameContextState } from './context-menu';
+import type { GameContextAction, GameContextActionId, GameContextState } from './context-menu';
 import { canOpenLibraryContextMenu, focusLibraryModal, LIBRARY_MODAL_SELECTOR } from './modal-boundary';
 import type { LibraryModalState } from './modal-boundary';
 import type { LibraryBatchPatch } from './api';
 import type { LibraryContextMenuSnapshot } from './LibraryDialogs';
+
+const EMPTY_GAMES: Game[] = [];
+const EMPTY_ACTIONS: GameContextAction[] = [];
+const EMPTY_ARCHIVED: Record<number, boolean> = {};
+const EMPTY_PROCESSES: ReturnType<typeof useAppStore.getState>['gameProcesses'] = {};
+const EMPTY_LAUNCHING: ReturnType<typeof useAppStore.getState>['launching'] = {};
+const EMPTY_COVERS: ReturnType<typeof useCoverStore.getState>['preferences'] = {};
+const EMPTY_QUEUED: ReadonlySet<number> = new Set();
+
+function buildContextScope(renderScope: string, viewMode: string, selectMode: boolean, selectedIds: ReadonlySet<number>): string {
+  return JSON.stringify([renderScope, viewMode, selectMode, [...selectedIds]]);
+}
 
 export interface LibraryContextMenuOptions {
   visibleGames: Game[];
@@ -115,17 +127,42 @@ export function useLibraryContextMenu({
   const contextPending = useRef(false);
   const t = useTranslate();
 
-  const archived = useInstallationStore((state) => state.archived);
-  const installationLoaded = useInstallationStore((state) => state.loaded);
-  const processes = useAppStore((state) => state.gameProcesses);
-  const launchingGames = useAppStore((state) => state.launching);
-  const friendsStatus = useFriendsStore((state) => state.status);
-  const coverPreferences = useCoverStore((state) => state.preferences);
-  const coverLoaded = useCoverStore((state) => state.loaded);
+  const menuOpen = contextMenu !== null;
+  const archived = useInstallationStore((state) => (menuOpen ? state.archived : EMPTY_ARCHIVED));
+  const installationLoaded = useInstallationStore((state) => (menuOpen ? state.loaded : false));
+  const processes = useAppStore((state) => (menuOpen ? state.gameProcesses : EMPTY_PROCESSES));
+  const launchingGames = useAppStore((state) => (menuOpen ? state.launching : EMPTY_LAUNCHING));
+  const friendsStatus = useFriendsStore((state) => (menuOpen ? state.status : null));
+  const coverPreferences = useCoverStore((state) => (menuOpen ? state.preferences : EMPTY_COVERS));
+  const coverLoaded = useCoverStore((state) => (menuOpen ? state.loaded : true));
   const friendsSignedIn = Boolean(friendsStatus?.account && friendsStatus.config.enabled);
 
-  const contextScope = JSON.stringify([renderScope, viewMode, selectMode, [...selectedIds]]);
+  const contextScope = useMemo(
+    () => (menuOpen ? buildContextScope(renderScope, viewMode, selectMode, selectedIds) : ''),
+    [menuOpen, renderScope, viewMode, selectMode, selectedIds],
+  );
   const contextMenuCurrent = Boolean(contextMenu && !pendingLibraryModal && isContextMenuCurrent(contextMenu, contextScope, visibleGames));
+
+  const latestRef = useRef({
+    loading,
+    folderOverview,
+    libraryModals,
+    selectMode,
+    selectedIds,
+    visibleGames,
+    renderScope,
+    viewMode,
+  });
+  latestRef.current = {
+    loading,
+    folderOverview,
+    libraryModals,
+    selectMode,
+    selectedIds,
+    visibleGames,
+    renderScope,
+    viewMode,
+  };
 
   const closeContextMenu = useCallback((restoreFocus = true) => {
     const trigger = contextTrigger.current;
@@ -165,11 +202,12 @@ export function useLibraryContextMenu({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [launchDialogGame?.id, metadataEditGame?.id]);
 
-  const openContextMenu = (game: Game, event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>) => {
+  const openContextMenu = useCallback((game: Game, event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>) => {
     event.preventDefault();
     event.stopPropagation();
-    if (loading || folderOverview || !canOpenLibraryContextMenu(libraryModals, document)) return;
-    const targets = contextMenuTargets(game.id, selectMode ? selectedIds : new Set<number>(), visibleGames);
+    const latest = latestRef.current;
+    if (latest.loading || latest.folderOverview || !canOpenLibraryContextMenu(latest.libraryModals, document)) return;
+    const targets = contextMenuTargets(game.id, latest.selectMode ? latest.selectedIds : new Set<number>(), latest.visibleGames);
     if (!targets.length) return;
     const rect = event.currentTarget.getBoundingClientRect();
     const pointer = 'clientX' in event && (event.clientX !== 0 || event.clientY !== 0);
@@ -178,15 +216,19 @@ export function useLibraryContextMenu({
     setContextMenu({
       key: ++contextSequence.current,
       gameIds: targets.map((target) => target.id),
-      scope: contextScope,
+      scope: buildContextScope(latest.renderScope, latest.viewMode, latest.selectMode, latest.selectedIds),
       point: pointer ? { x: event.clientX, y: event.clientY } : { x: rect.left + 16, y: rect.top + Math.min(32, rect.height) },
     });
-  };
+  }, []);
 
-  const contextIds = useMemo(() => new Set(contextMenu?.gameIds), [contextMenu]);
-  const contextGames = contextMenu ? visibleGames.filter((game) => contextIds.has(game.id)) : [];
+  const contextIds = useMemo(() => (contextMenu ? new Set(contextMenu.gameIds) : null), [contextMenu]);
+  const contextGames = useMemo(
+    () => (contextIds ? visibleGames.filter((game) => contextIds.has(game.id)) : EMPTY_GAMES),
+    [contextIds, visibleGames],
+  );
   const contextGame = contextGames[0];
-  const queuedIds = useQueuedGameIds();
+  const liveQueuedIds = useQueuedGameIds();
+  const queuedIds = menuOpen ? liveQueuedIds : EMPTY_QUEUED;
 
   // 每次打开菜单都刷一次队列快照：队列可能在别的窗口或待玩面板里刚被改过，
   // 而这份快照只由「加入待玩」的写入回包更新，不刷新就会给出过期的「已在队列中」。
@@ -195,7 +237,7 @@ export function useLibraryContextMenu({
     if (contextMenu && friendsSignedIn && !coverLoaded) void loadCoverPreferences().catch(() => {});
   }, [contextMenu, friendsSignedIn, coverLoaded]);
 
-  const contextState: GameContextState = {
+  const contextState: GameContextState | null = menuOpen ? {
     loaded: installationLoaded,
     archived: Boolean(contextGame && archived[contextGame.id]),
     process: contextGame ? processes[contextGame.id]?.status ?? (launchingGames[contextGame.id] ? 'starting' : 'idle') : 'idle',
@@ -207,8 +249,10 @@ export function useLibraryContextMenu({
     friendsSignedIn,
     customCoverPath: contextGame ? coverPreferences[contextGame.id]?.customPath ?? null : null,
     hiddenFromFriends: Boolean(contextGame && friendsStatus?.config.hiddenGameIds.includes(contextGame.id)),
-  };
-  const contextActions = gameContextActions(contextGames, contextState);
+  } : null;
+  const contextActions = contextState && contextGames.length > 0
+    ? gameContextActions(contextGames, contextState)
+    : EMPTY_ACTIONS;
 
   const runContextAction = async (id: GameContextActionId) => {
     if (contextPending.current || !contextGame || !contextMenuCurrent || !canOpenLibraryContextMenu(libraryModals, document)) return;
@@ -218,14 +262,16 @@ export function useLibraryContextMenu({
     const latestFriends = useFriendsStore.getState().status;
     const latestCovers = useCoverStore.getState().preferences;
     const latestState: GameContextState = {
-      ...contextState,
+      busy: contextBusy || batchBusy || deleting || loading,
+      hasFolders,
+      inFolder,
       loaded: useInstallationStore.getState().loaded,
       archived: Boolean(useInstallationStore.getState().archived[contextGame.id]),
       backupBlocked:
         Object.values(useAppStore.getState().gameProcesses).some((process) => process.status !== 'idle') ||
         Object.values(useAppStore.getState().launching).some(Boolean),
       process: latestProcess ?? (useAppStore.getState().launching[contextGame.id] ? 'starting' : 'idle'),
-      queuedIds,
+      queuedIds: liveQueuedIds,
       friendsSignedIn: Boolean(latestFriends?.account && latestFriends.config.enabled),
       customCoverPath: latestCovers[contextGame.id]?.customPath ?? null,
       hiddenFromFriends: Boolean(latestFriends?.config.hiddenGameIds.includes(contextGame.id)),

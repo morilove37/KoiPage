@@ -67,11 +67,28 @@ pub fn is_script(path: &Path) -> bool {
         })
 }
 
+const UNSAFE_CMD_METACHARS: &[char] = &['&', '|', '^', '%', '!', '<', '>', '\r', '\n'];
+
+fn reject_cmd_metachars(value: &str, label: &str) -> CmdResult<()> {
+    if value.chars().any(|ch| UNSAFE_CMD_METACHARS.contains(&ch)) {
+        return Err(CmdError(format!(
+            "{label}包含不安全的命令行特殊字符（& | ^ % ! < >），出于安全考虑已拒绝启动"
+        )));
+    }
+    Ok(())
+}
+
 /// Build the `cmd.exe` invocation for a batch launcher.
 ///
-/// `/D` skips AutoRun commands, `/C` runs the script and exits. The arguments
-/// stay separate so the standard Windows quoting handles spaces and quotes.
+/// `/D` skips AutoRun commands, `/C` runs the script and exits. Rejects
+/// `cmd.exe` metacharacters (`&`, `|`, `^`, `%`, `!`, `<`, `>`, newlines) in
+/// both the script path and arguments to prevent shell command injection.
 pub(super) fn script_command(script: &Path, args: &[String]) -> CmdResult<(PathBuf, Vec<String>)> {
+    let script_text = script.to_string_lossy();
+    reject_cmd_metachars(&script_text, "启动脚本路径")?;
+    for arg in args {
+        reject_cmd_metachars(arg, "启动参数")?;
+    }
     let command_interpreter = std::env::var_os("COMSPEC")
         .map(PathBuf::from)
         .filter(|path| path.is_file())
@@ -83,8 +100,44 @@ pub(super) fn script_command(script: &Path, args: &[String]) -> CmdResult<(PathB
         "/D".to_string(),
         "/C".to_string(),
         "call".to_string(),
-        script.to_string_lossy().into_owned(),
+        script_text.into_owned(),
     ];
     command.extend(args.iter().cloned());
     Ok((command_interpreter, command))
+}
+
+#[cfg(test)]
+mod script_security_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_cmd_metacharacters_in_script_path_and_args() {
+        for bad in ["&", "|", "^", "%PATH%", "!VAR!", "<in", ">out", "a\nb", "a\rb"] {
+            let script = PathBuf::from(format!(r"E:\games\launch{bad}.bat"));
+            assert!(
+                script_command(&script, &[]).is_err(),
+                "script path with {bad:?} must be rejected"
+            );
+            let ok_script = PathBuf::from(r"E:\games\launch.bat");
+            assert!(
+                script_command(&ok_script, &[format!("arg{bad}")]).is_err(),
+                "arg with {bad:?} must be rejected"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn allows_safe_script_path_and_args() {
+        let script = PathBuf::from(r"E:\games\My Game\start.bat");
+        let (cmd, args) = script_command(&script, &["--fullscreen".into(), "foo=bar".into()])
+            .expect("safe script command should succeed");
+        assert!(cmd.is_file());
+        assert_eq!(args[0], "/D");
+        assert_eq!(args[1], "/C");
+        assert_eq!(args[2], "call");
+        assert_eq!(args[3], r"E:\games\My Game\start.bat");
+        assert_eq!(args[4], "--fullscreen");
+        assert_eq!(args[5], "foo=bar");
+    }
 }

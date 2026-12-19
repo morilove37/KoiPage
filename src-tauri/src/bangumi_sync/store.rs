@@ -127,29 +127,25 @@ impl Row {
         })
     }
 }
-pub async fn ensure(db: &SqlitePool, id: i64) -> CmdResult<()> {
-    sqlx::query("INSERT OR IGNORE INTO bangumi_game_sync(game_id) VALUES(?)")
-        .bind(id)
-        .execute(db)
-        .await?;
-    Ok(())
-}
 pub async fn error(db: &SqlitePool, id: i64, message: &str) -> CmdResult<()> {
-    ensure(db, id).await?;
-    sqlx::query("UPDATE bangumi_game_sync SET error=? WHERE game_id=?")
-        .bind(message)
-        .bind(id)
-        .execute(db)
-        .await?;
+    sqlx::query(
+        "INSERT INTO bangumi_game_sync(game_id,error) VALUES(?,?) \
+         ON CONFLICT(game_id) DO UPDATE SET error=excluded.error",
+    )
+    .bind(id)
+    .bind(message)
+    .execute(db)
+    .await?;
     Ok(())
 }
 pub async fn conflict(db: &SqlitePool, id: i64, value: &SyncConflict) -> CmdResult<()> {
-    ensure(db, id).await?;
+    let json = serde_json::to_string(value).map_err(|_| CmdError("无法保存冲突".into()))?;
     sqlx::query(
-        "UPDATE bangumi_game_sync SET conflict_json=?,resolution=NULL,error=NULL WHERE game_id=?",
+        "INSERT INTO bangumi_game_sync(game_id,conflict_json,resolution,error) VALUES(?,?,NULL,NULL) \
+         ON CONFLICT(game_id) DO UPDATE SET conflict_json=excluded.conflict_json,resolution=NULL,error=NULL",
     )
-    .bind(serde_json::to_string(value).map_err(|_| CmdError("无法保存冲突".into()))?)
     .bind(id)
+    .bind(json)
     .execute(db)
     .await?;
     Ok(())
@@ -164,7 +160,7 @@ pub async fn apply(
     subject: i64,
     value: &SyncValue,
 ) -> CmdResult<()> {
-    let mut tx = db.begin().await?;
+    let mut tx = crate::commands::util::begin_write(db).await?;
     let current: Row = sqlx::query_as(&format!("{ROWS} WHERE g.id=?"))
         .bind(expected.game_id)
         .fetch_one(&mut *tx)
@@ -214,7 +210,7 @@ pub async fn save_profile(
     comment: Option<String>,
     expected_revision: Option<i64>,
 ) -> CmdResult<SyncItem> {
-    let mut tx = db.begin().await?;
+    let mut tx = crate::commands::util::begin_write(db).await?;
     let existing: Row = sqlx::query_as(&format!("{ROWS} WHERE g.id=?"))
         .bind(id)
         .fetch_optional(&mut *tx)
@@ -251,11 +247,13 @@ pub async fn save_profile(
 
 pub async fn pause(db: &SqlitePool, id: i64) -> CmdResult<SyncItem> {
     row(db, id).await?;
-    ensure(db, id).await?;
-    sqlx::query("UPDATE bangumi_game_sync SET enabled=0,revision=revision+1 WHERE game_id=?")
-        .bind(id)
-        .execute(db)
-        .await?;
+    sqlx::query(
+        "INSERT INTO bangumi_game_sync(game_id,enabled,revision) VALUES(?,0,1) \
+         ON CONFLICT(game_id) DO UPDATE SET enabled=0,revision=bangumi_game_sync.revision+1",
+    )
+    .bind(id)
+    .execute(db)
+    .await?;
     row(db, id).await?.item()
 }
 

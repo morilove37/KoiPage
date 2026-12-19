@@ -688,8 +688,7 @@ pub async fn friends_search_users(app: AppHandle, query: String) -> CmdResult<Va
     let query = search_query(&query)?;
     runtime::ensure(&app).await;
     let state = app.state::<FriendsState>();
-    let mut inner = state.inner.lock().await;
-    runtime::rpc(&mut inner, "koipage_search_users", json!({"p_query":query})).await
+    runtime::call_rpc(&state, "koipage_search_users", json!({"p_query":query})).await
 }
 
 #[tauri::command]
@@ -699,9 +698,8 @@ pub async fn friends_request_user(app: AppHandle, target: String) -> CmdResult<V
     }
     runtime::ensure(&app).await;
     let state = app.state::<FriendsState>();
-    let mut inner = state.inner.lock().await;
-    runtime::rpc(
-        &mut inner,
+    runtime::call_rpc(
+        &state,
         "koipage_friend_request",
         json!({"p_target":target}),
     )
@@ -721,8 +719,7 @@ pub struct TitleInput {
 pub async fn friends_title_state(app: AppHandle) -> CmdResult<Value> {
     runtime::ensure(&app).await;
     let state = app.state::<FriendsState>();
-    let mut inner = state.inner.lock().await;
-    runtime::rpc(&mut inner, "koipage_title_state", json!({})).await
+    runtime::call_rpc(&state, "koipage_title_state", json!({})).await
 }
 
 #[tauri::command]
@@ -735,8 +732,7 @@ pub async fn friends_title_claim(app: AppHandle, code: String) -> CmdResult<Valu
     }
     runtime::ensure(&app).await;
     let state = app.state::<FriendsState>();
-    let mut inner = state.inner.lock().await;
-    runtime::rpc(&mut inner, "koipage_title_claim", json!({"p_code":code})).await
+    runtime::call_rpc(&state, "koipage_title_claim", json!({"p_code":code})).await
 }
 
 #[tauri::command]
@@ -751,7 +747,6 @@ pub async fn friends_title_save(app: AppHandle, input: TitleInput) -> CmdResult<
     }
     runtime::ensure(&app).await;
     let state = app.state::<FriendsState>();
-    let mut inner = state.inner.lock().await;
     // Only send the fields being changed: the server treats a present key as a
     // write, so `null` must never travel as "leave it alone".
     let mut value = serde_json::Map::new();
@@ -761,8 +756,8 @@ pub async fn friends_title_save(app: AppHandle, input: TitleInput) -> CmdResult<
     if let Some(worn) = input.worn {
         value.insert("worn".into(), json!(worn));
     }
-    runtime::rpc(
-        &mut inner,
+    runtime::call_rpc(
+        &state,
         "koipage_title_save",
         json!({"p_value":Value::Object(value)}),
     )
@@ -810,9 +805,8 @@ pub async fn friends_report(
     }
     runtime::ensure(&app).await;
     let state = app.state::<FriendsState>();
-    let mut inner = state.inner.lock().await;
-    runtime::rpc(
-        &mut inner,
+    runtime::call_rpc(
+        &state,
         "koipage_report_friend",
         json!({
             "p_target":target,
@@ -829,14 +823,14 @@ pub async fn friends_report(
 pub async fn friends_history_covers(app: AppHandle, target: String) -> CmdResult<Value> {
     runtime::ensure(&app).await;
     let state = app.state::<FriendsState>();
-    let mut inner = state.inner.lock().await;
     let target = if target == "me" {
+        let inner = state.inner.lock().await;
         inner.account.as_ref().map(|account| account.id.clone())
             .ok_or_else(|| CmdError("FRIENDS_SESSION: 请先登录".into()))?
     } else if valid_uuid(&target) { target } else {
         return Err(CmdError("FRIENDS_INPUT: 好友目标无效".into()));
     };
-    runtime::rpc(&mut inner, "koipage_friend_history_covers", json!({"p_target":target})).await
+    runtime::call_rpc(&state, "koipage_friend_history_covers", json!({"p_target":target})).await
 }
 
 #[tauri::command]
@@ -851,8 +845,8 @@ pub async fn friends_history(
     }
     runtime::ensure(&app).await;
     let state = app.state::<FriendsState>();
-    let mut inner = state.inner.lock().await;
     let target = if target == "me" {
+        let inner = state.inner.lock().await;
         inner
             .account
             .as_ref()
@@ -863,8 +857,8 @@ pub async fn friends_history(
     } else {
         return Err(CmdError("FRIENDS_INPUT: 好友目标无效".into()));
     };
-    runtime::rpc(
-        &mut inner,
+    runtime::call_rpc(
+        &state,
         "koipage_friend_history",
         json!({"p_target":target,"p_days":days}),
     )

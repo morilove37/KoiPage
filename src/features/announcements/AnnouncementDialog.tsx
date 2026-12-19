@@ -38,6 +38,13 @@ function VersionContent() {
       const lines = block.split(/\r?\n/);
       if (lines.every(isImageLine)) return null;
       if (/^#{1,6}\s/.test(block)) return <h3 key={index} className="font-semibold">{plainText(block.replace(/^#{1,6}\s+/, ""))}</h3>;
+      // A blockquote is a time-sensitive warning (for example an account
+      // cleanup deadline). Render it as a highlighted callout so it stands out
+      // from the ordinary paragraphs instead of being flattened into one.
+      if (lines.every(line => /^>\s?/.test(line))) return <div key={index} role="alert" className="flex items-start gap-2.5 rounded-lg border border-amber-500/70 bg-amber-500/10 px-3.5 py-3 text-amber-800 dark:border-amber-400/60 dark:bg-amber-400/10 dark:text-amber-200">
+        <span aria-hidden="true" className="mt-0.5 flex size-[18px] shrink-0 items-center justify-center rounded-full bg-amber-500 text-xs font-black leading-none text-white dark:bg-amber-400 dark:text-zinc-950">!</span>
+        <div className="min-w-0 space-y-1">{lines.map((line, item) => <p key={item} className={item === 0 ? "text-sm font-bold leading-snug" : "text-xs font-medium leading-relaxed"}>{plainText(line.replace(/^>\s?/, ""))}</p>)}</div>
+      </div>;
       if (/^- /.test(block)) return <ul key={index} className="list-disc space-y-1.5 pl-5 text-muted-foreground">{lines.filter(line => !isImageLine(line)).map((line, item) => <li key={item}>{plainText(line.replace(/^- /, ""))}</li>)}</ul>;
       return <p key={index} className="whitespace-pre-line text-muted-foreground">{plainText(lines.filter(line => !isImageLine(line)).join("\n"))}</p>;
     })}

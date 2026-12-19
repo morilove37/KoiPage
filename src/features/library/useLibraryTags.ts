@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
-import { gamesList } from '@/lib/db';
+import { gamesSearchNoteIds } from '@/lib/db';
+import { zhCollator } from '@/lib/collator';
 import { useLocalizedTags } from '@/lib/localization';
-import type { Game, Tag } from '@/types/game';
+import type { Tag } from '@/types/game';
 
 export interface LibraryTags {
   /** gameId -> tagIds, built once per link change instead of per card. */
@@ -10,20 +11,21 @@ export interface LibraryTags {
   usedTags: Tag[];
   tagById: ReadonlyMap<number, Tag>;
   tagFilterOptions: ReadonlyArray<{ value: string; label: string; hint: string }>;
-  /** Backend hit set and full rows for the current keyword; `null` while pending or empty. */
-  searchHits: { needle: string; ids: Set<number>; rows: Game[] } | null;
+  /** Backend hit set for note matches on the current keyword; `null` while pending or empty. */
+  searchHits: { needle: string; ids: Set<number> } | null;
   /** Localized tag name for display. */
   t: (name: string) => string;
 }
 
 export interface LibraryTagsOptions {
-  games: readonly Game[];
   tags: Tag[];
   links: ReadonlyArray<readonly [number, number]>;
   search: string;
   loading: boolean;
   /** Overview grids show no filter UI, so localization is not worth loading. */
   folderOverview: boolean;
+  /** Optional revision to re-run note search after explicit reloads/edits. */
+  refreshRevision?: number;
   setActiveTagIds: (value: number[] | ((current: number[]) => number[])) => void;
 }
 
@@ -32,16 +34,16 @@ export interface LibraryTagsOptions {
  *
  * Search is two-sided: the local haystack answers instantly, but list rows ship
  * with `notes` blanked out, so a private note can only be matched by SQLite.
- * This asks the backend for the authoritative hit set once typing pauses; a game
+ * This asks the backend for the matching note game IDs once typing pauses; a game
  * shows up when either side matches.
  */
 export function useLibraryTags({
-  games,
   tags,
   links,
   search,
   loading,
   folderOverview,
+  refreshRevision = 0,
   setActiveTagIds,
 }: LibraryTagsOptions): LibraryTags {
   const tagsByGame = useMemo(() => {
@@ -85,24 +87,24 @@ export function useLibraryTags({
         name: tagById.get(tag.id)?.name ?? tag.name,
         count: counts.get(tag.id) ?? 0,
       }))
-      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'zh-Hans-CN'))
+      .sort((a, b) => b.count - a.count || zhCollator.compare(a.name, b.name))
       .map((tag) => ({ value: String(tag.id), label: tag.name, hint: String(tag.count) }));
   }, [usedTags, tagById, tagsByGame]);
 
-  const [searchHits, setSearchHits] = useState<{ needle: string; ids: Set<number>; rows: Game[] } | null>(null);
+  const [searchHits, setSearchHits] = useState<{ needle: string; ids: Set<number> } | null>(null);
   useEffect(() => {
     const needle = search.trim();
-    // Invalidate backend-only rows after edits, deletions and library reloads.
+    // Invalidate backend hits when the query changes or an explicit refresh arrives.
     setSearchHits(null);
     if (!needle) return;
     let cancelled = false;
     const timer = window.setTimeout(() => {
-      void gamesList({ search: needle })
-        .then((rows) => {
+      void gamesSearchNoteIds(needle)
+        .then((ids) => {
           if (cancelled) return;
           // Stamp the query: hits computed for an older keyword must never
           // surface a row the current keyword does not actually match.
-          setSearchHits({ needle: needle.toLowerCase(), ids: new Set(rows.map((row) => row.id)), rows });
+          setSearchHits({ needle: needle.toLowerCase(), ids: new Set(ids) });
         })
         .catch((cause) => {
           if (!cancelled) console.warn('[library] search:', cause);
@@ -112,7 +114,7 @@ export function useLibraryTags({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [search, games]);
+  }, [search, refreshRevision]);
 
   const pruneActiveTags = useCallback(() => {
     const ids = new Set(usedTags.map((tag) => tag.id));

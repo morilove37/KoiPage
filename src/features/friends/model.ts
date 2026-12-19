@@ -1,3 +1,4 @@
+import {zhCollator} from '../../lib/collator.ts';
 import type {CurrentGame,Friend,HistorySession,Privacy,Snapshot,ViewSnapshot,FriendProfile,FriendProfileView,ProfileFilters,SharedLibraryGame} from './types';
 
 /** A self-only local projection remains useful while public sharing is off. */
@@ -42,7 +43,7 @@ export function offlineStatusLabel(lastSeenAt:Friend['lastSeenAt'],view:Pick<Vie
 }
 export function sortFriends(friends:readonly Friend[]):Friend[]{
   const rank=(f:Friend)=>f.online?(f.game?2:1):0;
-  return [...friends].sort((a,b)=>rank(b)-rank(a)||a.nickname.localeCompare(b.nickname,'zh-CN')||a.id.localeCompare(b.id));
+  return [...friends].sort((a,b)=>rank(b)-rank(a)||zhCollator.compare(a.nickname,b.nickname)||a.id.localeCompare(b.id));
 }
 const snapshotCache=new Map<string,ViewSnapshot>();
 const snapshotPreloads=new Map<string,Promise<void>>();

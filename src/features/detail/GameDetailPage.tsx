@@ -1,37 +1,48 @@
 import { ToastNotice } from "@/components/Toast";
 import { useTranslate } from "@/lib/i18n";
-import { invoke } from "@/lib/logging";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { gameTabCounts } from "@/lib/db";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { MouseEvent } from "react";
 import { Link } from "react-router-dom";
 
 import { BackButton } from "@/components/ui/back-button";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/dialog";
-import LaunchDialog from "@/features/launch/LaunchDialog";
-import { mediaList } from "@/features/media/api";
-import MetadataDialog from "@/features/metadata/MetadataDialog";
-import { patchList } from "@/features/patches/api";
 import { isEnteringGameDetail, returnFromGameDetailLink } from "@/lib/game-detail-transition";
 import { useCoverStore } from "@/features/covers/store";
 import { useFriendsStore } from "@/features/friends/store";
 import { shareBlockReason } from "@/features/friends/interaction-model";
-import { ShareToFriendDialog, shareBlockReasonText } from "@/features/friends/ShareToFriendDialog";
+import type { ShareableBlockReason } from "@/features/friends/types";
 
 import { DetailHeader } from "./tabs/DetailHeader";
 import { FilesTab } from "./tabs/FilesTab";
-import { GuideTab } from "./tabs/GuideTab";
 import { HistoryTab } from "./tabs/HistoryTab";
 import { InfoTab } from "./tabs/InfoTab";
-import { MediaTab } from "./tabs/MediaTab";
-import { PatchesTab } from "./tabs/PatchesTab";
-import { RoutesTab } from "./tabs/RoutesTab";
-import { SavesTab } from "./tabs/SavesTab";
 import { TagsTab } from "./tabs/TagsTab";
 import { detailTabs } from "./tabs/shared";
 import type { DetailTab } from "./tabs/shared";
 import { useGameDetailState } from "./tabs/useGameDetailState";
-import { routeProgressSummary, summaryFor } from "./route-api";
+import "./detail-page.css";
+
+const GuideTab = lazy(() => import("./tabs/GuideTab").then(module => ({ default: module.GuideTab })));
+const PatchesTab = lazy(() => import("./tabs/PatchesTab").then(module => ({ default: module.PatchesTab })));
+const MediaTab = lazy(() => import("./tabs/MediaTab").then(module => ({ default: module.MediaTab })));
+const SavesTab = lazy(() => import("./tabs/SavesTab").then(module => ({ default: module.SavesTab })));
+const RoutesTab = lazy(() => import("./tabs/RoutesTab").then(module => ({ default: module.RoutesTab })));
+const LaunchDialog = lazy(() => import("@/features/launch/LaunchDialog"));
+const MetadataDialog = lazy(() => import("@/features/metadata/MetadataDialog"));
+const ShareToFriendDialog = lazy(() =>
+  import("@/features/friends/ShareToFriendDialog").then(module => ({ default: module.ShareToFriendDialog })),
+);
+
+function shareBlockReasonText(
+  reason: ShareableBlockReason | null,
+  t: (key: string, params?: Record<string, string | number>) => string,
+): string {
+  if (reason === 'custom_cover') return t('friends.shareBlock.customCover');
+  if (reason === 'hidden') return t('friends.shareBlock.hidden');
+  return t('friends.shareBlock.customGame');
+}
 
 /**
  * 游戏详情页。
@@ -124,6 +135,13 @@ export default function GameDetailPage() {
     return () => document.removeEventListener("click", onClick, true);
   }, [hasUnsavedDraft, navigate]);
 
+  // Keep GuideTab mounted once visited for this gameId so guide state stays intact.
+  const [guideVisitedGameId, setGuideVisitedGameId] = useState<number | null>(() => (tab === "guide" ? gameId : null));
+  if (tab === "guide" && guideVisitedGameId !== gameId) {
+    setGuideVisitedGameId(gameId);
+  }
+  const [countsRevision, setCountsRevision] = useState(0);
+
   // ---- Tab 数量角标：路线 / 存档备份 / 补丁 / 媒体 ------------------------
   const [counts, setCounts] = useState<{ id: number; values: Partial<Record<string, number>> } | null>(null);
   const tabCounts = counts?.id === gameId ? counts.values : {};
@@ -134,23 +152,25 @@ export default function GameDetailPage() {
     let request = 0;
     const refresh = () => {
       const current = ++request;
-      const apply = (patch: Partial<Record<string, number>>) => {
-        if (alive && current === request) setCounts(previous => ({
-          id: gameId,
-          values: { ...(previous?.id === gameId ? previous.values : {}), ...patch },
-        }));
-      };
-      void patchList(gameId).then(rows => apply({ patches: rows.length })).catch(() => {});
-      void invoke<unknown[]>("save_backup_list", { gameId }).then(rows => apply({ saves: rows.length })).catch(() => {});
-      void mediaList(gameId).then(rows => apply({ media: rows.length })).catch(() => {});
-      void routeProgressSummary()
-        .then(rows => apply({ routes: summaryFor(rows, gameId)?.routes ?? 0 }))
+      void gameTabCounts(gameId)
+        .then(summary => {
+          if (!alive || current !== request) return;
+          setCounts({
+            id: gameId,
+            values: {
+              patches: summary.patches,
+              saves: summary.saves,
+              media: summary.media,
+              routes: summary.routesTotal,
+            },
+          });
+        })
         .catch(() => {});
     };
     refresh();
     window.addEventListener("focus", refresh);
     return () => { alive = false; window.removeEventListener("focus", refresh); };
-  }, [countsReady, gameId, tab]);
+  }, [countsReady, gameId, countsRevision]);
 
   useLayoutEffect(() => {
     const panel = panelRef.current;
@@ -316,15 +336,21 @@ export default function GameDetailPage() {
           />
         ) : null}
 
-        {tab === "media" ? <MediaTab game={game} /> : null}
+        {tab === "media" ? (
+          <Suspense fallback={null}><MediaTab game={game} /></Suspense>
+        ) : null}
 
-        {tab === "guide" ? (
-          <GuideTab
-            game={game}
-            onBindSubject={subjectId => { void bindTwodfanSubject(subjectId); }}
-            onOpenUrl={openExternal}
-            onOpenGame={targetId => requestLeave(() => navigate(`/library/${targetId}`))}
-          />
+        {guideVisitedGameId === gameId ? (
+          <div hidden={tab !== "guide"} className="space-y-3">
+            <Suspense fallback={null}>
+              <GuideTab
+                game={game}
+                onBindSubject={subjectId => { void bindTwodfanSubject(subjectId); }}
+                onOpenUrl={openExternal}
+                onOpenGame={targetId => requestLeave(() => navigate(`/library/${targetId}`))}
+              />
+            </Suspense>
+          </div>
         ) : null}
 
         {tab === "files" ? (
@@ -342,21 +368,26 @@ export default function GameDetailPage() {
         ) : null}
 
         {tab === "patches" ? (
-          <PatchesTab
-            game={game}
-            onGameUpdated={() => void refreshQuietly()}
-          />
+          <Suspense fallback={null}>
+            <PatchesTab
+              game={game}
+              onGameUpdated={() => { setCountsRevision(v => v + 1); void refreshQuietly(); }}
+            />
+          </Suspense>
         ) : null}
 
         {tab === 'saves' ? (
-          <SavesTab
-            game={game}
-            onSavePathSaved={path => {
-              setGame(current => current?.id === game.id ? { ...current, savePath: path } : current);
-              if (formBaseline.current) formBaseline.current = { ...formBaseline.current, savePath: path };
-              setForm(current => current ? { ...current, savePath: path } : current);
-            }}
-          />
+          <Suspense fallback={null}>
+            <SavesTab
+              game={game}
+              onSavePathSaved={path => {
+                setGame(current => current?.id === game.id ? { ...current, savePath: path } : current);
+                if (formBaseline.current) formBaseline.current = { ...formBaseline.current, savePath: path };
+                setForm(current => current ? { ...current, savePath: path } : current);
+                setCountsRevision(v => v + 1);
+              }}
+            />
+          </Suspense>
         ) : null}
 
         {tab === "tags" ? (
@@ -380,7 +411,9 @@ export default function GameDetailPage() {
           />
         ) : null}
 
-        {tab === "routes" ? <RoutesTab gameId={game.id} /> : null}
+        {tab === "routes" ? (
+          <Suspense fallback={null}><RoutesTab gameId={game.id} /></Suspense>
+        ) : null}
 
         {tab === "history" ? (
           <HistoryTab
@@ -418,18 +451,22 @@ export default function GameDetailPage() {
         onCancel={() => setConfirmMetadata(false)}
       />
 
-      <MetadataDialog
-        open={metadataOpen}
-        gameId={gameId}
-        // The persisted path, not the (possibly unsaved) form value: the cover
-        // must land in the directory the database actually points at.
-        installPath={game.installPath}
-        initialQuery={game.title}
-        savedIds={{ vndbId: game.vndbId ?? undefined, twodfanId: game.twodfanId ?? undefined }}
-        autoSearchOnOpen
-        onClose={closeMetadata}
-        onApplied={() => setMetadataDirty(true)}
-      />
+      {metadataOpen ? (
+        <Suspense fallback={null}>
+          <MetadataDialog
+            open
+            gameId={gameId}
+            // The persisted path, not the (possibly unsaved) form value: the cover
+            // must land in the directory the database actually points at.
+            installPath={game.installPath}
+            initialQuery={game.title}
+            savedIds={{ vndbId: game.vndbId ?? undefined, twodfanId: game.twodfanId ?? undefined }}
+            autoSearchOnOpen
+            onClose={closeMetadata}
+            onApplied={() => setMetadataDirty(true)}
+          />
+        </Suspense>
+      ) : null}
       <ConfirmDialog
         open={pendingLeave !== null}
         destructive
@@ -441,29 +478,39 @@ export default function GameDetailPage() {
         onCancel={() => setPendingLeave(null)}
       />
 
-      {launchOptionsOpen ? <LaunchDialog
-        open
-        game={game}
-        onClose={() => setLaunchOptionsOpen(false)}
-        onLaunched={() => { setLaunchOptionsOpen(false); void refreshQuietly(); }}
-        onOpenPaths={() => { setLaunchOptionsOpen(false); selectTab("files"); }}
-      /> : null}
-      {launcher.dialogGame ? <LaunchDialog
-        open
-        game={launcher.dialogGame}
-        onClose={launcher.closeDialog}
-        // Silent refresh: a full `load()` would flip `loading` and unmount this
-        // very dialog the moment the game starts.
-        onLaunched={() => void refreshQuietly()}
-        onOpenPaths={() => { launcher.closeDialog(); selectTab("files"); }}
-      /> : null}
-      {friendsSignedIn ? (
-        <ShareToFriendDialog
-          open={shareToFriendOpen}
-          initialKind="game_share"
-          initialGameId={game.id}
-          onClose={() => setShareToFriendOpen(false)}
-        />
+      {launchOptionsOpen ? (
+        <Suspense fallback={null}>
+          <LaunchDialog
+            open
+            game={game}
+            onClose={() => setLaunchOptionsOpen(false)}
+            onLaunched={() => { setLaunchOptionsOpen(false); void refreshQuietly(); }}
+            onOpenPaths={() => { setLaunchOptionsOpen(false); selectTab("files"); }}
+          />
+        </Suspense>
+      ) : null}
+      {launcher.dialogGame ? (
+        <Suspense fallback={null}>
+          <LaunchDialog
+            open
+            game={launcher.dialogGame}
+            onClose={launcher.closeDialog}
+            // Silent refresh: a full `load()` would flip `loading` and unmount this
+            // very dialog the moment the game starts.
+            onLaunched={() => void refreshQuietly()}
+            onOpenPaths={() => { launcher.closeDialog(); selectTab("files"); }}
+          />
+        </Suspense>
+      ) : null}
+      {friendsSignedIn && shareToFriendOpen ? (
+        <Suspense fallback={null}>
+          <ShareToFriendDialog
+            open
+            initialKind="game_share"
+            initialGameId={game.id}
+            onClose={() => setShareToFriendOpen(false)}
+          />
+        </Suspense>
       ) : null}
     </div>
   );

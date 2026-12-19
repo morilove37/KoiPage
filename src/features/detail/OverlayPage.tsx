@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -80,20 +80,30 @@ export default function OverlayPage() {
     };
   }, []);
 
+  const loadSeq = useRef(0);
+  const aliveRef = useRef(true);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => { aliveRef.current = false; };
+  }, []);
+
   const loadGame = useCallback(async (targetId: number) => {
     if (targetId <= 0) return;
+    const requestId = ++loadSeq.current;
     setLoading(true);
     setError(null);
     try {
       await initDatabase();
       const detail = await gameGet(targetId);
+      if (!aliveRef.current || requestId !== loadSeq.current) return;
       setGame(detail);
       setNotesDraft(detail.notes ?? '');
       setEditingNotes(false);
     } catch (cause) {
+      if (!aliveRef.current || requestId !== loadSeq.current) return;
       setError(errorMessage(cause));
     } finally {
-      setLoading(false);
+      if (aliveRef.current && requestId === loadSeq.current) setLoading(false);
     }
   }, []);
 

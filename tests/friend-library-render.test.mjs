@@ -16,7 +16,7 @@ const {build}=viteRequire('esbuild');
 // Exercise the real TSX, without adding a production export for its private card.
 const compiled=await build({absWorkingDir:root,bundle:true,write:false,platform:'node',format:'cjs',packages:'external',
   stdin:{contents:"export {default as FriendsPage} from './src/features/friends/FriendsPage'; export {useFriendsStore} from './src/features/friends/store'; export {default as FriendProfilePage,LibraryCard} from './src/features/friends/FriendProfilePage'; export {preloadFriendsSnapshot,clearSnapshotCache} from './src/features/friends/model';",resolveDir:root,loader:'tsx'},
-  plugins:[rawMarkdown,{name:'expose-private-card-for-render',setup(builder){builder.onLoad({filter:/FriendProfilePage\.tsx$/},async({path})=>({contents:`${await readFile(path,'utf8')}\nexport {LibraryCard};`,loader:'tsx'}));}}],
+  plugins:[rawMarkdown,{name:'ignore-css',setup(builder){builder.onLoad({filter:/\.css$/},()=>({contents:'',loader:'js'}));}},{name:'expose-private-card-for-render',setup(builder){builder.onLoad({filter:/FriendProfilePage\.tsx$/},async({path})=>({contents:`${await readFile(path,'utf8')}\nexport {LibraryCard};`,loader:'tsx'}));}}],
 });
 const module={exports:{}};
 new Function('require','module','exports',compiled.outputFiles[0].text)(require,module,module.exports);

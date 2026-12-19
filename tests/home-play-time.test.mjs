@@ -1,8 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import * as playTime from "../src/features/home/play-time.ts";
-const { buildPlayTimeSummary, playTimeWindow } = playTime;
+import { monthWindow } from "../src/features/home/play-time-calendar.ts";
+import { localDayRange } from "../src/features/insights/insights-model.ts";
+const { buildPlayTimeSummary, homeSessionsWindow, playTimeWindow } = playTime;
 
 process.env.TZ = "Asia/Shanghai";
 const date = (month, day, hour = 0, minute = 0) => new Date(2026, month - 1, day, hour, minute);
@@ -119,4 +122,71 @@ test("historical day navigation and allocation honor daylight-saving calendar bo
     console.log(JSON.stringify({hours:day.buckets.length,seconds:day.totalSeconds,next:api.movePlayTimePeriod(start,'day',1,now).getDate()}));
   `], {env:{...process.env,TZ:"America/New_York"},encoding:"utf8"});
   assert.deepEqual(JSON.parse(output), { hours: 25, seconds: 90000, next: 2 });
+});
+
+test("all frontend play-session period windows stay within Rust MAX_PERIOD_DAYS", () => {
+  const rustSource = readFileSync(
+    new URL("../src-tauri/src/commands/play_sessions.rs", import.meta.url),
+    "utf8",
+  );
+  const match = rustSource.match(/\bconst\s+MAX_PERIOD_DAYS\s*:\s*i64\s*=\s*(\d+)\s*;/);
+  assert.ok(match, "MAX_PERIOD_DAYS constant not found in play_sessions.rs");
+  const maxPeriodDays = Number(match[1]);
+  assert.ok(maxPeriodDays > 0, `MAX_PERIOD_DAYS must be positive, got ${maxPeriodDays}`);
+  const maxSpanMs = maxPeriodDays * 86_400_000;
+
+  for (const year of [2024, 2026]) {
+    const cursor = new Date(year, 0, 1, 12);
+    while (cursor.getFullYear() === year) {
+      const d = new Date(cursor);
+      const dayStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+      const homeWin = homeSessionsWindow(d);
+      const ptWin = playTimeWindow(d);
+      const windows = [
+        ["homeSessionsWindow", homeWin],
+        ["playTimeWindow", ptWin],
+        ["playTimePeriodWindow(day)", playTime.playTimePeriodWindow(d, "day")],
+        ["playTimePeriodWindow(week)", playTime.playTimePeriodWindow(d, "week")],
+        ["playTimePeriodWindow(month)", playTime.playTimePeriodWindow(d, "month")],
+        ["monthWindow", monthWindow(d)],
+        ["localDayRange", localDayRange(dayStr)],
+      ];
+      for (const [label, win] of windows) {
+        assert.ok(win, `${label} returned null for ${dayStr}`);
+        const span = Date.parse(win.end) - Date.parse(win.start);
+        assert.ok(
+          span > 0 && span <= maxSpanMs,
+          `${label} span ${span / 86_400_000}d out of (0, ${maxPeriodDays}] on ${dayStr}`,
+        );
+      }
+      assert.ok(
+        Date.parse(homeWin.start) <= Date.parse(ptWin.start),
+        `homeSessionsWindow start must cover playTimeWindow start on ${dayStr}`,
+      );
+      assert.equal(
+        homeWin.end,
+        ptWin.end,
+        `homeSessionsWindow end must match playTimeWindow end on ${dayStr}`,
+      );
+      cursor.setDate(cursor.getDate() + 1);
+    }
+  }
+
+  const playTimeUrl = new URL("../src/features/home/play-time.ts", import.meta.url).href;
+  const calendarUrl = new URL("../src/features/home/play-time-calendar.ts", import.meta.url).href;
+  const output = execFileSync(process.execPath, ["--input-type=module", "-e", `
+    import { homeSessionsWindow, playTimeWindow } from ${JSON.stringify(playTimeUrl)};
+    import { monthWindow } from ${JSON.stringify(calendarUrl)};
+    const maxSpanMs = ${maxSpanMs};
+    const dates = [new Date(2026, 2, 8, 12), new Date(2026, 10, 1, 12), new Date(2026, 11, 19, 12)];
+    const bad = [];
+    for (const d of dates) {
+      for (const [name, win] of [["home", homeSessionsWindow(d)], ["pt", playTimeWindow(d)], ["month", monthWindow(d)]]) {
+        const span = Date.parse(win.end) - Date.parse(win.start);
+        if (!(span > 0 && span <= maxSpanMs)) bad.push({ date: d.toISOString(), name, days: span / 86_400_000 });
+      }
+    }
+    console.log(JSON.stringify(bad));
+  `], { env: { ...process.env, TZ: "America/New_York" }, encoding: "utf8" });
+  assert.deepEqual(JSON.parse(output), []);
 });

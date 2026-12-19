@@ -153,6 +153,57 @@ pub async fn save_preferences(app: &AppHandle, prefs: &SavedPreferences) -> CmdR
     )
     .await
 }
+/// Run an authenticated RPC without holding `state.inner` across network I/O.
+///
+/// Snapshots `(config, tokens, generation)` under a brief lock, performs any
+/// token refresh and the HTTP request unlocked, then re-locks and commits state
+/// only if `generation` still matches (preventing a stale response from
+/// clobbering a logout, account switch, or settings change).
+pub async fn call_rpc(state: &FriendsState, name: &str, body: Value) -> CmdResult<Value> {
+    let (config, tokens, generation) = {
+        let inner = state.inner.lock().await;
+        if inner.deletion_pending {
+            return Err(CmdError(
+                "FRIENDS_DELETION_PENDING: 账号注销结果待确认，请在设置中重试注销。".into(),
+            ));
+        }
+        let tokens = inner
+            .tokens
+            .clone()
+            .ok_or_else(|| CmdError("FRIENDS_SESSION: 请先登录".into()))?;
+        (inner.config.clone(), tokens, inner.generation)
+    };
+    let mut refreshed: Option<Tokens> = None;
+    let result = async {
+        let api = Api::new(&config)?;
+        let token = if tokens.expires_at <= now() + 60 {
+            let next = api.refresh(&tokens.refresh_token).await?;
+            credentials::save(&config.server_url, &next)?;
+            let access = next.access_token.clone();
+            refreshed = Some(next);
+            access
+        } else {
+            tokens.access_token
+        };
+        api.rpc(name, &token, body).await
+    }
+    .await;
+    let mut inner = state.inner.lock().await;
+    if inner.generation == generation {
+        if let Some(next) = refreshed {
+            inner.tokens = Some(next);
+        }
+        match &result {
+            Ok(_) => {
+                inner.connected = true;
+                inner.error = None;
+            }
+            Err(error) => inner.failed(error),
+        }
+    }
+    result
+}
+
 pub async fn rpc(inner: &mut Inner, name: &str, body: Value) -> CmdResult<Value> {
     if inner.deletion_pending {
         return Err(CmdError("FRIENDS_DELETION_PENDING: 账号注销结果待确认，请在设置中重试注销。".into()));
@@ -313,6 +364,7 @@ struct ResumeRetry {
     failures: u32,
     generation: u64,
 }
+#[cfg(test)]
 async fn recover_account(inner: &mut Inner, retry: &mut ResumeRetry, at: Instant) -> bool {
     if inner.deletion_pending || !inner.config.enabled || inner.tokens.is_none() {
         return false;
@@ -359,6 +411,70 @@ async fn recover_account(inner: &mut Inner, retry: &mut ResumeRetry, at: Instant
         }
     }
 }
+
+async fn recover_account_unlocked(
+    state: &FriendsState,
+    retry: &mut ResumeRetry,
+    at: Instant,
+) -> (bool, Option<Status>, Option<Account>) {
+    let (config, generation, already_ready) = {
+        let inner = state.inner.lock().await;
+        if inner.deletion_pending || !inner.config.enabled || inner.tokens.is_none() {
+            return (false, None, None);
+        }
+        if inner.account.is_some() && inner.connected {
+            return (true, None, None);
+        }
+        (inner.config.clone(), inner.generation, false)
+    };
+    let _ = already_ready;
+    if retry.generation != generation {
+        *retry = ResumeRetry {
+            generation,
+            ..ResumeRetry::default()
+        };
+    }
+    if retry.next.is_some_and(|next| at < next) {
+        return (false, None, None);
+    }
+    let result = async {
+        validate_project(&config.server_url, &config.public_key)?;
+        let profile = call_rpc(state, "koipage_claim", json!({})).await?;
+        let account: Account = serde_json::from_value(profile)
+            .map_err(|_| CmdError("FRIENDS_PROTOCOL: 账号资料格式无效".into()))?;
+        Ok::<Account, CmdError>(account)
+    }
+    .await;
+    let mut inner = state.inner.lock().await;
+    let before = inner.status();
+    let mut dirty_account = None;
+    let ready = match result {
+        Ok(account) if inner.generation == generation => {
+            let new_account = inner.account.is_none();
+            inner.account = Some(account.clone());
+            if new_account {
+                inner.library_pending = true;
+                inner.history_pending = true;
+            }
+            dirty_account = Some(account);
+            retry.next = None;
+            retry.failures = 0;
+            true
+        }
+        Ok(_) => false,
+        Err(error) => {
+            if inner.generation == generation {
+                inner.failed(&error);
+            }
+            retry.failures = retry.failures.saturating_add(1);
+            retry.next = Some(at + Duration::from_secs((1u64 << retry.failures.min(5)).min(30)));
+            false
+        }
+    };
+    let after = inner.status();
+    let changed = (after != before).then_some(after);
+    (ready, changed, dirty_account)
+}
 async fn game_for_publish<F>(config: &Config, load: impl FnOnce() -> F) -> Option<PublicGame>
 where
     F: std::future::Future<Output = CmdResult<Vec<RunningCandidate>>>,
@@ -384,79 +500,98 @@ async fn publisher(app: AppHandle) {
     let mut failures = 0u32;
     let mut resume_retry = ResumeRetry::default();
     loop {
-        tokio::time::sleep(Duration::from_secs(1)).await;
         let state = app.state::<FriendsState>();
         if state.stopping.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            continue;
+        }
+        let enabled = {
+            let inner = state.inner.lock().await;
+            inner.config.enabled && !inner.deletion_pending && inner.tokens.is_some()
+        };
+        if !enabled {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            continue;
+        }
+        let (ready, status_change, dirty_account) =
+            recover_account_unlocked(&state, &mut resume_retry, Instant::now()).await;
+        if let Some(account) = dirty_account {
+            let handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                save_account(&handle, &account).await;
+            });
+        }
+        if let Some(status) = status_change {
+            let _ = app.emit("friends-status-changed", status);
+        }
+        if !ready {
+            tokio::time::sleep(Duration::from_secs(1)).await;
             continue;
         }
         let (config, generation) = {
-            let mut inner = state.inner.lock().await;
-            let before = inner.status();
-            let ready = recover_account(&mut inner, &mut resume_retry, Instant::now()).await;
-            if inner.account_dirty {
-                inner.account_dirty = false;
-                if let Some(account) = inner.account.clone() {
-                    let handle = app.clone();
-                    tauri::async_runtime::spawn(async move {
-                        save_account(&handle, &account).await;
-                    });
-                }
-            }
-            if inner.status() != before {
-                let _ = app.emit("friends-status-changed", inner.status());
-            }
-            if !ready {
-                continue;
-            }
+            let inner = state.inner.lock().await;
             (inner.config.clone(), inner.generation)
         };
         let game = game_for_publish(&config, || candidates(&app)).await;
-        let mut inner = state.inner.lock().await;
-        if state.stopping.load(Ordering::SeqCst)
-            || !inner.config.enabled
-            || inner.tokens.is_none()
-            || inner.generation != generation
-        {
-            continue;
-        }
-        let mut stable = serde_json::to_value(&game).unwrap_or(Value::Null);
-        if let Some(object) = stable.as_object_mut() {
-            object.remove("duration");
-        }
-        let signature = format!("{}:{}:{stable}", inner.generation, inner.config.invisible);
-        let heartbeat = if game.is_some() || !low_activity(&app) { 60 } else { 300 };
-        if signature == last_signature && last_publish.elapsed() < Duration::from_secs(heartbeat) {
-            continue;
-        }
-        if signature == attempted_signature && Instant::now() < retry_at {
-            continue;
-        }
-        attempted_signature = signature.clone();
-        inner.seq = inner.seq.saturating_add(1);
-        let seq = inner.seq;
-        let invisible = inner.config.invisible;
-        match rpc(
-            &mut inner,
+        let (seq, invisible, signature) = {
+            let mut inner = state.inner.lock().await;
+            if state.stopping.load(Ordering::SeqCst)
+                || !inner.config.enabled
+                || inner.tokens.is_none()
+                || inner.generation != generation
+            {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
+            }
+            let mut stable = serde_json::to_value(&game).unwrap_or(Value::Null);
+            if let Some(object) = stable.as_object_mut() {
+                object.remove("duration");
+            }
+            let signature = format!("{}:{}:{stable}", inner.generation, inner.config.invisible);
+            let heartbeat = if game.is_some() || !low_activity(&app) { 60 } else { 300 };
+            if signature == last_signature && last_publish.elapsed() < Duration::from_secs(heartbeat) {
+                drop(inner);
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
+            }
+            if signature == attempted_signature && Instant::now() < retry_at {
+                drop(inner);
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
+            }
+            attempted_signature = signature.clone();
+            inner.seq = inner.seq.saturating_add(1);
+            (inner.seq, inner.config.invisible, signature)
+        };
+        let rpc_result = call_rpc(
+            &state,
             "koipage_publish",
             json!({"p_seq":seq,"p_invisible":invisible,"p_game":game}),
         )
-        .await
-        {
-            Ok(value) => {
-                inner.seq = inner.seq.max(value["seq"].as_i64().unwrap_or(seq));
-                failures = 0;
-                retry_at = Instant::now();
-                if value["accepted"] == true {
-                    last_signature = signature;
-                    last_publish = Instant::now();
+        .await;
+        let status = {
+            let mut inner = state.inner.lock().await;
+            match rpc_result {
+                Ok(value) => {
+                    if inner.generation == generation {
+                        inner.seq = inner.seq.max(value["seq"].as_i64().unwrap_or(seq));
+                        failures = 0;
+                        retry_at = Instant::now();
+                        if value["accepted"] == true {
+                            last_signature = signature;
+                            last_publish = Instant::now();
+                        }
+                    }
+                }
+                Err(_) => {
+                    failures = failures.saturating_add(1);
+                    retry_at = Instant::now() + Duration::from_secs((1u64 << failures.min(5)).min(30));
                 }
             }
-            Err(_) => {
-                failures = failures.saturating_add(1);
-                retry_at = Instant::now() + Duration::from_secs((1u64 << failures.min(5)).min(30));
-            }
-        }
-        let _ = app.emit("friends-status-changed", inner.status());
+            inner.status()
+        };
+        let _ = app.emit("friends-status-changed", status);
+        tokio::time::sleep(Duration::from_secs(1)).await;
     }
 }
 /// The flag is immediate even if an earlier HTTP operation is still in flight.

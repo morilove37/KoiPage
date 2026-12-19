@@ -196,6 +196,7 @@ fn base_options(path: &Path, create: bool) -> SqliteConnectOptions {
     SqliteConnectOptions::new()
         .filename(path)
         .create_if_missing(create)
+        .foreign_keys(true)
         .busy_timeout(Duration::from_secs(10))
 }
 
@@ -211,6 +212,10 @@ fn live_options(path: &Path, create: bool) -> SqliteConnectOptions {
     base_options(path, create)
         .journal_mode(SqliteJournalMode::Wal)
         .synchronous(SqliteSynchronous::Normal)
+        .pragma("cache_size", "-16000")
+        .pragma("temp_store", "MEMORY")
+        .pragma("mmap_size", "134217728")
+        .pragma("journal_size_limit", "67108864")
 }
 
 /// Open the pool that serves the running app, preferring WAL.
@@ -370,6 +375,7 @@ async fn open_and_migrate(path: &Path, create: bool) -> CmdResult<SqlitePool> {
         db.close().await;
         return Err(error(failure));
     }
+    let _ = sqlx::query("PRAGMA optimize=0x10002").execute(&db).await;
     Ok(db)
 }
 

@@ -4,9 +4,7 @@
   }
 
   [data-play-time-fill] {
-    transition: height 220ms cubic-bezier(0.2, 0.75, 0.25, 1),
-      min-height 220ms cubic-bezier(0.2, 0.75, 0.25, 1),
-      background-color 160ms ease-out;
+    transition: background-color 160ms ease-out;
   }
 
   @keyframes play-time-plot-in {

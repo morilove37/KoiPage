@@ -3,9 +3,9 @@ import { useTranslate } from "@/lib/i18n";
  * 「启动窗口」 — the launch panel for one game.
  *
  * Two ways in: the one-click launcher (`useGameLauncher.launch`) opens it when
- * the game cannot be started directly (locale emulation off, Magpie needs a
- * restart, or the preflight found a blocking problem), and the explicit
- * "带选项启动" entries call `openOptions(game)` to always show it.
+ * the game cannot be started directly (Magpie needs a restart, or the preflight
+ * found a blocking problem), and the explicit "带选项启动" entries call
+ * `openOptions(game)` to always show it.
  *
  * Configuration ownership: the authoritative editors for the exe path, working
  * directory, arguments, the per-game launch profile and the launch presets
@@ -252,7 +252,7 @@ function LaunchSession({
 
 
   return (
-    <Dialog
+    <Dialog workspaceSize="large"
       open={open}
       onClose={onClose}
       title={t("launch.optionsTitle")}
@@ -340,7 +340,7 @@ function LaunchSession({
           <p className="text-xs leading-relaxed text-muted-foreground">{t("launch.temporaryOptionsHint")}</p>
         </section>
 
-        <details>
+        <details data-disclosure>
           <summary className="cursor-pointer text-sm font-medium hover:text-primary">{t("launch.launchSettings")}</summary>
           <dl className="mt-3 flex flex-col gap-2">
           <Row label={t("files.executable")} value={target.exePath} />

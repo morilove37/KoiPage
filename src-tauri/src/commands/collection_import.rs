@@ -363,7 +363,7 @@ pub(crate) async fn apply_collection_items(
     }
 
     let now = now_iso8601();
-    let mut tx = db.begin().await?;
+    let mut tx = super::util::begin_write(db).await?;
 
     let existing_bgm: Vec<(Option<String>,)> = sqlx::query_as(
         "SELECT bangumi_id FROM games WHERE bangumi_id IS NOT NULL AND trim(bangumi_id) <> ''",

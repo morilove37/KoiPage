@@ -72,3 +72,20 @@ test("the v0.8.3 announcement keeps plain text sections without the bundled comi
   assert.equal(firstHeading, "### 游戏库界面与性能");
   assert.ok(!existsSync(new URL("./media/v0.8.3-comic.webp", notesFile)));
 });
+
+test("the v0.8.6 announcement leads with the one-version email deadline and thanks the supporter", () => {
+  const notesFile = new URL("../docs/releases/v0.8.6.md", import.meta.url);
+  const notes = readFileSync(notesFile, "utf8");
+  assert.ok(!/!\[[^\]]*\]\(/.test(notes), "The announcement must not embed comic images");
+  const blocks = notes.trim().split(/\r?\n\s*\r?\n/);
+  assert.equal(blocks[0], "## 恋页 KoiPage v0.8.6");
+  // The deadline is a blockquote so the dialog renders it as a highlighted callout.
+  const warning = blocks[1].split(/\r?\n/);
+  assert.ok(warning.length >= 2 && warning.every(line => /^>\s?/.test(line)), "The deadline must be a blockquote callout");
+  assert.match(warning[0], /未绑定邮箱的账号将在一个版本后被删除/);
+  assert.ok(!/两个版本/.test(notes), "The reminder must say one version, not two");
+  const firstHeading = blocks.findIndex(block => block.startsWith("### "));
+  assert.ok(blocks.indexOf(blocks[1]) < firstHeading);
+  assert.match(notes, /### 特别鸣谢[\s\S]*^- 夕一 —— 来源：爱发电$/m);
+  assert.ok(!existsSync(new URL("./media/v0.8.6-comic.webp", notesFile)));
+});

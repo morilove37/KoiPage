@@ -270,7 +270,6 @@ export function useLibraryPageState(folderPage: boolean) {
   const statusLabelOf = useStatusLabel();
 
   const { tagsByGame, tagById, tagFilterOptions, searchHits, t: translateTag } = useLibraryTags({
-    games,
     tags,
     links,
     search: deferredSearch,
@@ -720,7 +719,7 @@ export function useLibraryPageState(folderPage: boolean) {
     stats, folders, foldersLoaded, loading, refreshing, loadError, paging, hasMorePages,
     loadingMore, loadingAll, pagedTotal, error, setError, customMode, folderOverview,
     pickerFolderId, setPickerFolderId, movingFolderId, setMovingFolderId, folderTarget,
-    setFolderTarget, setLibraryFilters, saveLibraryPreset, deleteLibraryPreset, search,
+    setFolderTarget, setLibraryFilters, saveLibraryPreset, deleteLibraryPreset, search, deferredSearch,
     favoriteOnly, activeTagIds, installation, tagMode, statuses, rootRef, animateResults,
     holdResultMotion, stopResultMotion, setFilter, setSearch, setFavoriteOnly, setStatuses,
     personFilter, setDevelopers, setActiveTagIds, setTagMode, toggleTagFilter, batchBusy, batchStatus,

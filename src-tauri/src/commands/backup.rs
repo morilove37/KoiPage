@@ -271,26 +271,67 @@ pub async fn backup_estimate(app: AppHandle, include_save_snapshots: bool) -> Cm
     ensure_idle(&app)?;
     let db = pool(&app).await?;
     let paths = references(&db).await?;
-    let mut asset_bytes = 0u64;
-    let mut skipped_images = 0usize;
     for path in &paths {
-        if path.starts_with("http:") || path.starts_with("https:") { return Err(error("存在尚未保存在本地的图片，请先重新匹配封面")); }
-        match read_optional_image(Path::new(path))? {
-            Some(bytes) => asset_bytes += bytes.len() as u64,
-            None => skipped_images += 1,
+        if path.starts_with("http:") || path.starts_with("https:") {
+            return Err(error("存在尚未保存在本地的图片，请先重新匹配封面"));
         }
-        if asset_bytes > MAX_ARCHIVE { return Err(error("图片总量超过 1 GB 限制")); }
     }
+    let path_count = paths.len();
+    let (asset_bytes, skipped_images) = tauri::async_runtime::spawn_blocking(move || -> CmdResult<(u64, usize)> {
+        let mut asset_bytes = 0u64;
+        let mut skipped_images = 0usize;
+        for path in &paths {
+            match fs::metadata(path) {
+                Ok(meta) => {
+                    let len = meta.len();
+                    if len > MAX_IMAGE {
+                        return Err(error("图片超过大小限制"));
+                    }
+                    asset_bytes += len;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => skipped_images += 1,
+                Err(e) => return Err(error(e)),
+            }
+            if asset_bytes > MAX_ARCHIVE {
+                return Err(error("图片总量超过 1 GB 限制"));
+            }
+        }
+        Ok((asset_bytes, skipped_images))
+    })
+    .await
+    .map_err(|e| error(format!("估算图片体积线程异常：{e}")))??;
     let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM games").fetch_all(&db).await?;
-    let (save_snapshots, files) = if include_save_snapshots {
-        super::save_backups::transfer_files(&super::save_backups::storage_root(&app).await?, &ids, MAX_ARCHIVE.saturating_sub(asset_bytes))?
-    } else { (0, vec![]) };
-    let save_bytes: u64 = files.iter().map(|(_,b)| b.len() as u64).sum();
+    let game_count = ids.len() as i64;
+    let (save_snapshots, save_file_count, save_bytes) = if include_save_snapshots {
+        let save_root = super::save_backups::storage_root(&app).await?;
+        let remaining = MAX_ARCHIVE.saturating_sub(asset_bytes);
+        tauri::async_runtime::spawn_blocking(move || {
+            super::save_backups::transfer_files_estimate(&save_root, &ids, remaining)
+        })
+        .await
+        .map_err(|e| error(format!("估算存档体积线程异常：{e}")))??
+    } else {
+        (0, 0, 0)
+    };
     let pages: i64 = sqlx::query_scalar("PRAGMA page_count").fetch_one(&db).await?;
     let size: i64 = sqlx::query_scalar("PRAGMA page_size").fetch_one(&db).await?;
-    let estimated_bytes = (pages * size) as u64 + asset_bytes + save_bytes + 4096 + (files.len() + paths.len()) as u64 * 512;
-    if estimated_bytes > MAX_ARCHIVE { return Err(error("预计迁移包超过 1 GB 限制，请减少存档快照后重试")); }
-    Ok(BackupEstimate { games: ids.len() as i64, sessions: sqlx::query_scalar("SELECT COUNT(*) FROM play_sessions").fetch_one(&db).await?, assets: paths.len() - skipped_images, skipped_images, save_snapshots, save_bytes, estimated_bytes })
+    let estimated_bytes = (pages * size) as u64
+        + asset_bytes
+        + save_bytes
+        + 4096
+        + (save_file_count + path_count) as u64 * 512;
+    if estimated_bytes > MAX_ARCHIVE {
+        return Err(error("预计迁移包超过 1 GB 限制，请减少存档快照后重试"));
+    }
+    Ok(BackupEstimate {
+        games: game_count,
+        sessions: sqlx::query_scalar("SELECT COUNT(*) FROM play_sessions").fetch_one(&db).await?,
+        assets: path_count - skipped_images,
+        skipped_images,
+        save_snapshots,
+        save_bytes,
+        estimated_bytes,
+    })
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -316,28 +357,34 @@ pub async fn backup_restore_prepare(
     if stage.exists() {
         return Err(error("已有待恢复数据，请先完全退出并重新打开恋页"));
     }
-    let bytes = read_limited(Path::new(&path), MAX_ARCHIVE)?;
-    if hash(&bytes) != expected_sha256 {
-        return Err(error("备份文件在预览后已改变，请重新预览"));
-    }
-    let (m, p) = unpack(&bytes)?;
-    let validation = TempDir::new(&config)?;
-    let check = validation.0.join("check.sqlite");
-    write_sync(&check, &p[0])?;
+    let config_for_unpack = config.clone();
+    let path_owned = PathBuf::from(&path);
+    let (m, p, validation, check) = tauri::async_runtime::spawn_blocking(move || -> CmdResult<_> {
+        let bytes = read_limited(&path_owned, MAX_ARCHIVE)?;
+        if hash(&bytes) != expected_sha256 {
+            return Err(error("备份文件在预览后已改变，请重新预览"));
+        }
+        let (m, p) = unpack(&bytes)?;
+        let validation = TempDir::new(&config_for_unpack)?;
+        let check = validation.0.join("check.sqlite");
+        write_sync(&check, &p[0])?;
+        Ok((m, p, validation, check))
+    })
+    .await
+    .map_err(|e| error(format!("读取备份文件线程异常：{e}")))??;
     validate_database(&check, &m).await?;
     validate_saves(&m, &p, &validation.0, &check).await?;
     let safety = config.join(format!(
         "before-restore-{}.koibak",
         time::OffsetDateTime::now_utc().unix_timestamp_nanos()
     ));
-    create_archive(&pool(&app).await?, &safety, &config).await?;
-    let (_, current) = unpack(&read_limited(&safety, MAX_ARCHIVE)?)?;
+    let (_, current_db) = create_archive_returning_db(&pool(&app).await?, &safety, &config).await?;
     stage_restore(
         &config,
         &super::resource_storage::root(&app)?.join("restored-assets"),
         &m,
         &p,
-        &current[0],
+        &current_db,
     )
     .await?;
     crate::friends::stop(&app,true).await;

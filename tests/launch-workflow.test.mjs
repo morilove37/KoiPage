@@ -35,7 +35,8 @@ function fixture(file, overrides = {}) {
     loadInstallationState: async () => {},
     emptyPresetSet: () => presets,
     launchPresetsGet: async () => presets,
-    launchProfileGet: async () => ({ locale: false, magpie: false }),
+    launchProfileGet: async () => ({ locale: false, magpie: false, profile: { scalingMode: '' } }),
+    launchPreflight: async () => ({ errors: 0 }),
     gameProcesses: createGameProcessController({
       readRunning: async () => false, onChange() {},
       launch: async () => assert.fail('unexpected launch'),
@@ -60,8 +61,28 @@ function fixture(file, overrides = {}) {
   } };
 }
 
+test('direct launch starts immediately even with locale emulation off when preflight is clean', async () => {
+  const launched = [];
+  const { render, messages } = fixture('useGameLauncher.ts', {
+    gameProcesses: createGameProcessController({
+      readRunning: async () => false,
+      onChange() {},
+      launch: async id => {
+        launched.push(id);
+        return { pid: 1234, sessionId: 56 };
+      },
+    }),
+  });
+  await render().launch(game);
+  assert.deepEqual(launched, [1]);
+  assert.equal(render().dialogGame, null);
+  assert.deepEqual(messages, ['useGameLauncher.launched']);
+});
+
 test('independent launches keep both dialogs and ignore repeated close events', async () => {
-  const { render } = fixture('useGameLauncher.ts');
+  const { render } = fixture('useGameLauncher.ts', {
+    launchPreflight: async () => ({ errors: 1 }),
+  });
   const launcher = render();
   await Promise.all([launcher.launch(game), launcher.launch({ ...game, id: 2 })]);
   const first = render();

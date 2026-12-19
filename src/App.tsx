@@ -30,7 +30,7 @@ import { queuedGameIds, refreshQueuedGameIds } from "@/features/backlog/queue-st
 import { syncRun } from "@/features/bangumi-sync/api";
 import { lunaLaunch, magpieLaunch } from "@/features/tools/io";
 import type { PaletteItem } from "@/features/search/palette-model";
-import { allowsGameContextEvent, allowsNativeFocusOnRightClick } from '@/features/library/context-menu';
+import { allowsGameContextEvent, allowsNativeFocusOnRightClick } from '@/lib/context-menu-guard';
 import { readSidebarCollapsed, writeSidebarCollapsed, LOCKED_NAV_PATHS } from '@/lib/sidebar-preference';
 import { useSoundtrack } from '@/features/media/soundtrack-store';
 import { attentionBadgeText, useFriendsAttention, visibleAttentionTotal } from '@/features/friends/attention';
@@ -145,6 +145,30 @@ function PageReady({ pathname, onReady }: { pathname: string; onReady: () => voi
   return null;
 }
 
+function AiAssistantTrigger({ collapsed }: { collapsed: boolean }) {
+  const [mounted, setMounted] = useState(false);
+  if (mounted) {
+    return (
+      <Suspense fallback={<div aria-hidden="true" className="mx-2 mb-2 h-10 shrink-0" />}>
+        <AiAssistant collapsed={collapsed} defaultOpen />
+      </Suspense>
+    );
+  }
+  return (
+    <button
+      type="button"
+      aria-label="打开 AI 助手"
+      aria-expanded={false}
+      title={collapsed ? 'AI 助手' : undefined}
+      onClick={() => setMounted(true)}
+      className={`mx-2 mb-2 flex h-10 shrink-0 items-center rounded-md border border-primary/25 bg-primary/5 text-sm text-primary hover:bg-primary/10 ${collapsed ? 'justify-center px-0' : 'gap-2.5 px-3'}`}
+    >
+      <GeometryIcon name="assistant" />
+      {!collapsed && <span>AI 助手</span>}
+    </button>
+  );
+}
+
 export default function App({ onPageReady }: { onPageReady: () => void }) {
   useGameProcessSync();
   const t = useTranslate();
@@ -199,6 +223,9 @@ export default function App({ onPageReady }: { onPageReady: () => void }) {
    * 置真：chunk 到位后组件挂载即渲染，中间不会漏掉这次按键。
    */
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteMounted, setPaletteMounted] = useState(false);
+  if (paletteOpen && !paletteMounted) setPaletteMounted(true);
+  const hasSoundtrack = useSoundtrack((state) => state.index >= 0 && state.tracks.length > 0);
   const closePalette = useCallback(() => setPaletteOpen(false), []);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -394,7 +421,7 @@ export default function App({ onPageReady }: { onPageReady: () => void }) {
   ], [navigate, toast, t]);
 
   const palette = useMemo(
-    () => (
+    () => paletteMounted ? (
       <ErrorBoundary label={t("app.commandPalette")}>
         <Suspense fallback={null}>
           <CommandPalette
@@ -407,8 +434,8 @@ export default function App({ onPageReady }: { onPageReady: () => void }) {
           />
         </Suspense>
       </ErrorBoundary>
-    ),
-    [closePalette, launchPaletteGame, navigateTo, openPaletteGame, paletteActions, paletteOpen, t],
+    ) : null,
+    [closePalette, launchPaletteGame, navigateTo, openPaletteGame, paletteActions, paletteMounted, paletteOpen, t],
   );
   useEffect(() => {
     const onKeydown = (event: KeyboardEvent) => {
@@ -674,13 +701,13 @@ export default function App({ onPageReady }: { onPageReady: () => void }) {
               key={item.to}
               to={item.to}
               aria-label={sidebarCollapsed ? t(item.labelKey) : unread > 0 ? t("nav.friendsUnread", { count: unread }) : undefined}
-              title={sidebarCollapsed ? `${t(item.labelKey)} · Alt+${navIndex + 1}` : undefined}
+              aria-keyshortcuts={sidebarCollapsed ? `Alt+${navIndex + 1}` : undefined}
               onClick={isGameDetail && (item.to === "/library" || item.to === "/folders")
                 ? event => returnFromGameDetailLink(event, () => navigate(item.to))
                 : undefined}
               className={cn(
                 "group relative z-10 flex h-9 shrink-0 items-center gap-2.5 rounded-md text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                sidebarCollapsed ? "justify-center px-0" : "px-3",
+                sidebarCollapsed ? "justify-center px-0 hover:z-30 focus-visible:z-30" : "px-3",
                 isNavActive(item, pathname)
                   ? "text-primary-foreground"
                   : "text-muted-foreground hover:bg-accent hover:text-accent-foreground",
@@ -726,11 +753,9 @@ export default function App({ onPageReady }: { onPageReady: () => void }) {
             footer does not jump while the AI chunk loads. The boundary keeps a
             failed chunk from taking the shell down with it. */}
         <ErrorBoundary label={t("app.aiAssistant")}>
-          <Suspense fallback={<div aria-hidden="true" className="mx-2 mb-2 h-10 shrink-0" />}>
-            <AiAssistant collapsed={sidebarCollapsed} />
-          </Suspense>
+          <AiAssistantTrigger collapsed={sidebarCollapsed} />
         </ErrorBoundary>
-        <div className={cn("flex min-w-0 items-center gap-2 border-t border-border py-3 text-xs text-muted-foreground", sidebarCollapsed ? "flex-col px-2" : "px-4")}>
+        <div className={cn("flex min-w-0 items-center gap-2 border-t border-border py-3 text-xs text-muted-foreground", sidebarCollapsed ? "flex-col px-2" : "flex-wrap gap-y-1.5 px-3")}>
           <button
             type="button"
             onClick={toggleSidebar}
@@ -828,9 +853,11 @@ export default function App({ onPageReady }: { onPageReady: () => void }) {
           </Suspense>
         </ErrorBoundary>
       </main>
-        <ErrorBoundary label={t("app.soundtrackPlayer")}>
-          <Suspense fallback={null}><SoundtrackPlayer /></Suspense>
-        </ErrorBoundary>
+        {hasSoundtrack ? (
+          <ErrorBoundary label={t("app.soundtrackPlayer")}>
+            <Suspense fallback={null}><SoundtrackPlayer /></Suspense>
+          </ErrorBoundary>
+        ) : null}
       </div>
       {/* A chunk that fails to load rejects the lazy() promise; without a
           boundary here that would unmount the whole shell and leave a blank

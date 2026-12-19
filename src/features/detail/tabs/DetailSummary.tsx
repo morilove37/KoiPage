@@ -1,4 +1,5 @@
 import { useTranslate } from "@/lib/i18n";
+import { useEffect, useRef } from "react";
 import type { CSSProperties, ReactNode } from 'react';
 import { CoverImage } from '@/components/ui/cover-image';
 import { GeometryIcon } from '@/components/ui/geometry-icon';
@@ -48,6 +49,29 @@ function Horizon() {
 
 export function DetailSummary({ game, reading, landscape, ratio, cropOverlay, cropControls, onDimensions, onHistory, children }: DetailSummaryProps) {
   const t = useTranslate();
+  const menuRef = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    const menu = menuRef.current;
+    if (!menu) return;
+    menu.open = false;
+    const position = () => {
+      if (menu.open) menu.style.setProperty('--cover-left', menu.offsetLeft + 'px');
+    };
+    const dismiss = (event: PointerEvent) => {
+      if (!menu.open || !(event.target instanceof Element) || menu.contains(event.target)) return;
+      if (event.target.closest('[data-detail-cover], [role="dialog"]')) return;
+      menu.open = false;
+    };
+    const observer = new ResizeObserver(position);
+    observer.observe(menu.parentElement!);
+    menu.addEventListener('toggle', position);
+    document.addEventListener('pointerdown', dismiss);
+    return () => {
+      observer.disconnect();
+      menu.removeEventListener('toggle', position);
+      document.removeEventListener('pointerdown', dismiss);
+    };
+  }, [game.id, reading]);
   return (
     <section className="detail-hero bg-card" data-detail-toolbar data-reading={reading} data-detail-layout={landscape ? 'landscape' : 'portrait'}
       style={{ '--detail-cover-ratio': ratio } as CSSProperties}>
@@ -87,7 +111,12 @@ export function DetailSummary({ game, reading, landscape, ratio, cropOverlay, cr
       </dl>
       <div className="detail-actions">
         {children}
-        <details className="detail-cover-menu">
+        <details ref={menuRef} className="detail-cover-menu" onKeyDown={event => {
+          if (event.key !== 'Escape' || !event.currentTarget.open || !event.currentTarget.contains(event.target as Node)) return;
+          event.stopPropagation();
+          event.currentTarget.open = false;
+          event.currentTarget.querySelector('summary')?.focus();
+        }}>
           <summary><GeometryIcon name="settings" className="size-4"/>{t("detailSummary.coverSettings")}</summary>
           <CoverControls gameId={game.id} sourcePath={game.coverPath} title={game.title} cropControls={cropControls} />
         </details>
