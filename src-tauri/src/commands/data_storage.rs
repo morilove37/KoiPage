@@ -495,7 +495,7 @@ mod tests {
             fs::read(original.join("galgame.db")).unwrap(),
             b"original retained"
         );
-        fs::remove_dir_all(root).unwrap();
+        cleanup(&root);
     }
     #[test]
     fn location_publication_is_reusable_and_preserves_source_database() {
@@ -512,7 +512,7 @@ mod tests {
         }
         assert_eq!(fs::read(original.join("galgame.db")).unwrap(), b"source");
         assert_eq!(fs::read_dir(&original).unwrap().count(), 2);
-        fs::remove_dir_all(root).unwrap();
+        cleanup(&root);
     }
     #[test]
     fn interrupted_custom_restore_reaches_recovery_before_database_open() {
@@ -529,7 +529,7 @@ mod tests {
         assert!(!target.join("galgame.db").exists());
         fs::remove_file(target.join(".koipage-restore/ready")).unwrap();
         assert!(resolve_directory(&original).is_err(), "no ready restore must fail instead of creating an empty database");
-        fs::remove_dir_all(root).unwrap();
+        cleanup(&root);
     }
     /// Build the database an older release would have left behind: the same
     /// migration SQL, applied only up to `through`.
@@ -756,7 +756,7 @@ mod tests {
             .unwrap();
         assert_eq!(description, "完整简介");
         retained.close().await;
-        fs::remove_dir_all(root).unwrap();
+        cleanup(&root);
     }
 
     #[test]

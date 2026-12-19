@@ -946,6 +946,50 @@ mod windows {
         pub via_steam: bool,
     }
 
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub(super) enum PathMatch {
+        Exact,
+        Directory,
+        None,
+    }
+
+    /// Decide whether a live process image belongs to the launch described by
+    /// `cfg`. The configured target paths are canonical, but
+    /// `QueryFullProcessImageNameW` may report the image path in another
+    /// spelling (8.3 short names, an unresolved junction, a non-normalized
+    /// relative component), so retry with the canonical spelling of the
+    /// observed path before giving up — the same fallback `matching_live_pids`
+    /// already applies before launch.
+    pub(super) fn classify_game_path(path: &Path, cfg: &HandoffConfig) -> PathMatch {
+        let classify = |candidate: &Path| {
+            if cfg
+                .game_exe
+                .as_deref()
+                .is_some_and(|exe| path_eq_windows(candidate, exe))
+            {
+                return PathMatch::Exact;
+            }
+            if cfg.is_steam
+                && cfg
+                    .game_dir
+                    .as_deref()
+                    .is_some_and(|dir| path_starts_with_windows(candidate, dir))
+                && !steam::is_ignored_game_helper_exe(candidate)
+            {
+                return PathMatch::Directory;
+            }
+            PathMatch::None
+        };
+        let direct = classify(path);
+        if direct != PathMatch::None {
+            return direct;
+        }
+        std::fs::canonicalize(path)
+            .ok()
+            .map(|canonical| classify(&canonical))
+            .unwrap_or(PathMatch::None)
+    }
+
     /// Walk up the parent chain in a process snapshot to see whether `pid` was
     /// spawned by a trusted launcher (`steam.exe`, `steamservice.exe`, Explorer,
     /// the original root process, or an injected test launcher).
@@ -1064,20 +1108,10 @@ mod windows {
             };
 
             let via_steam = ancestor == AncestorKind::Steam || cfg.is_steam;
-            if cfg
-                .game_exe
-                .as_deref()
-                .is_some_and(|exe| path_eq_windows(&path, exe))
-            {
-                exact_matches.push((process, via_steam));
-            } else if cfg.is_steam
-                && cfg
-                    .game_dir
-                    .as_deref()
-                    .is_some_and(|dir| path_starts_with_windows(&path, dir))
-                && !steam::is_ignored_game_helper_exe(&path)
-            {
-                dir_matches.push((process, via_steam));
+            match classify_game_path(&path, cfg) {
+                PathMatch::Exact => exact_matches.push((process, via_steam)),
+                PathMatch::Directory => dir_matches.push((process, via_steam)),
+                PathMatch::None => {}
             }
         }
 
@@ -1602,6 +1636,54 @@ mod tests {
         let elapsed_at_exit = tracked.elapsed_since(start);
         fixture.wait_until(|| tracked.try_wait().unwrap().is_some());
         assert_eq!(tracked.elapsed_since(start), elapsed_at_exit);
+    }
+
+    #[test]
+    fn handoff_matching_accepts_non_canonical_image_path_spelling() {
+        let fixture = Fixture::new("handoff-path-spelling");
+        let exe = fixture.shell_exe();
+        let sub = fixture.dir.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        // Same file as `exe`, but spelled the way QueryFullProcessImageNameW
+        // may report it on runners where the raw path is not canonical.
+        let alternate = sub.join("..").join("game.exe");
+        let canonical_exe = std::fs::canonicalize(&exe).unwrap();
+        let canonical_dir = std::fs::canonicalize(&fixture.dir).unwrap();
+        assert_ne!(alternate, canonical_exe);
+
+        let mut cfg = HandoffConfig {
+            game_exe: Some(canonical_exe),
+            game_dir: None,
+            shell_pid: None,
+            extra_launcher_pids: Vec::new(),
+            is_steam: false,
+            steam_app_id: None,
+            steam_was_running_at_launch: false,
+            steam_app_was_running_at_launch: false,
+            preexisting_pids: HashSet::new(),
+            steam_handoff_grace: Duration::from_secs(1),
+            steam_cold_start_grace: Duration::from_secs(1),
+            steam_chain_grace: Duration::from_secs(1),
+            steam_registry_confirm_delay: Duration::from_secs(1),
+            steam_state_probe: Box::new(|_, _| SteamAppState::default()),
+        };
+        assert_eq!(
+            windows::classify_game_path(&alternate, &cfg),
+            windows::PathMatch::Exact
+        );
+
+        // A different executable in the game directory only matches for Steam.
+        cfg.game_exe = Some(fixture.dir.join("other.exe"));
+        assert_eq!(
+            windows::classify_game_path(&alternate, &cfg),
+            windows::PathMatch::None
+        );
+        cfg.is_steam = true;
+        cfg.game_dir = Some(canonical_dir);
+        assert_eq!(
+            windows::classify_game_path(&alternate, &cfg),
+            windows::PathMatch::Directory
+        );
     }
 
     #[test]
