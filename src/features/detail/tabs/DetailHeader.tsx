@@ -17,6 +17,7 @@ import { Button, buttonClassName } from '@/components/ui/button';
 import { BackButton } from '@/components/ui/back-button';
 import { Select } from '@/components/ui/select';
 import { Tabs } from '@/components/ui/tabs';
+import { Tooltip } from '@/components/ui/tooltip';
 import { invoke } from '@/lib/logging';
 import { GAME_STATUSES } from '@/types/game';
 import type { GameDetail, GameStatus } from '@/types/game';
@@ -67,6 +68,7 @@ export function DetailHeader(props: DetailHeaderProps): ReactNode {
   const tabCounts = props.tabCounts ?? {};
   const TAB_ITEMS = ([
     ['info', 'library', t("detailHeader.basicInfo")],
+    ['screenshots', 'image', t("detailHeader.screenshots")],
     ['guide', 'bookmark', t("detailHeader.guidesAndRelatedGames")],
     ['routes', 'chart', t("detailHeader.routeProgress")],
     ['history', 'history', t("playHistory.playHistory")],
@@ -160,7 +162,9 @@ export function DetailHeader(props: DetailHeaderProps): ReactNode {
     <>
       <div className="relative z-20 flex shrink-0 flex-col gap-2" data-detail-header>
         <div className="flex shrink-0 items-center gap-2">
-          <BackButton onClick={onBack} title={t("gameDetail.goBack")} aria-label={t("common.back")} />
+          <Tooltip content={t("gameDetail.goBack")} side="bottom">
+            <BackButton onClick={onBack} aria-label={t("common.back")} />
+          </Tooltip>
           <Link to="/library" onClick={onReturnToLibrary} className="text-xs text-muted-foreground hover:text-foreground">{t("nav.library")} </Link>
           <span className="text-xs text-muted-foreground" aria-hidden="true">/</span>
           <span className="text-xs font-medium">{t("page.detail.title")}</span>
@@ -181,16 +185,25 @@ export function DetailHeader(props: DetailHeaderProps): ReactNode {
         </div>
 
         <DetailSummary {...props.cover} game={game} reading={props.reading} onHistory={() => onSelectTab('history')}>
-            <Button
-              className="detail-primary min-w-[6rem]"
-              loading={launching || choosingLauncher}
-              disabled={!installationLoaded || archived || saving}
-              onClick={onLaunch}
-              title={archived ? t("detailHeader.markAsInstalledUnderPathsAnd") : undefined}
+            <Tooltip
+              content={
+                !installationLoaded ? t("disabledReason.checkingInstallStatus")
+                  : archived ? t("detailHeader.markAsInstalledUnderPathsAnd")
+                    : saving ? t("disabledReason.savingChanges")
+                      : null
+              }
+              side="bottom"
             >
-              {!archived && !launching && !choosingLauncher && <GeometryIcon name={running ? 'clock' : needsLauncher ? 'folder' : 'play'} className="size-4" />}
-              {archived ? t("detailHeader.uninstalled") : launching ? t("home.launching") : running ? t("tools.running") : needsLauncher ? t("detailHeader.chooseExecutable") : t("home.play")}
-            </Button>
+              <Button
+                className="detail-primary min-w-[6rem]"
+                loading={launching || choosingLauncher}
+                disabled={!installationLoaded || archived || saving}
+                onClick={onLaunch}
+              >
+                {!archived && !launching && !choosingLauncher && <GeometryIcon name={running ? 'clock' : needsLauncher ? 'folder' : 'play'} className="size-4" />}
+                {archived ? t("detailHeader.uninstalled") : launching ? t("home.launching") : running ? t("tools.running") : needsLauncher ? t("detailHeader.chooseExecutable") : t("home.play")}
+              </Button>
+            </Tooltip>
             <Select
               aria-label={t("detailHeader.gameStatus")}
               className="w-24 shrink-0"
@@ -202,17 +215,27 @@ export function DetailHeader(props: DetailHeaderProps): ReactNode {
             <Button className="detail-favorite" variant="outline" aria-pressed={favorite} onClick={onToggleFavorite}>
               <GeometryIcon name="heart" className="size-4" />{favorite ? t("detailHeader.favorited") : t("detailHeader.favorite")}
             </Button>
-            <Button
-              variant="outline"
-              className="detail-launch-options shrink-0 px-3"
-              disabled={!installationLoaded || archived || running || launching || choosingLauncher}
-              onClick={props.onLaunchOptions}
-              title={t("detailHeader.launchWithOptionsHint")}
-              aria-label={t("detailHeader.launchWithOptions")}
+            <Tooltip
+              content={
+                !installationLoaded ? t("disabledReason.checkingInstallStatus")
+                  : archived ? t("detailHeader.markAsInstalledUnderPathsAnd")
+                    : running ? t("disabledReason.gameAlreadyRunning")
+                      : (launching || choosingLauncher) ? t("disabledReason.busyWorking")
+                        : t("detailHeader.launchWithOptionsHint")
+              }
+              side="bottom"
             >
-              <GeometryIcon name="settings" className="size-4" />
-              <span className="hidden xl:inline">{t("detailHeader.launchWithOptions")}</span>
-            </Button>
+              <Button
+                variant="outline"
+                className="detail-launch-options shrink-0 px-3"
+                disabled={!installationLoaded || archived || running || launching || choosingLauncher}
+                onClick={props.onLaunchOptions}
+                aria-label={t("detailHeader.launchWithOptions")}
+              >
+                <GeometryIcon name="settings" className="size-4" />
+                <span className="hidden xl:inline">{t("detailHeader.launchWithOptions")}</span>
+              </Button>
+            </Tooltip>
             <details ref={moreActions} className="group relative z-20" onBlur={event => {
               if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
             }} onKeyDown={event => {
@@ -221,38 +244,55 @@ export function DetailHeader(props: DetailHeaderProps): ReactNode {
                 event.currentTarget.querySelector('summary')?.focus();
               }
             }}>
-              <summary aria-label={t("detailHeader.moreActions")} title={t("detailHeader.moreActions")} className={buttonClassName({
-                variant: 'outline',
-                size: 'icon',
-                className: 'w-10 cursor-pointer list-none rounded-full text-sm font-semibold [&::-webkit-details-marker]:hidden',
-              })}>···</summary>
+              <Tooltip content={t("detailHeader.moreActions")} side="bottom">
+                <summary aria-label={t("detailHeader.moreActions")} className={buttonClassName({
+                  variant: 'outline',
+                  size: 'icon',
+                  className: 'w-10 cursor-pointer list-none rounded-full text-sm font-semibold [&::-webkit-details-marker]:hidden',
+                })}>···</summary>
+              </Tooltip>
               <div className="absolute right-0 top-full mt-1 grid w-36 gap-1 rounded-lg border border-border bg-background p-1.5 text-foreground shadow-lg [.glass_&]:border-glass-border [.glass_&]:bg-glass-strong [.glass_&]:shadow-glass-lg [.glass_&]:backdrop-blur-[var(--glass-blur)] [.glass_&]:backdrop-saturate-150">
                 <Button size="sm" variant="ghost" className="justify-start" onClick={() => {
                   closeMoreActions();
                   onOpenMetadata();
                 }}>{t("detailHeader.fetchMetadata")}</Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="justify-start"
-                  disabled={!installationLoaded || archived || running || launching || choosingLauncher}
-                  title={t("detailHeader.launchWithOptionsHint")}
-                  onClick={() => {
-                    closeMoreActions();
-                    props.onLaunchOptions();
-                  }}
-                >{t("detailHeader.launchWithOptions")}</Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="justify-start"
-                  disabled={inBacklog}
-                  title={inBacklog ? t("detailHeader.alreadyInBacklog") : undefined}
-                  onClick={() => {
-                    closeMoreActions();
-                    onAddToBacklog();
-                  }}
-                >{t("detailHeader.addToBacklog")}</Button>
+                <Tooltip
+                  content={
+                    !installationLoaded ? t("disabledReason.checkingInstallStatus")
+                      : archived ? t("detailHeader.markAsInstalledUnderPathsAnd")
+                        : running ? t("disabledReason.gameAlreadyRunning")
+                          : t("detailHeader.launchWithOptionsHint")
+                  }
+                  side="left"
+                  wrapperClassName="w-full"
+                >
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="w-full justify-start"
+                    disabled={!installationLoaded || archived || running || launching || choosingLauncher}
+                    onClick={() => {
+                      closeMoreActions();
+                      props.onLaunchOptions();
+                    }}
+                  >{t("detailHeader.launchWithOptions")}</Button>
+                </Tooltip>
+                <Tooltip
+                  content={inBacklog ? t("disabledReason.alreadyInBacklog") : null}
+                  side="left"
+                  wrapperClassName="w-full"
+                >
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="w-full justify-start"
+                    disabled={inBacklog}
+                    onClick={() => {
+                      closeMoreActions();
+                      onAddToBacklog();
+                    }}
+                  >{t("detailHeader.addToBacklog")}</Button>
+                </Tooltip>
                 {props.shareToFriend?.visible && props.onShareToFriend ? (
                   <Button
                     size="sm"

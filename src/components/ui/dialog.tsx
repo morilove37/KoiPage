@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 
@@ -38,6 +38,8 @@ export function Dialog({
   children,
 }: DialogProps) {
   const panel = useRef<HTMLDivElement>(null);
+  const [rendered, setRendered] = useState(open);
+  if (open && !rendered) setRendered(true);
   // 关闭按钮的 aria-label / title 是组件自带的，属于展示层默认文案，
   // 所以在这里取 t()；标题、描述、footer 都由调用方传入，不受影响。
   const t = useTranslate();
@@ -49,20 +51,30 @@ export function Dialog({
     if (!open || !panel.current) return;
     return mountDialogFocus(panel.current, () => close.current(), returnFocus);
   }, [open, returnFocus]);
+  useEffect(() => {
+    if (open || !rendered) return;
+    const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const timer = window.setTimeout(() => setRendered(false), reduced ? 90 : 140);
+    return () => window.clearTimeout(timer);
+  }, [open, rendered]);
 
-  if (!open) return null;
+  if (!rendered) return null;
+
+  const closing = !open;
 
   // Filters/transforms on glass cards establish a containing block for fixed
   // descendants. Portal outside scrolling cards so the modal uses the viewport.
   return createPortal(
     <div
       role="presentation"
+      data-closing={closing ? "true" : undefined}
+      aria-hidden={closing || undefined}
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (!closing && event.target === event.currentTarget) onClose();
       }}
       className={cn(
         "fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 backdrop-blur-[3px] p-4",
-        "animate-fade-in",
+        closing ? "animate-fade-out pointer-events-none" : "animate-fade-in",
         // Scrim under the glass theme: the rule in index.css picks this up and
         // swaps in the translucent, blurred variant.
         "[.glass_&]:bg-black/40",
@@ -71,13 +83,13 @@ export function Dialog({
       <div
         ref={panel}
         tabIndex={-1}
-        role="dialog"
+        role={closing ? undefined : "dialog"}
         aria-label={typeof title === "string" ? title : undefined}
-        aria-modal="true"
+        aria-modal={closing ? undefined : true}
         className={cn(
           "flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl",
           "border border-border bg-card text-card-foreground shadow-2xl",
-          "animate-dialog-in",
+          closing ? "animate-dialog-out" : "animate-dialog-in",
           workspaceSize === "medium" && "h-[34rem]",
           workspaceSize === "large" && "h-[43rem]",
           // On glass the panel needs a *heavier* frost than a page card: it

@@ -4,6 +4,7 @@ import { gameTabCounts } from "@/lib/db";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { MouseEvent } from "react";
 import { Link } from "react-router-dom";
+import { listen } from "@tauri-apps/api/event";
 
 import { BackButton } from "@/components/ui/back-button";
 import { Button } from "@/components/ui/button";
@@ -27,6 +28,7 @@ import "./detail-page.css";
 const GuideTab = lazy(() => import("./tabs/GuideTab").then(module => ({ default: module.GuideTab })));
 const PatchesTab = lazy(() => import("./tabs/PatchesTab").then(module => ({ default: module.PatchesTab })));
 const MediaTab = lazy(() => import("./tabs/MediaTab").then(module => ({ default: module.MediaTab })));
+const ScreenshotGalleryPanel = lazy(() => import("@/features/media/ScreenshotGalleryPanel").then(module => ({ default: module.ScreenshotGalleryPanel })));
 const SavesTab = lazy(() => import("./tabs/SavesTab").then(module => ({ default: module.SavesTab })));
 const RoutesTab = lazy(() => import("./tabs/RoutesTab").then(module => ({ default: module.RoutesTab })));
 const LaunchDialog = lazy(() => import("@/features/launch/LaunchDialog"));
@@ -158,6 +160,7 @@ export default function GameDetailPage() {
           setCounts({
             id: gameId,
             values: {
+              screenshots: summary.screenshots,
               patches: summary.patches,
               saves: summary.saves,
               media: summary.media,
@@ -169,7 +172,14 @@ export default function GameDetailPage() {
     };
     refresh();
     window.addEventListener("focus", refresh);
-    return () => { alive = false; window.removeEventListener("focus", refresh); };
+    let unlisten: (() => void) | undefined;
+    void listen<{ gameId: number }>("screenshot-captured", ({ payload }) => {
+      if (alive && payload.gameId === gameId) refresh();
+    }).then(stop => {
+      if (alive) unlisten = stop;
+      else stop();
+    }).catch(() => {});
+    return () => { alive = false; window.removeEventListener("focus", refresh); unlisten?.(); };
   }, [countsReady, gameId, countsRevision]);
 
   useLayoutEffect(() => {
@@ -334,6 +344,16 @@ export default function GameDetailPage() {
             translateTag={translateTag}
             onQuickSaveNote={quickSaveNote}
           />
+        ) : null}
+
+        {tab === "screenshots" ? (
+          <Suspense fallback={null}>
+            <ScreenshotGalleryPanel
+              key={`shots-${game.id}`}
+              gameId={game.id}
+              onChanged={() => setCountsRevision(v => v + 1)}
+            />
+          </Suspense>
         ) : null}
 
         {tab === "media" ? (

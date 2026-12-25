@@ -55,6 +55,8 @@ export interface CommandPaletteProps {
    */
   games?: readonly PaletteGame[];
   actions?: readonly PaletteItem[];
+  /** 可选：路径到快捷键标签的映射（如 `{ "/home": "Alt+1" }`）。 */
+  pageShortcuts?: Readonly<Record<string, string>>;
   onOpenGame: (id: number) => void;
   onLaunchGame?: (id: number) => void;
   onNavigate: (path: string) => void;
@@ -66,6 +68,7 @@ export function CommandPalette({
   onOpen,
   games,
   actions = [],
+  pageShortcuts,
   onOpenGame,
   onLaunchGame,
   onNavigate,
@@ -122,6 +125,7 @@ export function CommandPalette({
         <CommandPaletteBody
           games={games}
           actions={actions}
+          pageShortcuts={pageShortcuts}
           onOpenGame={onOpenGame}
           onLaunchGame={onLaunchGame}
           onNavigate={onNavigate}
@@ -136,6 +140,7 @@ export function CommandPalette({
 interface CommandPaletteBodyProps {
   games?: readonly PaletteGame[];
   actions: readonly PaletteItem[];
+  pageShortcuts?: Readonly<Record<string, string>>;
   onOpenGame: (id: number) => void;
   onLaunchGame?: (id: number) => void;
   onNavigate: (path: string) => void;
@@ -149,6 +154,7 @@ interface CommandPaletteBodyProps {
 function CommandPaletteBody({
   games,
   actions,
+  pageShortcuts,
   onOpenGame,
   onLaunchGame,
   onNavigate,
@@ -200,10 +206,10 @@ function CommandPaletteBody({
      * 变化时建一次，空查询的 rankItems 只切前 `limit` 条。
      */
     const gameItems = rows.map((game) => gameToPaletteItem(game, onOpenGame, onLaunchGame, t));
-    const pageItems = PALETTE_PAGES.map((page) => pageToPaletteItem(page, onNavigate));
+    const pageItems = PALETTE_PAGES.map((page) => pageToPaletteItem(page, onNavigate, pageShortcuts?.[page.path]));
     // 空查询时页面与快捷动作排在游戏前：刚打开面板，切页面或触发动作的概率更高。
     return [...pageItems, ...actions, ...gameItems];
-  }, [actions, rows, onLaunchGame, onNavigate, onOpenGame, t]);
+  }, [actions, rows, onLaunchGame, onNavigate, onOpenGame, pageShortcuts, t]);
 
   const pinyinReady = useSyncExternalStore(subscribePinyinReady, pinyinReadyVersion, () => 0);
   const results = useMemo(() => {
@@ -322,7 +328,21 @@ function CommandPaletteBody({
                 {item.kind === 'game' ? t("player.library") : item.kind === 'page' ? t("commandPalette.page") : t("commandPalette.action")}
               </span>
               <span className="truncate"><Highlighted text={item.label} needle={query} /></span>
-              {item.hint ? <span className="ml-auto max-w-[45%] shrink-0 truncate text-[11px] text-muted-foreground">{item.hint}</span> : null}
+              {item.hint ? (
+                <span className={cn("ml-auto shrink-0 truncate text-[11px] text-muted-foreground", item.shortcut ? "max-w-[35%]" : "max-w-[45%]")}>
+                  {item.hint}
+                </span>
+              ) : null}
+              {item.shortcut ? (
+                <kbd
+                  className={cn(
+                    "shrink-0 rounded border border-border bg-muted/70 px-1.5 py-0.5 font-mono text-[10px] leading-tight text-muted-foreground",
+                    item.hint ? "ml-2" : "ml-auto",
+                  )}
+                >
+                  {item.shortcut}
+                </kbd>
+              ) : null}
             </button>
           ))
         )}

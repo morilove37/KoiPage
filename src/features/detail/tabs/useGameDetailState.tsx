@@ -20,6 +20,7 @@ import { returnFromGameDetail } from "@/lib/game-detail-transition";
 
 import { useToast } from "@/components/Toast";
 import { Button } from "@/components/ui/button";
+import { Tooltip } from "@/components/ui/tooltip";
 import { useGameInstallation } from '@/features/installation/store';
 import { useCoverCropEditor } from "@/features/covers/CoverCropEditor";
 import { useGameCover } from "@/features/covers/store";
@@ -706,11 +707,24 @@ export function useGameDetailState() {
   const hasUnsavedDraft = dirtySections.length > 0 && game?.id === gameId && !loading;
   const sectionActions = (section: DetailSection, label: string) => {
     const changed = Object.keys(detailPatchFor(draftPatch, section)).length > 0;
+    const cancelDisabled = saving || (section !== "info" && !changed);
+    const saveDisabled = !changed || statusSaving || (section === "tags" && !tagCatalogReady);
+    const cancelReason = saving
+      ? t("disabledReason.savingChanges")
+      : cancelDisabled ? t("disabledReason.noChangesToCancel") : null;
+    const saveReason = saving || statusSaving
+      ? t("disabledReason.savingChanges")
+      : !changed ? t("disabledReason.noChangesToSave")
+        : (section === "tags" && !tagCatalogReady) ? t("disabledReason.loadingTags") : null;
     return <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
       <span className="text-xs text-muted-foreground" aria-live="polite">{changed ? t("gameDetail.unsavedChanges") : ""}</span>
       <div className="flex gap-2">
-        <Button size="sm" variant="outline" disabled={saving || (section !== "info" && !changed)} onClick={() => cancelEdits(section)}>{t("common.cancel")}</Button>
-        <Button size="sm" loading={saving} disabled={!changed || statusSaving || (section === "tags" && !tagCatalogReady)} onClick={() => void save(section)}>{label}</Button>
+        <Tooltip content={cancelReason}>
+          <Button size="sm" variant="outline" disabled={cancelDisabled} onClick={() => cancelEdits(section)}>{t("common.cancel")}</Button>
+        </Tooltip>
+        <Tooltip content={saveReason}>
+          <Button size="sm" loading={saving} disabled={saveDisabled} onClick={() => void save(section)}>{label}</Button>
+        </Tooltip>
       </div>
     </div>;
   };

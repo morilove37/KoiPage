@@ -28,7 +28,23 @@ try {
         if (-not $NodePath) { $NodePath = (Get-Command node.exe -ErrorAction Stop).Source }
         if (-not (Test-Path -LiteralPath $NodePath -PathType Leaf)) { throw 'Node.js could not be found.' }
         if (-not (Test-Path -LiteralPath $vitePath -PathType Leaf)) { throw 'Frontend dependencies are missing. Run pnpm install in the project folder.' }
-        $logDirectory = Join-Path $env:LOCALAPPDATA 'KoiPage\logs'
+        $listeners = @(Get-NetTCPConnection -LocalPort 14200 -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.OwningProcess -gt 0 } | Select-Object -ExpandProperty OwningProcess -Unique)
+        foreach ($ownerPid in $listeners) {
+            $proc = Get-CimInstance Win32_Process -Filter "ProcessId = $ownerPid" -ErrorAction SilentlyContinue
+            if ($proc -and $proc.CommandLine -and $proc.CommandLine.IndexOf($vitePath, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                Stop-Process -Id $ownerPid -Force -ErrorAction SilentlyContinue
+            } else {
+                $procName = if ($proc -and $proc.Name) { $proc.Name } else { 'unknown process' }
+                throw ("Port 14200 is already occupied by {0} (PID {1}). Stop that process and try again." -f $procName, $ownerPid)
+            }
+        }
+        if ($listeners.Count -gt 0) {
+            $releaseDeadline = [DateTime]::UtcNow.AddSeconds(3)
+            while ((Get-NetTCPConnection -LocalPort 14200 -State Listen -ErrorAction SilentlyContinue) -and [DateTime]::UtcNow -lt $releaseDeadline) {
+                Start-Sleep -Milliseconds 150
+            }
+        }
+        $logDirectory = Join-Path $projectRoot '.tmp\logs'
         New-Item -ItemType Directory -Path $logDirectory -Force | Out-Null
         $server = Start-Process -FilePath $NodePath -ArgumentList @(('"{0}"' -f $vitePath), '--host', '127.0.0.1') -WorkingDirectory $projectRoot -WindowStyle Hidden -RedirectStandardOutput (Join-Path $logDirectory 'desktop-vite.log') -RedirectStandardError (Join-Path $logDirectory 'desktop-vite-error.log') -PassThru
         $deadline = [DateTime]::UtcNow.AddSeconds(25)

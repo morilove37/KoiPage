@@ -6,6 +6,7 @@ export const homeCards = [
   { id: 'upNext', label: '待开始' },
   { id: 'recent', label: '最近游玩记录' },
   { id: 'statistics', label: '游玩时长与回顾' },
+  { id: 'screenshots', label: '游戏截图' },
   { id: 'friends', label: '好友同好' },
   { id: 'birthdays', label: '角色生日' },
   { id: 'waiting', label: '等待开启的故事' },
@@ -29,16 +30,39 @@ export function readHiddenHomeCards(raw: string | null): HomeCardId[] {
 }
 export const defaultOrder: HomeCardId[] = [
   'total', 'playing', 'completed', 'upNext',
-  'goal', 'snapshot', 'recent', 'statistics',
+  'goal', 'snapshot', 'screenshots', 'recent', 'statistics',
   'resume', 'revive', 'progress', 'waiting', 'friends', 'birthdays',
 ];
 export const layoutKey = 'koipage.home.layout.v1';
 
 export function readOrder(raw: string | null): HomeCardId[] {
   try {
-    const order = JSON.parse(raw || 'null');
-    if (Array.isArray(order) && order.length === defaultOrder.length
-      && defaultOrder.every((id, index) => (index < 4 ? order.slice(0, 4) : order.slice(4)).includes(id))) return order;
+    const order: unknown = JSON.parse(raw || 'null');
+    if (!Array.isArray(order) || order.length < 4) return defaultOrder;
+    const defaultMetrics = defaultOrder.slice(0, 4);
+    const defaultPanels = defaultOrder.slice(4);
+    const savedMetrics = order.slice(0, 4);
+    const savedPanels = order.slice(4);
+    const validMetrics = defaultMetrics.every(id => savedMetrics.includes(id));
+    if (!validMetrics || savedPanels.length === 0) return defaultOrder;
+    const panelSet = new Set(savedPanels);
+    if (panelSet.size !== savedPanels.length) return defaultOrder;
+    if (!savedPanels.every(id => typeof id === 'string' && defaultPanels.includes(id as HomeCardId))) {
+      return defaultOrder;
+    }
+    if (savedPanels.length === defaultPanels.length) {
+      return order as HomeCardId[];
+    }
+    // Preserve customized legacy layouts by inserting newly introduced panel cards
+    // at their default positions instead of resetting the entire order.
+    const merged: HomeCardId[] = [...(order as HomeCardId[])];
+    for (let i = 4; i < defaultOrder.length; i += 1) {
+      const id = defaultOrder[i];
+      if (!merged.includes(id)) {
+        merged.splice(Math.min(i, merged.length), 0, id);
+      }
+    }
+    return merged;
   } catch { /* Ignore malformed preferences. */ }
   return defaultOrder;
 }

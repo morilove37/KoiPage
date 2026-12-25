@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { coverSrc } from "@/lib/asset";
 import { useTranslate } from "@/lib/i18n";
@@ -99,6 +99,9 @@ function CoverImageSource({
   const t = useTranslate();
   const placeholderText = fallbackText ?? t("ui.coverNone");
   const [failed, setFailed] = useState(false);
+  // Only covers that actually had to be fetched fade in; cached ones appear instantly.
+  const mountedAt = useRef(performance.now());
+  const [reveal, setReveal] = useState(false);
   const [landscape, setLandscape] = useState(false);
   // Set when the cached thumbnail is unusable (e.g. the cover predates it).
   const [originalOnly, setOriginalOnly] = useState(false);
@@ -135,6 +138,7 @@ function CoverImageSource({
       onLoad={event => {
         const { naturalWidth: width, naturalHeight: height } = event.currentTarget;
         if (fitLandscape) setLandscape(width > height);
+        if (performance.now() - mountedAt.current > 60) setReveal(true);
         onDimensions?.({ width, height });
       }}
       onError={() => {
@@ -147,6 +151,7 @@ function CoverImageSource({
       className={crop ? "absolute max-w-none" : className}
       data-landscape={fitLandscape ? landscape : undefined}
       data-censored={censored || undefined}
+      data-cover-reveal={reveal || undefined}
       style={{
         ...(crop ? { width: `${100 / crop.width}%`, height: `${100 / crop.height}%`, left: `${-crop.x * 100 / crop.width}%`, top: `${-crop.y * 100 / crop.height}%`, objectFit: "fill" as const } : {}),
         ...(fitLandscape && landscape && !crop ? { objectFit: "contain", objectPosition: "center" } : {}),

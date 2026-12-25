@@ -1,9 +1,7 @@
 import { useTranslate } from "@/lib/i18n";
 import { lazy, Suspense, useMemo } from 'react';
-import { useStatusLabel } from '@/features/i18n/status-label';
 
-import { Button } from '@/components/ui/button';
-import { ConfirmDialog, Dialog } from '@/components/ui/dialog';
+import { ConfirmDialog } from '@/components/ui/dialog';
 
 import { GameContextMenu } from './GameContextMenu';
 import type { GameContextAction, GameContextActionId } from './context-menu';
@@ -12,7 +10,6 @@ import { FolderMoveDialog } from './FolderMoveDialog';
 import type { LibraryFolder } from './folders';
 import type { PendingImport } from '@/features/scan/BatchImportDialog';
 import type { MetadataIdLookup } from '@/features/metadata/id-lookup';
-import { GAME_STATUSES } from '@/types/game';
 import type { Game, GameInput } from '@/types/game';
 
 const ShareDialog = lazy(() => import('@/features/share/ShareDialog'));
@@ -91,9 +88,6 @@ export interface LibraryDialogsProps {
   onCloseBatch: () => void;
   onBatchManual: (remaining: PendingImport[]) => void;
 
-  keyboardHelp: boolean;
-  onCloseKeyboardHelp: () => void;
-
   confirmBulkDelete: boolean;
   /** Count shown in the title — the raw selection, not just the visible rows. */
   selectedCount: number;
@@ -101,32 +95,6 @@ export interface LibraryDialogsProps {
   deleting: boolean;
   onConfirmDelete: () => void;
   onCancelDelete: () => void;
-}
-
-/**
- * 快捷键速查表在渲染时按当前语言现算，而不是模块加载时冻结一份——
- * 那样切换语言后弹窗内容仍是旧语种，直到整页刷新。
- */
-function keyboardHelpRows(
-  t: (key: string, params?: Record<string, string | number>) => string,
-  statusLabelOf: (status: (typeof GAME_STATUSES)[number]) => string,
-): ReadonlyArray<readonly [string, string]> {
-  return [
-    ['← / →', t("libraryDialogs.previousNextGame")],
-    ['↑ / ↓', t("libraryDialogs.previousNextRowPreviousNextGame")],
-    ['Page Up / Page Down', t("libraryDialogs.backForwardTenGames")],
-    ['Home / End', t("libraryDialogs.firstLastGame")],
-    ['Enter', t("libraryDialogs.openDetails")],
-    ['/', t("libraryDialogs.focusSearch")],
-    ['Shift + F', t("libraryDialogs.toggleFilters")],
-    ['L', t("libraryDialogs.launchWithSavedProfile")],
-    ['F', t("libraryDialogs.toggleFavorite")],
-    ['X', t("libraryDialogs.selectThisGameAndEnterMulti")],
-    ['Alt / Cmd + A', t("libraryDialogs.selectAllFilteredGamesInMulti")],
-    ['1 – 6', t("libraryDialogs.setStatusTo", { count: GAME_STATUSES.map((status) => statusLabelOf(status)).join(' / ') })],
-    ['Esc', t("libraryDialogs.exitMultiSelectOrClearKeyboard")],
-    [t("libraryDialogs.orF1"), t("libraryDialogs.showThisHelp")],
-  ];
 }
 
 /**
@@ -175,8 +143,6 @@ export function LibraryDialogs({
   onBatchFinished,
   onCloseBatch,
   onBatchManual,
-  keyboardHelp,
-  onCloseKeyboardHelp,
   confirmBulkDelete,
   selectedCount,
   selectedGames,
@@ -185,11 +151,6 @@ export function LibraryDialogs({
   onCancelDelete,
 }: LibraryDialogsProps) {
   const t = useTranslate();
-  const statusLabelOf = useStatusLabel();
-  const keyboardHelpRowsForRender = useMemo(
-    () => keyboardHelpRows(t, statusLabelOf),
-    [t, statusLabelOf],
-  );
   // 弹窗关着时直接返回空数组，不遍历整库 games；只有打开扫描弹窗时才收集现有标题。
   const scanTitles = useMemo(() => {
     if (!scanOpen) return [];
@@ -303,33 +264,6 @@ export function LibraryDialogs({
           />
         </Suspense>
       ) : null}
-
-      {/*
-        Keyboard cheat sheet. Discoverability is the weak point of a shortcut
-        system, so the same list is reachable from the header and from `?`.
-        The keys are read-only documentation; the handler in keyboard.ts is the
-        single source of truth for behaviour.
-      */}
-      <Dialog
-        open={keyboardHelp}
-        onClose={onCloseKeyboardHelp}
-        title={t("libraryDialogs.keyboardControls")}
-        description={t("libraryDialogs.useTheseKeysInTheLibrary")}
-        className="max-w-md"
-        footer={
-          <Button type="button" variant="outline" onClick={onCloseKeyboardHelp}>{t("common.close")} </Button>
-        }
-      >
-        <dl className="grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-2 text-sm">
-          {keyboardHelpRowsForRender.map(([keys, meaning]) => (
-            <div key={keys} className="contents">
-              <dt className="justify-self-end whitespace-nowrap rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-xs">{keys}</dt>
-              <dd className="text-muted-foreground">{meaning}</dd>
-            </div>
-          ))}
-        </dl>
-        <p className="mt-3 text-xs leading-relaxed text-muted-foreground">{t("libraryDialogs.shortcutsAreInactiveInInputFields")} </p>
-      </Dialog>
 
       {/*
         Bulk-delete confirmation. The body names the games rather than only

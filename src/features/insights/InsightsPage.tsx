@@ -4,11 +4,13 @@ import { Link } from "react-router-dom";
 
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
+import { EmptyState } from "@/components/ui/empty-state";
 import { GeometryIcon } from "@/components/ui/geometry-icon";
 import { Field, Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ensureLibraryData, useLibraryDataStore } from "@/features/library/data-store";
 import { useTranslate } from "@/lib/i18n";
+import { useCountUp } from "@/lib/use-count-up";
 import { cn } from "@/lib/utils";
 import { formatPlayTime } from "@/types/game";
 import { DayGamesPanel } from "./DayGamesPanel";
@@ -227,19 +229,20 @@ function BlockError({ label, message: text, onRetry, stale }: {
 
 /** Today's ring, drawn with a conic gradient so it needs no canvas. */
 function GoalRing({ progress, seconds, goal }: { progress: number; seconds: number; goal: number }) {
-  const degrees = Math.round(progress * 360);
+  const shownPercent = useCountUp(Math.round(progress * 100));
+  const shownDegrees = useCountUp(Math.round(progress * 360));
   return (
     <div
       role="img"
       aria-label={`今日 ${duration(seconds)}，目标 ${goal} 分钟`}
       className="grid size-24 shrink-0 place-items-center rounded-full shadow-[0_0_24px_-8px_hsl(var(--primary)/0.45)]"
       style={{
-        background: `conic-gradient(hsl(var(--primary)) ${degrees}deg, hsl(var(--muted)) ${degrees}deg)`,
+        background: `conic-gradient(hsl(var(--primary)) ${shownDegrees}deg, hsl(var(--muted)) ${shownDegrees}deg)`,
       }}
     >
       <div className="grid size-[76px] place-items-center rounded-full bg-card text-center ring-1 ring-border/40">
         <div>
-          <p className="text-sm font-semibold tabular-nums">{Math.round(progress * 100)}%</p>
+          <p className="text-sm font-semibold tabular-nums">{shownPercent}%</p>
           <p className="text-[10px] text-muted-foreground">今日</p>
         </div>
       </div>
@@ -288,15 +291,22 @@ function RecapBody({ recap }: { recap: Recap }) {
     );
   };
 
+  const shownSeconds = useCountUp(recap.seconds);
+  const shownSessions = useCountUp(recap.sessions);
+  const shownPlayed = useCountUp(recap.gamesPlayed);
+  const shownCompleted = useCountUp(recap.gamesCompleted);
+  const shownAdded = useCountUp(recap.gamesAdded);
+  const shownDays = useCountUp(recap.activeDays);
+  const shownLongest = useCountUp(recap.longestSessionSeconds);
   const peak = Math.max(1, ...recap.months);
   const facts: { key: string; label: string; value: string; hint?: string }[] = [
-    { key: "seconds", label: t("insights.recap.seconds"), value: duration(recap.seconds) },
-    { key: "sessions", label: t("insights.recap.sessions"), value: t("insights.recap.sessionsValue", { count: recap.sessions }) },
-    { key: "played", label: t("insights.recap.gamesPlayed"), value: t("insights.recap.gamesValue", { count: recap.gamesPlayed }) },
-    { key: "completed", label: t("insights.recap.gamesCompleted"), value: t("insights.recap.gamesValue", { count: recap.gamesCompleted }), hint: t("insights.recap.openCompleted") },
-    { key: "added", label: t("insights.recap.gamesAdded"), value: t("insights.recap.gamesValue", { count: recap.gamesAdded }) },
-    { key: "days", label: t("insights.recap.activeDays"), value: t("insights.recap.daysValue", { count: recap.activeDays }) },
-    { key: "longest", label: t("insights.recap.longest"), value: duration(recap.longestSessionSeconds) },
+    { key: "seconds", label: t("insights.recap.seconds"), value: duration(shownSeconds) },
+    { key: "sessions", label: t("insights.recap.sessions"), value: t("insights.recap.sessionsValue", { count: shownSessions }) },
+    { key: "played", label: t("insights.recap.gamesPlayed"), value: t("insights.recap.gamesValue", { count: shownPlayed }) },
+    { key: "completed", label: t("insights.recap.gamesCompleted"), value: t("insights.recap.gamesValue", { count: shownCompleted }), hint: t("insights.recap.openCompleted") },
+    { key: "added", label: t("insights.recap.gamesAdded"), value: t("insights.recap.gamesValue", { count: shownAdded }) },
+    { key: "days", label: t("insights.recap.activeDays"), value: t("insights.recap.daysValue", { count: shownDays }) },
+    { key: "longest", label: t("insights.recap.longest"), value: duration(shownLongest) },
   ];
   return (
     <div className="space-y-4">
@@ -371,7 +381,16 @@ function RecapBody({ recap }: { recap: Recap }) {
           ) : null}
         </p>
       ) : (
-        <p className="text-xs text-muted-foreground">{t("insights.recap.empty")}</p>
+        <EmptyState
+          compact
+          icon="chart"
+          title={t("insights.recap.empty")}
+          action={
+            <Button asChild size="sm" variant="outline">
+              <Link to="/library">{t("nav.library")}</Link>
+            </Button>
+          }
+        />
       )}
     </div>
   );
@@ -430,6 +449,9 @@ export default function InsightsPage() {
 
   const goalValue = goalDraft ?? (streak?.goalMinutes ? String(streak.goalMinutes) : "");
   const progress = streak ? goalProgress(streak.todaySeconds, streak.goalMinutes) : null;
+  const shownTodaySeconds = useCountUp(streak?.todaySeconds ?? 0);
+  const shownStreakCurrent = useCountUp(streak?.current ?? 0);
+  const shownGoalPercent = useCountUp(progress === null ? 0 : Math.round(progress * 100));
   /** 有数据但一天都没玩过：空态，不是错误。 */
   const streakEmpty = streak ? streak.best === 0 && streak.activeDays === 0 && streak.todaySeconds === 0 : false;
 
@@ -551,7 +573,7 @@ export default function InsightsPage() {
               <div className="grid min-w-0 flex-1 gap-3 sm:grid-cols-3">
                 <Metric
                   label="今日时长"
-                  value={duration(streak.todaySeconds)}
+                  value={duration(shownTodaySeconds)}
                   detail={streak.goalMinutes <= 0
                     ? (streak.todaySeconds > 0 ? "未设目标" : "今天还没开始")
                     : streak.todaySeconds >= streak.goalMinutes * 60
@@ -560,12 +582,12 @@ export default function InsightsPage() {
                 />
                 <Metric
                   label="连续天数"
-                  value={`${streak.current} 天`}
+                  value={`${shownStreakCurrent} 天`}
                   detail={`最长 ${streak.best} 天 · 累计 ${streak.activeDays} 天`}
                 />
                 <Metric
                   label="目标完成度"
-                  value={progress === null ? "未设目标" : `${Math.round(progress * 100)}%`}
+                  value={progress === null ? "未设目标" : `${shownGoalPercent}%`}
                   detail={streak.goalMinutes > 0
                     ? `目标 ${minutesLabel(streak.goalMinutes)}（${streak.goalMinutes} 分钟）`
                     : "点「调整目标」设定"}
@@ -577,9 +599,17 @@ export default function InsightsPage() {
             </div>
 
             {streakEmpty ? (
-              <p className="text-xs text-muted-foreground">
-                还没有游玩记录。玩一部之后，今日时长和连续天数会出现在这里。
-              </p>
+              <EmptyState
+                compact
+                icon="clock"
+                title="还没有游玩记录"
+                description="启动任意一部作品后，今日时长与连续天数会自动记录在这里。"
+                action={
+                  <Button asChild size="sm" variant="outline">
+                    <Link to="/library">前往游戏库</Link>
+                  </Button>
+                }
+              />
             ) : streak.since ? (
               <p className="text-xs text-muted-foreground">
                 {streakSummary(streak.current, streak.todaySeconds)}，本轮开始于 {streak.since}。

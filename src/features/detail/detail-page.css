@@ -78,7 +78,7 @@
 .detail-stats dd { font-size: clamp(15px,1.7cqw,22px); line-height: 1.3; margin-top: 5px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .detail-stats > div:nth-child(2) svg { color: #e99a2a; }
 .detail-actions { min-width: 0; display: flex; align-self: start; align-items: center; flex-wrap: wrap; gap: 9px; }
-.detail-actions > .detail-primary { min-width: 126px; }
+.detail-actions .detail-primary { min-width: 126px; }
 .detail-cover-menu summary { cursor: pointer; font-size: 12px; padding: 8px; border-radius: 8px; color: var(--detail-ink); }
 .detail-cover-menu summary::-webkit-details-marker { display: none; }
 .detail-cover-menu summary:hover { background: var(--detail-tint); }

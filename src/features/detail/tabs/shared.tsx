@@ -8,7 +8,7 @@ import { useTranslate } from "@/lib/i18n";
 
 import { Button } from '@/components/ui/button';
 
-export const detailTabs = ['info', 'guide', 'routes', 'history', 'files', 'patches', 'saves', 'tags', 'media'] as const;
+export const detailTabs = ['info', 'screenshots', 'guide', 'routes', 'history', 'files', 'patches', 'saves', 'tags', 'media'] as const;
 
 export type DetailTab = (typeof detailTabs)[number];
 

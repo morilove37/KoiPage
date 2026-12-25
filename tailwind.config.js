@@ -96,9 +96,24 @@ export default {
           from: { opacity: "0" },
           to: { opacity: "1" },
         },
+        /** Scrim fade-out for closing dialogs. */
+        "fade-out": {
+          from: { opacity: "1" },
+          to: { opacity: "0" },
+        },
         /** Dialog panel: fade + small scale-up (never from 0 — that reads as a pop). */
         "dialog-in": {
           from: { opacity: "0", transform: "translateY(3px) scale(0.985)" },
+          to: { opacity: "1", transform: "none" },
+        },
+        /** Dialog panel exit: symmetric fade + gentle shrink. */
+        "dialog-out": {
+          from: { opacity: "1", transform: "none" },
+          to: { opacity: "0", transform: "translateY(3px) scale(0.985)" },
+        },
+        /** Themed tooltip bubble entrance. */
+        "tooltip-in": {
+          from: { opacity: "0", transform: "scale(0.96)" },
           to: { opacity: "1", transform: "none" },
         },
         /** Skeleton sweep: background-position travels across the element. */
@@ -126,7 +141,10 @@ export default {
       },
       animation: {
         "fade-in": "fade-in 160ms ease-out both",
+        "fade-out": "fade-out 140ms ease-in both",
         "dialog-in": "dialog-in 160ms cubic-bezier(0.22, 1, 0.36, 1) backwards",
+        "dialog-out": "dialog-out 140ms cubic-bezier(0.4, 0, 1, 1) both",
+        "tooltip-in": "tooltip-in 120ms cubic-bezier(0.22, 1, 0.36, 1) both",
         shimmer: "shimmer 1.6s ease-in-out infinite",
         "progress-slide": "progress-slide 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite",
         "blob-a": "blob-drift-a 22s ease-in-out infinite",

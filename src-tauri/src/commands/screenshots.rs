@@ -36,6 +36,25 @@ pub struct GameScreenshot {
     pub created_at: String,
 }
 
+#[derive(Clone, Debug, Serialize, PartialEq, Eq, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct GameScreenshotWithGame {
+    pub id: i64,
+    pub game_id: i64,
+    pub game_title: String,
+    pub file_path: String,
+    pub caption: String,
+    pub spoiler: bool,
+    pub created_at: String,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenshotsFeed {
+    pub total: i64,
+    pub items: Vec<GameScreenshotWithGame>,
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ScreenshotCapturedEvent {
@@ -588,6 +607,65 @@ pub async fn screenshots_list(app: AppHandle, game_id: i64) -> CmdResult<Vec<Gam
     Ok(rows)
 }
 
+pub(crate) async fn fetch_screenshots_feed(
+    db: &Pool<Sqlite>,
+    limit: Option<i64>,
+    mode: Option<&str>,
+) -> CmdResult<ScreenshotsFeed> {
+    let limit = limit.unwrap_or(12).clamp(1, 60);
+    let random = mode.is_some_and(|m| m.eq_ignore_ascii_case("random"));
+
+    let total: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)
+         FROM game_screenshots s
+         INNER JOIN games g ON g.id = s.game_id",
+    )
+    .fetch_one(db)
+    .await?;
+
+    if total == 0 {
+        return Ok(ScreenshotsFeed {
+            total: 0,
+            items: Vec::new(),
+        });
+    }
+
+    let sql = if random {
+        "SELECT s.id, s.game_id, g.title AS game_title, s.file_path, s.caption, s.spoiler, s.created_at
+         FROM game_screenshots s
+         INNER JOIN games g ON g.id = s.game_id
+         ORDER BY RANDOM()
+         LIMIT ?"
+    } else {
+        "SELECT s.id, s.game_id, g.title AS game_title, s.file_path, s.caption, s.spoiler, s.created_at
+         FROM game_screenshots s
+         INNER JOIN games g ON g.id = s.game_id
+         ORDER BY s.created_at DESC, s.id DESC
+         LIMIT ?"
+    };
+
+    let items: Vec<GameScreenshotWithGame> = sqlx::query_as(sql)
+        .bind(limit)
+        .fetch_all(db)
+        .await?;
+
+    Ok(ScreenshotsFeed { total, items })
+}
+
+#[tauri::command]
+pub async fn screenshots_recent(
+    app: AppHandle,
+    limit: Option<i64>,
+    mode: Option<String>,
+) -> CmdResult<ScreenshotsFeed> {
+    let db = pool(&app).await?;
+    let feed = fetch_screenshots_feed(&db, limit, mode.as_deref()).await?;
+    if let Ok(root) = screenshots_root(&app) {
+        let _ = app.asset_protocol_scope().allow_directory(&root, true);
+    }
+    Ok(feed)
+}
+
 #[tauri::command]
 pub async fn screenshot_capture_now(
     app: AppHandle,
@@ -841,5 +919,67 @@ mod tests {
         .unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].id, inserted.id);
+    }
+
+    #[tokio::test]
+    async fn fetch_screenshots_feed_returns_empty_for_empty_db() {
+        let db = test_db().await;
+        let feed = fetch_screenshots_feed(&db, Some(12), Some("recent"))
+            .await
+            .unwrap();
+        assert_eq!(feed.total, 0);
+        assert!(feed.items.is_empty());
+    }
+
+    #[tokio::test]
+    async fn fetch_screenshots_feed_orders_recent_and_clamps_limit() {
+        let db = test_db().await;
+        sqlx::query(
+            "INSERT INTO games (id, title, install_path, created_at, updated_at)
+             VALUES
+               (1, 'First Game', 'E:\\Games\\First', '2026-01-01', '2026-01-01'),
+               (2, 'Second Game', 'E:\\Games\\Second', '2026-01-02', '2026-01-02')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+
+        sqlx::query(
+            "INSERT INTO game_screenshots (id, game_id, file_path, caption, spoiler, created_at)
+             VALUES
+               (10, 1, 'E:\\shots\\1.png', 'old', 0, '2026-01-01T10:00:00Z'),
+               (11, 2, 'E:\\shots\\2.png', 'mid', 1, '2026-01-02T10:00:00Z'),
+               (12, 1, 'E:\\shots\\3.png', 'new', 0, '2026-01-03T10:00:00Z')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let recent = fetch_screenshots_feed(&db, Some(2), Some("recent"))
+            .await
+            .unwrap();
+        assert_eq!(recent.total, 3);
+        assert_eq!(recent.items.len(), 2);
+        assert_eq!(recent.items[0].id, 12);
+        assert_eq!(recent.items[0].game_title, "First Game");
+        assert_eq!(recent.items[1].id, 11);
+        assert_eq!(recent.items[1].game_title, "Second Game");
+        assert!(recent.items[1].spoiler);
+
+        let random = fetch_screenshots_feed(&db, Some(2), Some("random"))
+            .await
+            .unwrap();
+        assert_eq!(random.total, 3);
+        assert_eq!(random.items.len(), 2);
+        for item in &random.items {
+            assert!([10, 11, 12].contains(&item.id));
+        }
+
+        let clamped_min = fetch_screenshots_feed(&db, Some(0), None)
+            .await
+            .unwrap();
+        assert_eq!(clamped_min.total, 3);
+        assert_eq!(clamped_min.items.len(), 1);
+        assert_eq!(clamped_min.items[0].id, 12);
     }
 }

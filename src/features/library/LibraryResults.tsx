@@ -62,6 +62,8 @@ export interface LibraryResultsProps {
   onRevealMore: () => void;
   /** 非空时标题里的命中字符高亮；由页面传入当前搜索词。 */
   searchNeedle?: string;
+  /** 双击卡片或列表行时直接启动游戏。 */
+  onLaunchGame?: (game: Game) => void;
 }
 
 /**
@@ -333,6 +335,7 @@ export function LibraryResults({
   revealSentinel,
   onRevealMore,
   searchNeedle = '',
+  onLaunchGame,
 }: LibraryResultsProps) {
   const t = useTranslate();
   const listRef = useRef<HTMLDivElement>(null);
@@ -456,6 +459,7 @@ export function LibraryResults({
                 dragEnabled={dragHintEnabled}
                 dragInteraction={legacyDrag ? legacyDrag(game.id) : undefined}
                 searchNeedle={searchNeedle}
+                onLaunchGame={onLaunchGame}
               />
             </div>
           ))}
@@ -501,6 +505,7 @@ export function LibraryResults({
                   dragEnabled={dragHintEnabled}
                   dragInteraction={legacyDrag ? legacyDrag(game.id) : undefined}
                   searchNeedle={searchNeedle}
+                  onLaunchGame={onLaunchGame}
                 />
               </div>
             ))}

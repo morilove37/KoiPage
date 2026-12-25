@@ -16,6 +16,10 @@ export default defineConfig(() => ({
     },
   },
 
+  optimizeDeps: {
+    entries: ["index.html"],
+  },
+
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //
   // 1. prevent Vite from obscuring rust errors
@@ -34,7 +38,14 @@ export default defineConfig(() => ({
       : undefined,
     watch: {
       // 3. tell Vite to ignore watching `src-tauri`
-      ignored: ["**/src-tauri/**"],
+      ignored: [
+        "**/src-tauri/**",
+        "**/.tmp/**",
+        "**/dist/**",
+        "**/server/**",
+        "**/cloudflare/**",
+        "**/supabase/**",
+      ],
     },
   },
 

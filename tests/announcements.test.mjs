@@ -89,3 +89,19 @@ test("the v0.8.6 announcement leads with the one-version email deadline and than
   assert.match(notes, /### 特别鸣谢[\s\S]*^- 夕一 —— 来源：爱发电$/m);
   assert.ok(!existsSync(new URL("./media/v0.8.6-comic.webp", notesFile)));
 });
+
+test("the v0.8.8 announcement declares that the next release deletes accounts without a bound email", () => {
+  const notesFile = new URL("../docs/releases/v0.8.8.md", import.meta.url);
+  const notes = readFileSync(notesFile, "utf8");
+  assert.ok(!/!\[[^\]]*\]\(/.test(notes), "The announcement must not embed comic images");
+  const blocks = notes.trim().split(/\r?\n\s*\r?\n/);
+  assert.equal(blocks[0], "## 恋页 KoiPage v0.8.8");
+  // The declaration is a blockquote so the dialog renders it as a highlighted callout.
+  const warning = blocks[1].split(/\r?\n/);
+  assert.ok(warning.length >= 2 && warning.every(line => /^>\s?/.test(line)), "The declaration must be a blockquote callout");
+  assert.match(warning[0], /下次发布新版本将注销所有未绑定邮箱的账号/);
+  assert.ok(!/一个版本后|两个版本/.test(notes), "The reminder must say the next release deletes the accounts");
+  const firstHeading = blocks.findIndex(block => block.startsWith("### "));
+  assert.ok(blocks.indexOf(blocks[1]) < firstHeading);
+  assert.ok(!existsSync(new URL("./media/v0.8.8-comic.webp", notesFile)));
+});

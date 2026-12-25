@@ -11,6 +11,7 @@ export interface PaletteItem {
   id: string;
   label: string;
   hint?: string;
+  shortcut?: string;
   keywords?: string;
   kind: 'game' | 'page' | 'action';
   run: () => void;
@@ -120,6 +121,7 @@ export interface PaletteActionSpec {
   id: string;
   label: string;
   hint?: string;
+  shortcut?: string;
   keywords?: string;
   run: () => void;
 }
@@ -129,6 +131,7 @@ export function actionToPaletteItem(spec: PaletteActionSpec): PaletteItem {
     id: spec.id,
     label: spec.label,
     hint: spec.hint,
+    shortcut: spec.shortcut,
     keywords: spec.keywords,
     kind: 'action',
     run: spec.run,
@@ -138,6 +141,7 @@ export function actionToPaletteItem(spec: PaletteActionSpec): PaletteItem {
 export interface PalettePage {
   path: string;
   label: string;
+  shortcut?: string;
 }
 
 /** 侧边栏的九个一级页面，与 routes/pages.tsx 保持一致。 */
@@ -153,11 +157,12 @@ export const PALETTE_PAGES: readonly PalettePage[] = [
   { path: '/settings', get label() { return currentTranslate("nav.settings"); } },
 ];
 
-export function pageToPaletteItem(page: PalettePage, onNavigate: (path: string) => void): PaletteItem {
+export function pageToPaletteItem(page: PalettePage, onNavigate: (path: string) => void, shortcut?: string): PaletteItem {
   return {
     id: `page:${page.path}`,
     label: page.label,
     hint: page.path,
+    shortcut: shortcut ?? page.shortcut,
     kind: 'page',
     run: () => onNavigate(page.path),
   };

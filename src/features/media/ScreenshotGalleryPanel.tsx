@@ -30,6 +30,7 @@ export interface GameScreenshot {
 
 export interface ScreenshotGalleryPanelProps {
   gameId: number;
+  onChanged?: () => void;
 }
 
 function formatShotTime(iso: string): string {
@@ -46,10 +47,12 @@ function formatShotTime(iso: string): string {
 
 const GALLERY_BATCH_SIZE = 48;
 
-export function ScreenshotGalleryPanel({ gameId }: ScreenshotGalleryPanelProps) {
+export function ScreenshotGalleryPanel({ gameId, onChanged }: ScreenshotGalleryPanelProps) {
   const t = useTranslate();
   const toast = useToast();
   const safeScreenshots = useAppStore((state) => state.safeMode.enabled && state.safeMode.blurScreenshots);
+  const onChangedRef = useRef(onChanged);
+  onChangedRef.current = onChanged;
   const [shots, setShots] = useState<GameScreenshot[]>([]);
   const [visibleCount, setVisibleCount] = useState(GALLERY_BATCH_SIZE);
   const [loading, setLoading] = useState(true);
@@ -105,6 +108,7 @@ export function ScreenshotGalleryPanel({ gameId }: ScreenshotGalleryPanelProps) 
     let unlisten: (() => void) | undefined;
     void listen<{ gameId: number }>('screenshot-captured', ({ payload }) => {
       if (alive && payload.gameId === gameId) {
+        onChangedRef.current?.();
         void reload();
       }
     }).then((stop) => {
@@ -141,6 +145,7 @@ export function ScreenshotGalleryPanel({ gameId }: ScreenshotGalleryPanelProps) 
       await initDatabase();
       const imported = await invoke<GameScreenshot[]>('screenshot_import', { gameId, paths });
       toast(t("screenshotGallery.importedScreenshots", { count: imported.length }));
+      onChangedRef.current?.();
       await reload();
     } catch (cause) {
       setError(errorMessage(cause));
@@ -157,6 +162,7 @@ export function ScreenshotGalleryPanel({ gameId }: ScreenshotGalleryPanelProps) 
       await initDatabase();
       await invoke<GameScreenshot>('screenshot_capture_now', { gameId });
       toast(t("screenshotGallery.savedAScreenshotOfTheActive"));
+      onChangedRef.current?.();
       await reload();
     } catch (cause) {
       setError(errorMessage(cause));
@@ -285,6 +291,7 @@ export function ScreenshotGalleryPanel({ gameId }: ScreenshotGalleryPanelProps) 
       await invoke<boolean>('screenshot_delete', { id: target.id });
       setShots((prev) => prev.filter((item) => item.id !== target.id));
       if (activeShot?.id === target.id) setActiveShot(null);
+      onChangedRef.current?.();
       toast(t("screenshotGallery.screenshotDeleted"));
     } catch (cause) {
       setError(errorMessage(cause));

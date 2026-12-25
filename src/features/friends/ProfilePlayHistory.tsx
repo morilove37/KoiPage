@@ -2,6 +2,7 @@ import { formatDateTime } from "../../lib/date-format.ts";
 import {useMemo,useRef,useState} from 'react';
 import {Button} from '@/components/ui/button';
 import {GeometryIcon} from '@/components/ui/geometry-icon';
+import {SkeletonRows} from '@/components/ui/skeleton';
 import {cn} from '@/lib/utils';
 import {formatPlayTime} from '@/types/game';
 import {groupHistory,historyCoverSource} from './model';
@@ -32,7 +33,7 @@ export function ProfilePlayHistory({history,error,games,isSelf,onRetry}:{history
         </span>
       </button>
     </h2>
-    {error?<div className="space-y-2 px-4 py-4 text-xs"><p role="alert" className="text-destructive">{error}</p><Button size="sm" variant="outline" onClick={onRetry}>重试游玩记录</Button></div>:!history?<p role="status" className="px-4 py-5 text-xs text-muted-foreground">正在读取游玩记录…</p>:!history.enabled?<p className="p-6 text-center text-sm leading-relaxed text-muted-foreground">{isSelf?'你尚未开启游玩记录展示。可在好友页的「游玩状态与隐私」中开启「向好友分享最近游玩记录」。':'对方未开启游玩记录展示。'}</p>:!groups.length?<p className="px-4 py-7 text-center text-sm text-muted-foreground">最近 7 天没有游玩记录。</p>:null}
+    {error?<div className="space-y-2 px-4 py-4 text-xs"><p role="alert" className="text-destructive">{error}</p><Button size="sm" variant="outline" onClick={onRetry}>重试游玩记录</Button></div>:!history?<div role="status" aria-busy="true" className="px-2 py-2"><span className="sr-only">正在读取游玩记录…</span><SkeletonRows count={3} /></div>:!history.enabled?<p className="p-6 text-center text-sm leading-relaxed text-muted-foreground">{isSelf?'你尚未开启游玩记录展示。可在好友页的「游玩状态与隐私」中开启「向好友分享最近游玩记录」。':'对方未开启游玩记录展示。'}</p>:!groups.length?<p className="px-4 py-7 text-center text-sm text-muted-foreground">最近 7 天没有游玩记录。</p>:null}
     <div id="friend-history-expanded">
       {!error&&history?.enabled&&groups.length>0?<div role={expanded?'region':undefined} tabIndex={expanded?0:undefined} aria-label={expanded?'全部游玩记录':undefined}
         className={cn(expanded&&'max-h-96 overflow-y-auto overscroll-contain focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring')}>

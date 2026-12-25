@@ -190,3 +190,15 @@ test("actionToPaletteItem 与 keywords 搜索支持", () => {
   act.run();
   assert.deepEqual(ran, ["ok"]);
 });
+
+test("pageToPaletteItem 与 actionToPaletteItem 透传 shortcut 字段", () => {
+  const page = pageToPaletteItem({ path: "/home", label: "首页" }, () => {}, "Alt+1");
+  assert.equal(page.shortcut, "Alt+1");
+  const action = actionToPaletteItem({
+    id: "action:help",
+    label: "快捷键一览",
+    shortcut: "?",
+    run: () => {},
+  });
+  assert.equal(action.shortcut, "?");
+});

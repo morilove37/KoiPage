@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { CoverImage } from "@/components/ui/cover-image";
 import { Dialog } from "@/components/ui/dialog";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
 import { LabeledSelect } from "@/components/ui/select";
 import { errorMessage } from "@/features/io/io";
@@ -140,7 +141,18 @@ export default function ShareDialog({ games, onClose }: { games: Game[]; onClose
                     <label className="flex cursor-pointer items-center gap-1.5"><input type="checkbox" aria-label={`替换封面 ${game.title}`} disabled={hidden.has(game.id)} checked={replaced.has(game.id)} onChange={() => toggle(game.id, setReplaced)} className="accent-primary" />换封面</label>
                   </div>
                 </div>
-              )) : <p className="p-4 text-xs text-muted-foreground">{played.length ? "没有匹配的游玩作品。" : "还没有游玩过的作品。启动游戏或在详情中记录游玩状态后再来分享。"}</p>}
+              )) : (
+                <EmptyState
+                  compact
+                  className="m-2 border-0"
+                  icon={played.length ? "search" : "library"}
+                  title={played.length ? "没有匹配的游玩作品" : "还没有游玩过的作品"}
+                  description={played.length ? "试试其他关键词，或清空搜索查看全部作品。" : "启动游戏或在详情页记录游玩状态后再来生成分享卡片。"}
+                  action={played.length && search.trim() ? (
+                    <Button size="sm" variant="outline" onClick={() => setSearch("")}>清空搜索</Button>
+                  ) : null}
+                />
+              )}
             </div>
           </fieldset>
           <p className="text-[11px] leading-relaxed text-muted-foreground">链接由 beacon.host 匿名公开托管 24 小时，拿到链接的人可查看全部分享图。仅点击生成链接时上传图片；服务有发布频率限制。</p>

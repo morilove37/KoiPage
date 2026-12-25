@@ -41,6 +41,7 @@ import { RecentPlayHistory } from "./RecentPlayHistory";
 import { MonthSnapshotCard, ResumeCard, ReviveCard, WeeklyGoalCard, useHomeSessions } from "./HomeInsightCards";
 import { BirthdayCard } from "@/features/birthdays/BirthdayCard";
 import { FriendPicksCard } from "./FriendPicksCard";
+import { ScreenshotsCard } from "./ScreenshotsCard";
 import { refreshQueuedGameIds, useQueuedGameIds } from "@/features/backlog/queue-store";
 import { homeCards, homeCardPreferencesKey, readHiddenHomeCards } from "./card-preferences";
 import type { HomeCardId } from "./card-preferences";
@@ -61,6 +62,7 @@ const HOME_CARD_KEYS: Record<HomeCardId, string> = {
   upNext: "home.cardUpNext",
   recent: "home.cardRecent",
   statistics: "home.cardStatistics",
+  screenshots: "home.cardScreenshots",
   friends: "home.cardFriends",
   birthdays: "home.cardBirthdays",
   waiting: "home.cardWaiting",
@@ -391,6 +393,7 @@ export default function HomePage() {
   const error = useLibraryDataStore(state => state.error);
   const dataRevision = useLibraryDataStore(state => state.revision);
   const [friendRefresh, setFriendRefresh] = useState(0);
+  const [screenshotRefresh, setScreenshotRefresh] = useState(0);
   const [dragging, setDragging] = useState(false);
   const [customizing, setCustomizing] = useState(false);
   const [recommendOpen, setRecommendOpen] = useState(false);
@@ -527,6 +530,7 @@ export default function HomePage() {
     snapshot: <MonthSnapshotCard games={games} tags={tags} links={links} sessions={insightSessions.sessions} now={insightSessions.now} />,
     recent: <RecentPlayHistory games={games} refreshKey={sessionKey} />,
     statistics: <PlayTimeChart games={games} refreshKey={sessionKey} overviewData={insightSessions} />,
+    screenshots: <ScreenshotsCard games={games} refreshKey={dataRevision + screenshotRefresh} />,
     resume: <ResumeCard games={games} />,
     revive: <ReviveCard games={games} />,
     progress: <LibraryProgress counts={statusCounts} />,
@@ -551,6 +555,7 @@ export default function HomePage() {
           <Button variant="outline" aria-haspopup="dialog" onClick={() => setCustomizing(true)}><GeometryIcon name="settings" />{t("home.customize")}</Button>
           <Button variant="outline" loading={loading || refreshing} onClick={() => {
             void refreshLibraryData();
+            setScreenshotRefresh(key => key + 1);
             if (!soloMode) setFriendRefresh(key => key + 1);
           }}>{t("common.refresh")}</Button>
           <Button disabled={loading || games.length === 0} onClick={() => setRecommendOpen(true)}>{t("home.random")} <span aria-hidden="true">↗</span></Button>
@@ -611,8 +616,8 @@ export default function HomePage() {
 
       {(overview.total > 0 || games.length > 0) && sorting.order.slice(4).some(visible) ? (
         <div className="home-panels">
-          <div className="home-column">{sorting.order.slice(4, 8).map(renderPanel)}</div>
-          <div className="home-column">{sorting.order.slice(8).map(renderPanel)}</div>
+          <div className="home-column">{sorting.order.slice(4, 9).map(renderPanel)}</div>
+          <div className="home-column">{sorting.order.slice(9).map(renderPanel)}</div>
         </div>
       ) : null}
       {hiddenCards.length === homeCards.length ? <EmptyState title={t("home.allHidden")}

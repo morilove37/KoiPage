@@ -1107,6 +1107,17 @@ main:has(.section-page-header) {
     transform: none !important;
   }
 
+  .animate-fade-out,
+  .animate-dialog-out {
+    animation: fade-out 90ms ease-out both !important;
+    transform: none !important;
+  }
+
+  .animate-tooltip-in {
+    animation: fade-in 80ms ease-out both !important;
+    transform: none !important;
+  }
+
   .lift:hover,
   .lift:active,
   .tap:active:not(:disabled) {
@@ -1900,4 +1911,13 @@ html[data-motion-paused="true"] .lg-blobs { opacity: 0.86; }
       interactivity: inert;
     }
   }
+}
+
+/* Covers that had to be fetched ease in; cached covers never replay this. */
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes cover-reveal {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+  img[data-cover-reveal] { animation: cover-reveal 280ms var(--ease-out-expo) both; }
 }

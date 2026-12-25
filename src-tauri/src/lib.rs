@@ -264,6 +264,7 @@ pub fn run() {
         commands::screenshots::screenshot_hotkey_get,
         commands::screenshots::screenshot_hotkey_set,
         commands::screenshots::screenshots_list,
+        commands::screenshots::screenshots_recent,
         commands::screenshots::screenshot_capture_now,
         commands::screenshots::screenshot_import,
         commands::screenshots::screenshot_update,

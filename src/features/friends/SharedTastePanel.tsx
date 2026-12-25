@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { CoverImage } from '@/components/ui/cover-image';
+import { EmptyState } from '@/components/ui/empty-state';
 import { Badge } from '@/components/ui/badge';
 import { GAME_STATUS_LABELS, formatPlayTime } from '@/types/game';
 import type { GameStatus } from '@/types/game';
@@ -72,7 +73,14 @@ export function SharedTastePanel({ target, initialPage }: { target: string; init
           <Button size="sm" variant="outline" onClick={() => { setResult('loading'); setAttempt(value => value + 1); }}>重试</Button>
         </div>
       ) : null}
-      {Array.isArray(result) && !rows.length ? <p className="text-sm text-muted-foreground">你们的收藏里还没有相同的作品。</p> : null}
+      {Array.isArray(result) && !rows.length ? (
+        <EmptyState
+          compact
+          icon="friends"
+          title="还没有共同收藏的作品"
+          description="你们的公开游戏库中暂未出现重复条目。"
+        />
+      ) : null}
       {rows.length > 0 ? (
         <ul id={listId} className="grid gap-3 sm:grid-cols-2">
           {(expanded ? rows : rows.slice(0, previewSize)).map(game => (

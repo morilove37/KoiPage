@@ -1,7 +1,7 @@
 import type { SVGProps } from "react";
 import { cn } from "@/lib/utils";
 
-export type GeometryIconName = "mail" | "search" | "assistant" | "home" | "library" | "folder" | "tools" | "tags" | "friends" | "settings" | "clock" | "play" | "pause" | "music" | "skip-prev" | "skip-next" | "repeat" | "volume" | "check" | "bookmark" | "calendar" | "chart" | "stop" | "history" | "cake" | "heart" | "arrow-left" | "arrow-up" | "close";
+export type GeometryIconName = "mail" | "search" | "assistant" | "home" | "library" | "folder" | "tools" | "tags" | "friends" | "settings" | "clock" | "play" | "pause" | "music" | "image" | "skip-prev" | "skip-next" | "repeat" | "volume" | "check" | "bookmark" | "calendar" | "chart" | "stop" | "history" | "cake" | "heart" | "arrow-left" | "arrow-up" | "close";
 
 /** Small geometric glyphs share the text color and a consistent 24px grid. */
 export function GeometryIcon({ name, className, ...props }: SVGProps<SVGSVGElement> & { name: GeometryIconName }) {
@@ -24,6 +24,7 @@ export function GeometryIcon({ name, className, ...props }: SVGProps<SVGSVGEleme
       {name === "play" ? <><path d="m8 4 12 8-12 8Z" /><path d="m8 4 12 8-12 8Z" fill="currentColor" opacity=".14" stroke="none" /><path d="M4 5v14" opacity=".5" /></> : null}
       {name === "pause" ? <><path d="M8 5v14M16 5v14" strokeWidth="3" /></> : null}
       {name === "music" ? <><path d="M10 17V5l11-2v12M10 8l11-2" /><ellipse cx="7" cy="17.5" rx="3" ry="2.5" /><ellipse cx="18" cy="15.5" rx="3" ry="2.5" /></> : null}
+      {name === "image" ? <><rect x="3" y="5" width="18" height="14" rx="2.5" /><circle cx="8.5" cy="10" r="1.5" /><path d="m21 15-4.5-4.5-5.5 5.5-2.5-2.5L3 18" /><path d="m21 15-4.5-4.5-5.5 5.5-2.5-2.5L3 18v1h18Z" fill="currentColor" opacity=".14" stroke="none" /></> : null}
       {name === "skip-prev" ? <><path d="M5 5v14m14-14L8 12l11 7Z" /></> : null}
       {name === "skip-next" ? <><path d="M19 5v14M5 5l11 7-11 7Z" /></> : null}
       {name === "repeat" ? <path d="m17 2 4 4-4 4m4-4H7a4 4 0 0 0-4 4m4 12-4-4 4-4m-4 4h14a4 4 0 0 0 4-4" /> : null}

@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { useTranslate } from "@/lib/i18n";
 import { Button } from '@/components/ui/button';
 import { GeometryIcon } from '@/components/ui/geometry-icon';
+import { Tooltip } from '@/components/ui/tooltip';
 import { getGlassPortalTarget } from '@/components/ui/glass-theme';
 import { PageHeader } from '@/components/ui/page-header';
 import { cn } from '@/lib/utils';
@@ -183,12 +184,16 @@ export function LibraryHeader({
             selectMode ? (
               <Button variant="outline" onClick={onExitSelectMode}>{t("libraryHeader.exitMultiSelect")} </Button>
             ) : (
-              <Button
-                variant="outline"
-                onClick={onEnterSelectMode}
-                disabled={visibleCount === 0}
-                title={visibleCount === 0 ? t("libraryHeader.noGamesAvailableToSelect") : t("libraryHeader.enterMultiSelectForBulkActions")}
-              >{t("libraryHeader.multiSelect")} </Button>
+              <Tooltip
+                content={visibleCount === 0 ? t("libraryHeader.noGamesAvailableToSelect") : t("libraryHeader.enterMultiSelectForBulkActions")}
+                side="bottom"
+              >
+                <Button
+                  variant="outline"
+                  onClick={onEnterSelectMode}
+                  disabled={visibleCount === 0}
+                >{t("libraryHeader.multiSelect")} </Button>
+              </Tooltip>
             )
           ) : null}
 
@@ -199,27 +204,28 @@ export function LibraryHeader({
               </svg>{t("libraryEmptyState.addGame")} </Button>
           ) : null}
 
-          <Button
-            ref={triggerRef}
-            type="button"
-            variant="outline"
-            size="icon"
-            aria-haspopup="menu"
-            aria-expanded={menuOpen}
-            aria-controls="library-header-more-menu"
-            aria-label={t("detailHeader.moreActions")}
-            title={t("detailHeader.moreActions")}
-            className="w-10 rounded-xl text-sm font-semibold"
-            onClick={() => {
-              if (menuOpen) closeMenu();
-              else {
-                setMenuOpen(true);
-                setMenuPosition(null);
-              }
-            }}
-          >
+          <Tooltip content={t("detailHeader.moreActions")} side="bottom">
+            <Button
+              ref={triggerRef}
+              type="button"
+              variant="outline"
+              size="icon"
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              aria-controls="library-header-more-menu"
+              aria-label={t("detailHeader.moreActions")}
+              className="w-10 rounded-xl text-sm font-semibold"
+              onClick={() => {
+                if (menuOpen) closeMenu();
+                else {
+                  setMenuOpen(true);
+                  setMenuPosition(null);
+                }
+              }}
+            >
             ···
           </Button>
+          </Tooltip>
         </>
       }
     >

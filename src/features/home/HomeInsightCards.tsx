@@ -9,6 +9,7 @@ import { zhCollator } from "@/lib/collator";
 import { formatDateTime } from "@/lib/date-format";
 import { useTranslate } from "@/lib/i18n";
 import { useLocalizedTags } from "@/lib/localization";
+import { useCountUp } from "@/lib/use-count-up";
 import type { Game, PlaySession, Tag } from "@/types/game";
 import { buildPlayTimeSummary, formatPlayDuration, homeSessionsWindow } from "./play-time";
 
@@ -90,6 +91,7 @@ export function WeeklyGoalCard({ sessions, now }: { sessions: readonly PlaySessi
   const week = useMemo(() => buildPlayTimeSummary(sessions, now).week, [sessions, now]);
   const streak = useMemo(() => streakOf(sessions, now), [sessions, now]);
   const goalSeconds = goalHours * 3600;
+  const shownSeconds = useCountUp(week.totalSeconds);
   const ratio = Math.min(1, week.totalSeconds / goalSeconds);
   const reached = week.totalSeconds >= goalSeconds;
   const change = (delta: number) => {
@@ -109,7 +111,7 @@ export function WeeklyGoalCard({ sessions, now }: { sessions: readonly PlaySessi
       </h2>
       <div className="px-4 py-4">
         <div className="flex items-baseline justify-between gap-3">
-          <strong className="text-2xl font-bold tabular-nums tracking-tight">{formatPlayDuration(week.totalSeconds)}</strong>
+          <strong className="text-2xl font-bold tabular-nums tracking-tight">{formatPlayDuration(shownSeconds)}</strong>
           <span className="text-xs text-muted-foreground">
             {reached ? t("home.goalReached") : t("home.goalLeft", { count: formatPlayDuration(goalSeconds - week.totalSeconds) })}
           </span>

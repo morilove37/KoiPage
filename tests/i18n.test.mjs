@@ -289,3 +289,12 @@ test("currentTranslate follows the store and is not a hook", () => {
   assert.equal(i18n.currentTranslate("nav.home"), "Home");
   assert.equal(i18n.currentTranslate("missing.key"), "missing.key");
 });
+
+test("the account security warning declares that the next release deletes accounts without a bound email", () => {
+  assert.equal(i18n.translate("zh-CN", "friends.emailUnboundWarningTitle"), "下次发布新版本将注销所有未绑定邮箱的账号");
+  assert.match(i18n.translate("zh-CN", "friends.emailUnboundWarning"), /请立即绑定邮箱/);
+  assert.ok(!i18n.translate("zh-CN", "friends.emailUnboundWarningTitle").includes("一个版本后"));
+  assert.match(i18n.translate("en", "friends.emailUnboundWarningTitle"), /next release/i);
+  assert.match(i18n.translate("en", "friends.emailUnboundWarningTitle"), /without a bound email/i);
+  assert.match(i18n.translate("en", "friends.emailUnboundWarning"), /Bind an email now/i);
+});

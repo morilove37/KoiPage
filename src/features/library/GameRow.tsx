@@ -61,6 +61,8 @@ export interface GameRowProps {
   highlightTagIds?: readonly number[];
   /** 当前搜索词。非空时标题里命中的字符会被标出来。 */
   searchNeedle?: string;
+  /** 双击行时直接启动游戏；未传时保持单击直接进入详情。 */
+  onLaunchGame?: (game: Game) => void;
 }
 
 /** Formats an ISO8601 timestamp for the "last played" column. */
@@ -107,14 +109,23 @@ export const GameRow = memo(function GameRow({
   onTagClick,
   highlightTagIds,
   searchNeedle = "",
+  onLaunchGame,
 }: GameRowProps) {
   const t = useTranslate();
   const statusLabel = useStatusLabel();
   const favorite = isFavorite(game);
   const [starPop, setStarPop] = useState(false);
   const starPopTimer = useRef<number | null>(null);
+  const clickTimer = useRef<number | null>(null);
+  const cancelPendingClick = () => {
+    if (clickTimer.current !== null) {
+      window.clearTimeout(clickTimer.current);
+      clickTimer.current = null;
+    }
+  };
   useEffect(() => () => {
     if (starPopTimer.current !== null) window.clearTimeout(starPopTimer.current);
+    if (clickTimer.current !== null) window.clearTimeout(clickTimer.current);
   }, []);
   const { archived } = useGameInstallation(game.id);
   const navigate = useNavigate();
@@ -139,11 +150,33 @@ export const GameRow = memo(function GameRow({
    * 拖动结束时 `dragInteraction.onClickCapture` 已经 preventDefault + stopPropagation，
    * 所以拖完松手也不会误进详情。
    */
+  const scheduleOpenDetail = () => {
+    cancelPendingClick();
+    clickTimer.current = window.setTimeout(() => {
+      clickTimer.current = null;
+      openGameDetail(game.id, navigate);
+    }, 210);
+  };
   const openFromRow = (event: ReactMouseEvent<HTMLDivElement>) => {
     if (selectable || event.defaultPrevented) return;
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     if ((event.target as Element).closest("a,button,input,select,textarea")) return;
-    openGameDetail(game.id, navigate);
+    if (!onLaunchGame) {
+      openGameDetail(game.id, navigate);
+      return;
+    }
+    if (event.detail >= 2) {
+      cancelPendingClick();
+      return;
+    }
+    scheduleOpenDetail();
+  };
+  const handleDoubleClick = (event: ReactMouseEvent<HTMLDivElement>) => {
+    if (selectable || !onLaunchGame || event.defaultPrevented) return;
+    if ((event.target as Element).closest("button,input,select,textarea")) return;
+    event.preventDefault();
+    cancelPendingClick();
+    onLaunchGame(game);
   };
 
   const titleBlock = (
@@ -153,7 +186,23 @@ export const GameRow = memo(function GameRow({
           to={selectable ? "#" : `/library/${game.id}`}
           onClick={(event) => {
             if (!selectable) {
-              openGameDetailFromLink(event, game.id, navigate);
+              if (!onLaunchGame) {
+                openGameDetailFromLink(event, game.id, navigate);
+                return;
+              }
+              if (!event.defaultPrevented && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+                event.preventDefault();
+                if (event.detail === 0) {
+                  cancelPendingClick();
+                  openGameDetail(game.id, navigate);
+                  return;
+                }
+                if (event.detail >= 2) {
+                  cancelPendingClick();
+                  return;
+                }
+                scheduleOpenDetail();
+              }
               return;
             }
             // Selecting must never navigate away mid-selection.
@@ -245,9 +294,14 @@ export const GameRow = memo(function GameRow({
       data-game-context-trigger={onOpenContextMenu ? '' : undefined}
       tabIndex={focused ? 0 : -1}
       onFocus={() => onFocusEntry?.(game.id)}
-      onContextMenu={event => onOpenContextMenu?.(game, event)}
+      onPointerDown={event => {
+        if (event.button !== 0) cancelPendingClick();
+        dragInteraction?.onPointerDown?.(event);
+      }}
+      onContextMenu={event => { cancelPendingClick(); onOpenContextMenu?.(game, event); }}
       onKeyDown={event => { if (isContextMenuKey(event)) onOpenContextMenu?.(game, event); }}
       onClick={openFromRow}
+      onDoubleClick={handleDoubleClick}
       className={cn(
         "flex items-start gap-3 border-b border-border px-3 py-2 text-sm outline-none transition-colors last:border-b-0 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/70",
         stacked ? "items-center" : "items-center",

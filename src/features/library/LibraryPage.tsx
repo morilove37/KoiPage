@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo } from 'react';
+import { lazy, Suspense, useCallback, useMemo, useRef } from 'react';
 import { PersistentToast, ToastNotice, useToast } from "@/components/Toast";
 import { useTranslate } from "@/lib/i18n";
 import { Button } from '@/components/ui/button';
@@ -18,6 +18,8 @@ import { BatchFolderDialog, DeleteGamesDialog, QuickTagEditDialog } from './Libr
 import { BacklogDisclosure } from '@/features/backlog/BacklogDisclosure';
 import { useLibraryPageState } from "./useLibraryPageState";
 import { LibraryQuickFilters } from "./LibraryQuickFilters";
+import { openGlobalShortcuts } from "@/features/search/shortcuts-event";
+import type { Game } from "@/types/game";
 import { useCreditsSyncStatus } from "./useCreditsSyncStatus";
 
 const ShareToFriendDialog = lazy(() =>
@@ -59,7 +61,7 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
     metadataEditGame, setMetadataEditGame, gridRef, changeFolderView, scanOpen, setScanOpen,
     pendingScanPaths, setPendingScanPaths, setImportNotice, backlogDrop, shareOpen, setShareOpen,
     shareToFriendGameId, setShareToFriendGameId,
-    keyboardHelp, setKeyboardHelp, filterBarRef, setFocusedId, folderCommands, reload, launcher,
+    filterBarRef, setFocusedId, folderCommands, reload, launcher,
     tagById, tagFilterOptions, t: translateTag, importQueue, societyFolders, developerNames, searchHistory,
     searchSuggestions, pickSuggestion, submitSearch, forgetSearchHistory, clearSearchHistory,
     statusFolders, childFolders, existingGameIds, folderStats, folderDrag, visibleGames,
@@ -81,6 +83,12 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
     () => (organizeDialog?.games ?? []).map((game) => ({ id: game.id, title: game.title, tagIds: tagsByGame.get(game.id) ?? [] })),
     [organizeDialog?.games, tagsByGame],
   );
+
+  const launchRef = useRef(launcher.launch);
+  launchRef.current = launcher.launch;
+  const handleLaunchGame = useCallback((game: Game) => {
+    void launchRef.current(game);
+  }, []);
 
   return (
     <div
@@ -110,7 +118,7 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
         onShare={() => setShareOpen(true)}
         onEnterSelectMode={() => setSelectMode(true)}
         onExitSelectMode={exitSelectMode}
-        onKeyboardHelp={() => setKeyboardHelp(true)}
+        onKeyboardHelp={() => openGlobalShortcuts()}
         onSyncCredits={() => {
           void creditsSync.syncAll(true)
             .then(() => toast(t("libraryHeader.syncPeopleStarted")))
@@ -318,6 +326,7 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
           onFocusEntry={setFocusedId}
           onOpenContextMenu={contextMenu.openContextMenu}
           onTagClick={toggleTagFilter}
+          onLaunchGame={handleLaunchGame}
           sortAreaProps={!folderPage ? manualOrder.areaProps : undefined}
           dragAreaProps={folderDrag.areaProps}
           highlightTagIds={highlightTagIds}
@@ -390,8 +399,6 @@ export default function LibraryPage({ folderPage = false }: { folderPage?: boole
         onBatchFinished={importQueue.handleBatchFinished}
         onCloseBatch={importQueue.closeBatch}
         onBatchManual={importQueue.handleBatchManual}
-        keyboardHelp={keyboardHelp}
-        onCloseKeyboardHelp={() => setKeyboardHelp(false)}
         confirmBulkDelete={confirmBulkDelete}
         selectedCount={selectedIds.size}
         selectedGames={selectedGames}

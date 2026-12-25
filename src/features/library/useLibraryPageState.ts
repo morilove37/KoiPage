@@ -12,6 +12,7 @@ import { useAppStore } from '@/store/app';
 import { GAME_STATUSES, formatPlayTime } from '@/types/game';
 import type { Game, Tag } from '@/types/game';
 import { transitionLibraryFolder } from '@/lib/game-detail-transition';
+import { openGlobalShortcuts } from '@/features/search/shortcuts-event';
 
 import { gamesBatchUpdate, libraryOrderReset, libraryOrderSet } from './api';
 import type { LibraryBatchPatch } from './api';
@@ -239,8 +240,6 @@ export function useLibraryPageState(folderPage: boolean) {
   const { target: backlogTarget, ...backlogDrop } = useBacklogDrop(setImportNotice);
   const [shareOpen, setShareOpen] = useState(false);
   const [shareToFriendGameId, setShareToFriendGameId] = useState<number | null>(null);
-  /** The `?` shortcut and the header button both open this cheat sheet. */
-  const [keyboardHelp, setKeyboardHelp] = useState(false);
   /**
    * 工具栏的键盘入口。
    *
@@ -627,8 +626,7 @@ export function useLibraryPageState(folderPage: boolean) {
     deleteConfirmation: confirmBulkDelete,
     organize: Boolean(organizeDialog),
   };
-  // The help sheet counts as an open modal so shortcuts cannot fire behind it.
-  const pendingLibraryModal = Object.values(libraryModals).some(Boolean) || keyboardHelp;
+  const pendingLibraryModal = Object.values(libraryModals).some(Boolean);
 
   const contextMenu = useLibraryContextMenu({
     visibleGames,
@@ -683,7 +681,7 @@ export function useLibraryPageState(folderPage: boolean) {
     setFocusedId,
     applyBatch,
     revealThrough,
-    openKeyboardHelp: () => setKeyboardHelp(true),
+    openKeyboardHelp: () => openGlobalShortcuts(),
     focusSearch: () => filterBarRef.current?.focusSearch(),
     toggleFilters: () => filterBarRef.current?.togglePanel(),
   });
@@ -725,7 +723,7 @@ export function useLibraryPageState(folderPage: boolean) {
     personFilter, setDevelopers, setActiveTagIds, setTagMode, toggleTagFilter, batchBusy, batchStatus,
     setBatchStatus, batchTag, setBatchTag, metadataEditGame, setMetadataEditGame, gridRef,
     changeFolderView, scanOpen, setScanOpen, pendingScanPaths, setPendingScanPaths,
-    setImportNotice, backlogDrop, shareOpen, setShareOpen, shareToFriendGameId, setShareToFriendGameId, keyboardHelp, setKeyboardHelp,
+    setImportNotice, backlogDrop, shareOpen, setShareOpen, shareToFriendGameId, setShareToFriendGameId,
     filterBarRef, setFocusedId, folderCommands, reload, launcher, tagById, tagFilterOptions, t: translateTag,
     importQueue, societyFolders, developerNames, ...searchTools, statusFolders, childFolders,
     existingGameIds, folderStats, folderDrag, visibleGames, renderCount, renderedGames, revealMore,

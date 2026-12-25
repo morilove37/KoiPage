@@ -4,6 +4,9 @@ import type { Ref } from "react";
 
 import { Button } from "@/components/ui/button";
 import { CoverImage } from "@/components/ui/cover-image";
+import { EmptyState } from "@/components/ui/empty-state";
+import { SkeletonRows } from "@/components/ui/skeleton";
+import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { formatPlayTime, GAME_STATUS_LABELS, type GameStatus } from "@/types/game";
 
@@ -198,11 +201,22 @@ export function BacklogPanel({ className, appendRef = null }: { className?: stri
       ) : null}
 
       {loading ? (
-        <p className="text-xs text-muted-foreground">正在读取队列…</p>
+        <div role="status" aria-busy="true">
+          <span className="sr-only">正在读取队列…</span>
+          <SkeletonRows count={3} className="overflow-hidden rounded-lg border border-border" />
+        </div>
       ) : items.length === 0 ? (
-        <p className="text-xs text-muted-foreground">
-          队列是空的。可以从游戏库拖入游戏，也可以点上方「添加游戏」。
-        </p>
+        <EmptyState
+          compact
+          icon="bookmark"
+          title="待玩队列还是空的"
+          description="可以从游戏库拖入游戏，或现在挑选几部排进通关计划。"
+          action={
+            <Button size="sm" disabled={busy || loading} onClick={() => setPickerOpen(true)}>
+              添加游戏
+            </Button>
+          }
+        />
       ) : (
         <ol className="flex flex-col gap-1.5">
           {items.map((item, index) => (
@@ -233,33 +247,39 @@ export function BacklogPanel({ className, appendRef = null }: { className?: stri
                 </p>
               </div>
               <div className="flex shrink-0 items-center gap-0.5">
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  aria-label={`把《${item.title}》上移`}
-                  disabled={!canMoveUp(items, item.id) || busy}
-                  onClick={() => move(item.id, -1)}
-                >
-                  ↑
-                </Button>
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  aria-label={`把《${item.title}》下移`}
-                  disabled={!canMoveDown(items, item.id) || busy}
-                  onClick={() => move(item.id, 1)}
-                >
-                  ↓
-                </Button>
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  aria-label={`把《${item.title}》移出待玩`}
-                  disabled={busy}
-                  onClick={() => remove(item.id)}
-                >
-                  ×
-                </Button>
+                <Tooltip content={busy ? "正在处理当前操作，请稍候" : !canMoveUp(items, item.id) ? "已经在队首" : "上移"} side="top">
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    aria-label={`把《${item.title}》上移`}
+                    disabled={!canMoveUp(items, item.id) || busy}
+                    onClick={() => move(item.id, -1)}
+                  >
+                    ↑
+                  </Button>
+                </Tooltip>
+                <Tooltip content={busy ? "正在处理当前操作，请稍候" : !canMoveDown(items, item.id) ? "已经在队尾" : "下移"} side="top">
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    aria-label={`把《${item.title}》下移`}
+                    disabled={!canMoveDown(items, item.id) || busy}
+                    onClick={() => move(item.id, 1)}
+                  >
+                    ↓
+                  </Button>
+                </Tooltip>
+                <Tooltip content={busy ? "正在处理当前操作，请稍候" : "移出待玩"} side="top">
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    aria-label={`把《${item.title}》移出待玩`}
+                    disabled={busy}
+                    onClick={() => remove(item.id)}
+                  >
+                    ×
+                  </Button>
+                </Tooltip>
               </div>
               {index === 0 ? (
                 <span className="shrink-0 rounded bg-primary/15 px-1.5 py-0.5 text-[10px] text-primary">下一个</span>

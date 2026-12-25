@@ -7,6 +7,9 @@ import { useToast } from "@/components/Toast";
 import { GithubProfileLink } from "@/components/ui/github-profile-link";
 import { GeometryIcon } from "@/components/ui/geometry-icon";
 import type { GeometryIconName } from "@/components/ui/geometry-icon";
+import { Tooltip } from "@/components/ui/tooltip";
+import { useRouteScrollRestoration } from "@/lib/use-route-scroll";
+import { OPEN_SHORTCUTS_EVENT } from "@/features/search/shortcuts-event";
 import { cn } from "@/lib/utils";
 import { installGlassMotionPause } from "@/lib/glass-appearance";
 import { initBackdrop } from "@/lib/backdrop";
@@ -100,6 +103,9 @@ const AiAssistant = lazy(() =>
 const CommandPalette = lazy(() =>
   import("@/features/search/CommandPalette").then((module) => ({ default: module.CommandPalette })),
 );
+const GlobalShortcutsDialog = lazy(() =>
+  import("@/features/search/GlobalShortcutsDialog").then((module) => ({ default: module.GlobalShortcutsDialog })),
+);
 const LaunchDialog = lazy(() => import("@/features/launch/LaunchDialog"));
 
 interface NavItem {
@@ -155,17 +161,18 @@ function AiAssistantTrigger({ collapsed }: { collapsed: boolean }) {
     );
   }
   return (
-    <button
-      type="button"
-      aria-label="打开 AI 助手"
-      aria-expanded={false}
-      title={collapsed ? 'AI 助手' : undefined}
-      onClick={() => setMounted(true)}
-      className={`mx-2 mb-2 flex h-10 shrink-0 items-center rounded-md border border-primary/25 bg-primary/5 text-sm text-primary hover:bg-primary/10 ${collapsed ? 'justify-center px-0' : 'gap-2.5 px-3'}`}
-    >
-      <GeometryIcon name="assistant" />
-      {!collapsed && <span>AI 助手</span>}
-    </button>
+    <Tooltip content={collapsed ? "AI 助手" : null} side="right">
+      <button
+        type="button"
+        aria-label="打开 AI 助手"
+        aria-expanded={false}
+        onClick={() => setMounted(true)}
+        className={`mx-2 mb-2 flex h-10 shrink-0 items-center rounded-md border border-primary/25 bg-primary/5 text-sm text-primary hover:bg-primary/10 ${collapsed ? 'justify-center px-0' : 'gap-2.5 px-3'}`}
+      >
+        <GeometryIcon name="assistant" />
+        {!collapsed && <span>AI 助手</span>}
+      </button>
+    </Tooltip>
   );
 }
 
@@ -225,13 +232,31 @@ export default function App({ onPageReady }: { onPageReady: () => void }) {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteMounted, setPaletteMounted] = useState(false);
   if (paletteOpen && !paletteMounted) setPaletteMounted(true);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [shortcutsMounted, setShortcutsMounted] = useState(false);
+  if (shortcutsOpen && !shortcutsMounted) setShortcutsMounted(true);
   const hasSoundtrack = useSoundtrack((state) => state.index >= 0 && state.tracks.length > 0);
   const closePalette = useCallback(() => setPaletteOpen(false), []);
+  const closeShortcuts = useCallback(() => setShortcutsOpen(false), []);
+  useEffect(() => {
+    const onOpenShortcuts = () => setShortcutsOpen(true);
+    window.addEventListener(OPEN_SHORTCUTS_EVENT, onOpenShortcuts);
+    return () => window.removeEventListener(OPEN_SHORTCUTS_EVENT, onOpenShortcuts);
+  }, []);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return;
       if (!event.ctrlKey && !event.shiftKey && (event.altKey || event.metaKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
         setPaletteOpen(current => !current);
+        return;
+      }
+      if (!event.ctrlKey && !event.altKey && !event.metaKey && event.key === "?") {
+        const target = event.target instanceof HTMLElement ? event.target : null;
+        if (target?.closest('input, textarea, select, [contenteditable="true"], [role="textbox"]')) return;
+        if (document.querySelector('[role="dialog"]')) return;
+        event.preventDefault();
+        setShortcutsOpen(true);
       }
     };
     document.addEventListener("keydown", onKeyDown);
@@ -401,7 +426,8 @@ export default function App({ onPageReady }: { onPageReady: () => void }) {
     {
       id: "action:toggle-fullscreen",
       label: t("app.toggleFullScreen"),
-      hint: "F11",
+      hint: t("app.appearance"),
+      shortcut: "F11",
       keywords: "quanping fullscreen",
       kind: "action",
       run: () => void toggleFullscreenRef.current(),
@@ -409,7 +435,8 @@ export default function App({ onPageReady }: { onPageReady: () => void }) {
     {
       id: "action:toggle-safe-mode",
       label: t("safeMode.paletteToggle"),
-      hint: "Alt+M",
+      hint: t("app.appearance"),
+      shortcut: "Alt+M",
       keywords: "anquan dama sfw nsfw blur safe mode",
       kind: "action",
       run: () => {
@@ -418,7 +445,29 @@ export default function App({ onPageReady }: { onPageReady: () => void }) {
         toast(enabled ? t("safeMode.enabledToast") : t("safeMode.disabledToast"));
       },
     },
+    {
+      id: "action:toggle-sidebar",
+      label: t("app.toggleSidebar"),
+      hint: t("app.appearance"),
+      shortcut: "Alt+B",
+      keywords: "cebianlan zhedie sidebar collapse expand",
+      kind: "action",
+      run: () => toggleSidebarRef.current(),
+    },
+    {
+      id: "action:shortcuts-help",
+      label: t("app.showKeyboardShortcuts"),
+      shortcut: "?",
+      keywords: "kuaijiejian bangzhu help shortcuts cheatsheet",
+      kind: "action",
+      run: () => setShortcutsOpen(true),
+    },
   ], [navigate, toast, t]);
+
+  const pageShortcuts = useMemo(
+    () => Object.fromEntries(visibleNavItems.map((item, idx) => [item.to, `Alt+${idx + 1}`])),
+    [visibleNavItems],
+  );
 
   const palette = useMemo(
     () => paletteMounted ? (
@@ -428,6 +477,7 @@ export default function App({ onPageReady }: { onPageReady: () => void }) {
             open={paletteOpen}
             onClose={closePalette}
             actions={paletteActions}
+            pageShortcuts={pageShortcuts}
             onOpenGame={openPaletteGame}
             onLaunchGame={launchPaletteGame}
             onNavigate={navigateTo}
@@ -435,7 +485,7 @@ export default function App({ onPageReady }: { onPageReady: () => void }) {
         </Suspense>
       </ErrorBoundary>
     ) : null,
-    [closePalette, launchPaletteGame, navigateTo, openPaletteGame, paletteActions, paletteMounted, paletteOpen, t],
+    [closePalette, launchPaletteGame, navigateTo, openPaletteGame, pageShortcuts, paletteActions, paletteMounted, paletteOpen, t],
   );
   useEffect(() => {
     const onKeydown = (event: KeyboardEvent) => {
@@ -634,6 +684,8 @@ export default function App({ onPageReady }: { onPageReady: () => void }) {
       return next;
     });
   }, []);
+  const toggleSidebarRef = useRef(toggleSidebar);
+  toggleSidebarRef.current = toggleSidebar;
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.ctrlKey || event.shiftKey || !event.altKey || event.metaKey) return;
@@ -651,6 +703,7 @@ export default function App({ onPageReady }: { onPageReady: () => void }) {
   // 在 layout effect 里（绘制前）摘掉再挂回 animate-page 并强制一次 reflow，
   // 让 CSS 动画重新开始，而不是重建 main 子树导致闪烁/丢滚动位置。
   const mainRef = useRef<HTMLElement | null>(null);
+  useRouteScrollRestoration(mainRef);
   const animateMain = !isGameDetail && !pageMotion.detailReturn && activeNavIndex >= 0;
   useLayoutEffect(() => {
     const el = mainRef.current;
@@ -734,20 +787,21 @@ export default function App({ onPageReady }: { onPageReady: () => void }) {
           })}
         </nav>
 
-        <button
-          type="button"
-          onClick={() => setPaletteOpen(true)}
-          aria-label={t("app.searchGamesAndCommands")}
-          title={sidebarCollapsed ? `${t("app.searchGamesAndCommands")} · Alt K` : undefined}
-          className={cn(
-            "mb-2 flex h-9 shrink-0 items-center gap-2 rounded-md border border-border bg-background/40 text-xs text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-            sidebarCollapsed ? "mx-2 justify-center px-0" : "mx-2 px-3",
-          )}
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
-          <span className={cn("flex-1 text-left", sidebarCollapsed && "sr-only")}>{t("app.searchGamesAndCommands")}</span>
-          {!sidebarCollapsed ? <kbd className="nav-hint !opacity-100">Alt K</kbd> : null}
-        </button>
+        <Tooltip content={sidebarCollapsed ? t("app.searchGamesAndCommands") : null} shortcut="Alt K" side="right">
+          <button
+            type="button"
+            onClick={() => setPaletteOpen(true)}
+            aria-label={t("app.searchGamesAndCommands")}
+            className={cn(
+              "mb-2 flex h-9 shrink-0 items-center gap-2 rounded-md border border-border bg-background/40 text-xs text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              sidebarCollapsed ? "mx-2 justify-center px-0" : "mx-2 px-3",
+            )}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+            <span className={cn("flex-1 text-left", sidebarCollapsed && "sr-only")}>{t("app.searchGamesAndCommands")}</span>
+            {!sidebarCollapsed ? <kbd className="nav-hint !opacity-100">Alt K</kbd> : null}
+          </button>
+        </Tooltip>
 
         {/* Reserves the button's exact footprint (h-10 + mb-2) so the sidebar
             footer does not jump while the AI chunk loads. The boundary keeps a
@@ -756,64 +810,81 @@ export default function App({ onPageReady }: { onPageReady: () => void }) {
           <AiAssistantTrigger collapsed={sidebarCollapsed} />
         </ErrorBoundary>
         <div className={cn("flex min-w-0 items-center gap-2 border-t border-border py-3 text-xs text-muted-foreground", sidebarCollapsed ? "flex-col px-2" : "flex-wrap gap-y-1.5 px-3")}>
-          <button
-            type="button"
-            onClick={toggleSidebar}
-            aria-expanded={!sidebarCollapsed}
-            aria-label={sidebarCollapsed ? t("nav.expandSidebar") : t("nav.collapseSidebar")}
-            title={`${sidebarCollapsed ? t("nav.expandSidebar") : t("nav.collapseSidebar")} · Alt+B`}
-            className="shrink-0 rounded p-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
-              <rect x="3" y="4" width="18" height="16" rx="2" />
-              <path d="M9 4v16" />
-              {sidebarCollapsed ? <path d="m13 10 2 2-2 2" /> : <path d="m15 10-2 2 2 2" />}
-            </svg>
-          </button>
-          <button
-            type="button"
-            onClick={() => void toggleFullscreen()}
-            title={fullscreen ? t("app.exitFullScreenEscF11") : t("app.fullScreenF11")}
-            aria-label={fullscreen ? t("app.exitFullScreen") : t("app.fullScreen")}
-            aria-pressed={fullscreen}
-            className="shrink-0 rounded p-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
-              {fullscreen
-                ? <path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" />
-                : <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />}
-            </svg>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              toggleSafeMode();
-              const next = useAppStore.getState().safeMode.enabled;
-              toast(next ? t("safeMode.enabledToast") : t("safeMode.disabledToast"));
-            }}
-            title={t("safeMode.sidebarTooltip")}
-            aria-label={t("safeMode.sidebarLabel")}
-            aria-pressed={safeMode.enabled}
-            className={cn(
-              "shrink-0 rounded p-0.5 transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-              safeMode.enabled ? "bg-primary/15 text-primary" : "text-muted-foreground",
-            )}
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
-              {safeMode.enabled ? (
-                <>
-                  <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
-                  <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
-                  <path d="m1 1 22 22" />
-                </>
-              ) : (
-                <>
-                  <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
-                  <circle cx="12" cy="12" r="3" />
-                </>
+          <Tooltip content={sidebarCollapsed ? t("nav.expandSidebar") : t("nav.collapseSidebar")} shortcut="Alt+B" side="top">
+            <button
+              type="button"
+              onClick={toggleSidebar}
+              aria-expanded={!sidebarCollapsed}
+              aria-label={sidebarCollapsed ? t("nav.expandSidebar") : t("nav.collapseSidebar")}
+              className="shrink-0 rounded p-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+                <rect x="3" y="4" width="18" height="16" rx="2" />
+                <path d="M9 4v16" />
+                {sidebarCollapsed ? <path d="m13 10 2 2-2 2" /> : <path d="m15 10-2 2 2 2" />}
+              </svg>
+            </button>
+          </Tooltip>
+          <Tooltip content={fullscreen ? t("app.exitFullScreen") : t("app.fullScreen")} shortcut={fullscreen ? "Esc / F11" : "F11"} side="top">
+            <button
+              type="button"
+              onClick={() => void toggleFullscreen()}
+              aria-label={fullscreen ? t("app.exitFullScreen") : t("app.fullScreen")}
+              aria-pressed={fullscreen}
+              className="shrink-0 rounded p-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+                {fullscreen
+                  ? <path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" />
+                  : <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />}
+              </svg>
+            </button>
+          </Tooltip>
+          <Tooltip content={t("safeMode.sidebarTooltip")} shortcut="Alt+M" side="top">
+            <button
+              type="button"
+              onClick={() => {
+                toggleSafeMode();
+                const next = useAppStore.getState().safeMode.enabled;
+                toast(next ? t("safeMode.enabledToast") : t("safeMode.disabledToast"));
+              }}
+              aria-label={t("safeMode.sidebarLabel")}
+              aria-pressed={safeMode.enabled}
+              className={cn(
+                "shrink-0 rounded p-0.5 transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                safeMode.enabled ? "bg-primary/15 text-primary" : "text-muted-foreground",
               )}
-            </svg>
-          </button>
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+                {safeMode.enabled ? (
+                  <>
+                    <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
+                    <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
+                    <path d="m1 1 22 22" />
+                  </>
+                ) : (
+                  <>
+                    <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
+                    <circle cx="12" cy="12" r="3" />
+                  </>
+                )}
+              </svg>
+            </button>
+          </Tooltip>
+          <Tooltip content={t("shortcuts.title")} shortcut="?" side="top">
+            <button
+              type="button"
+              onClick={() => setShortcutsOpen(true)}
+              aria-label={t("shortcuts.title")}
+              className="shrink-0 rounded p-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="12" cy="12" r="9" />
+                <path d="M9.5 9a2.5 2.5 0 0 1 4.9.7c0 1.6-2.4 2-2.4 3.5" />
+                <path d="M12 16.5h.01" />
+              </svg>
+            </button>
+          </Tooltip>
           <span className={cn("shrink-0", sidebarCollapsed && "sr-only")}>v{BRAND.version}</span>
           <span aria-hidden="true" className={sidebarCollapsed ? "hidden" : undefined}>·</span>
           <GithubProfileLink className={cn("truncate text-muted-foreground transition-colors hover:text-primary", sidebarCollapsed && "hidden")} />
@@ -872,6 +943,13 @@ export default function App({ onPageReady }: { onPageReady: () => void }) {
         </Suspense>
       </ErrorBoundary>
       {palette}
+      {shortcutsMounted ? (
+        <ErrorBoundary label={t("shortcuts.title")}>
+          <Suspense fallback={null}>
+            <GlobalShortcutsDialog open={shortcutsOpen} onClose={closeShortcuts} />
+          </Suspense>
+        </ErrorBoundary>
+      ) : null}
       {launcher.dialogGame ? (
         <ErrorBoundary label={t("home.play")}>
           <Suspense fallback={null}>

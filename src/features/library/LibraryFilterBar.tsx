@@ -23,6 +23,7 @@ import { useTranslate } from "@/lib/i18n";
  *      应用、保存与管理。面板默认收起，所以打开库页不会先看到一整行空表单。
  */
 import { forwardRef, useCallback, useEffect, useId, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import { Tooltip } from '@/components/ui/tooltip';
 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -285,18 +286,19 @@ export const LibraryFilterBar = forwardRef<LibraryFilterBarHandle, LibraryFilter
               }
             />
             {search.length > 0 ? (
-              <button
-                type="button"
-                aria-label={t("libraryFilterBar.clearSearch")}
-                title={t("libraryFilterBar.clearSearch")}
-                onClick={() => {
-                  onSearchChange('');
-                  searchRef.current?.focus();
-                }}
-                className="absolute right-2 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded-full text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-              >
-                ×
-              </button>
+              <Tooltip content={t("libraryFilterBar.clearSearch")} side="top">
+                <button
+                  type="button"
+                  aria-label={t("libraryFilterBar.clearSearch")}
+                  onClick={() => {
+                    onSearchChange('');
+                    searchRef.current?.focus();
+                  }}
+                  className="absolute right-2 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded-full text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                >
+                  ×
+                </button>
+              </Tooltip>
             ) : (
               <kbd
                 aria-hidden="true"
@@ -318,26 +320,27 @@ export const LibraryFilterBar = forwardRef<LibraryFilterBarHandle, LibraryFilter
           />
         </div>
 
-        <Button
-          ref={toggleRef}
-          variant={panelOpen || activeCount > 0 ? 'secondary' : 'outline'}
-          aria-expanded={panelOpen}
-          aria-controls={panelId}
-          onClick={() => {
-            if (panelOpen) {
-              closePanel();
-            } else {
-              onPrepareFullLibrary?.();
-              setPanelOpen(true);
-            }
-          }}
-          title={t("libraryFilterBar.showFilters")}
-        >{t("common.filter")} {activeCount > 0 ? (
-            <span className="rounded-full bg-primary px-1.5 text-[11px] font-semibold text-primary-foreground">
-              {activeCount}
-            </span>
-          ) : null}
-        </Button>
+        <Tooltip content={t("libraryFilterBar.showFilters")} shortcut="Shift+F" side="bottom">
+          <Button
+            ref={toggleRef}
+            variant={panelOpen || activeCount > 0 ? 'secondary' : 'outline'}
+            aria-expanded={panelOpen}
+            aria-controls={panelId}
+            onClick={() => {
+              if (panelOpen) {
+                closePanel();
+              } else {
+                onPrepareFullLibrary?.();
+                setPanelOpen(true);
+              }
+            }}
+          >{t("common.filter")} {activeCount > 0 ? (
+              <span className="rounded-full bg-primary px-1.5 text-[11px] font-semibold text-primary-foreground">
+                {activeCount}
+              </span>
+            ) : null}
+          </Button>
+        </Tooltip>
 
         <Select
           aria-label={t("common.sort")}
@@ -348,20 +351,22 @@ export const LibraryFilterBar = forwardRef<LibraryFilterBarHandle, LibraryFilter
         />
 
         {sortKey === 'manual' ? (
-          <Button
-            variant="outline"
-            onClick={onResetManualOrder}
-            disabled={manualSaving}
-            title={t("libraryFilterBar.clearManualPositionsAndSortBy")}
-          >{t("libraryFilterBar.resetOrder")} </Button>
+          <Tooltip content={manualSaving ? t("disabledReason.busyWorking") : t("libraryFilterBar.clearManualPositionsAndSortBy")} side="bottom">
+            <Button
+              variant="outline"
+              onClick={onResetManualOrder}
+              disabled={manualSaving}
+            >{t("libraryFilterBar.resetOrder")} </Button>
+          </Tooltip>
         ) : (
-          <Button
-            variant="outline"
-            onClick={() => onSortChange(sortKey, sortDirection === 'asc' ? 'desc' : 'asc')}
-            title={sortDirection === 'asc' ? t("libraryFilterBar.ascendingClickForDescending") : t("libraryFilterBar.descendingClickForAscending")}
-          >
-            {sortDirection === 'asc' ? t("libraryFilterBar.ascending") : t("libraryFilterBar.descending")}
-          </Button>
+          <Tooltip content={sortDirection === 'asc' ? t("libraryFilterBar.ascendingClickForDescending") : t("libraryFilterBar.descendingClickForAscending")} side="bottom">
+            <Button
+              variant="outline"
+              onClick={() => onSortChange(sortKey, sortDirection === 'asc' ? 'desc' : 'asc')}
+            >
+              {sortDirection === 'asc' ? t("libraryFilterBar.ascending") : t("libraryFilterBar.descending")}
+            </Button>
+          </Tooltip>
         )}
 
         <div role="group" aria-label={t("libraryFilterBar.libraryView")} className="inline-grid shrink-0 grid-cols-2 rounded-md bg-muted p-1">
@@ -445,13 +450,14 @@ export const LibraryFilterBar = forwardRef<LibraryFilterBarHandle, LibraryFilter
           {favoriteOnly ? (
             <ConditionChip label={t("libraryFilterBar.favoritesOnly")} onRemove={() => onFavoriteOnlyChange(false)} />
           ) : null}
-          <Button
-            variant="ghost"
-            size="sm"
-            className="h-6 px-2 text-xs"
-            onClick={onResetFilters}
-            title={t("libraryFilterBar.clearAllFilters")}
-          >{t("libraryFilterBar.clearAll")} </Button>
+          <Tooltip content={t("libraryFilterBar.clearAllFilters")} side="bottom">
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-6 px-2 text-xs"
+              onClick={onResetFilters}
+            >{t("libraryFilterBar.clearAll")} </Button>
+          </Tooltip>
         </div>
       ) : null}
 

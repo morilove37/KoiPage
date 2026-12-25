@@ -12,7 +12,7 @@ import { useGameCover } from "@/features/covers/store";
 import { effectiveCoverCrop } from "@/features/covers/model";
 import { cn } from "@/lib/utils";
 import { formatRating } from "@/lib/rating";
-import { openGameDetailFromLink } from "@/lib/game-detail-transition";
+import { openGameDetail, openGameDetailFromLink } from "@/lib/game-detail-transition";
 import { isFavorite } from "@/types/game";
 import type { Game, GameStatus, Tag } from "@/types/game";
 import { isContextMenuKey } from "./context-menu";
@@ -68,6 +68,8 @@ export interface GameCardProps {
   highlightTagIds?: readonly number[];
   /** 当前搜索词。非空时标题里命中的字符会被标出来，用户一眼能看到为什么这作被搜到。 */
   searchNeedle?: string;
+  /** 双击卡片时直接启动游戏；未传时保持单击直接进入详情。 */
+  onLaunchGame?: (game: Game) => void;
 }
 
 /** Gallery grid tile: unobstructed 3:4 artwork frame + clean editorial metadata footer. */
@@ -86,6 +88,7 @@ export const GameCard = memo(function GameCard({
   onTagClick,
   highlightTagIds,
   searchNeedle = "",
+  onLaunchGame,
 }: GameCardProps) {
   const t = useTranslate();
   const statusLabel = useStatusLabel();
@@ -93,8 +96,16 @@ export const GameCard = memo(function GameCard({
   // Plays the star pop only right after the user toggles it, not on every mount.
   const [starPop, setStarPop] = useState(false);
   const starPopTimer = useRef<number | null>(null);
+  const clickTimer = useRef<number | null>(null);
+  const cancelPendingClick = () => {
+    if (clickTimer.current !== null) {
+      window.clearTimeout(clickTimer.current);
+      clickTimer.current = null;
+    }
+  };
   useEffect(() => () => {
     if (starPopTimer.current !== null) window.clearTimeout(starPopTimer.current);
+    if (clickTimer.current !== null) window.clearTimeout(clickTimer.current);
   }, []);
   const { archived } = useGameInstallation(game.id);
   const { preferences: coverPreferences } = useGameCover(game.id);
@@ -110,11 +121,38 @@ export const GameCard = memo(function GameCard({
   const select = (shiftKey = false) => onToggleSelected?.(game.id, shiftKey);
   const handleLinkClick = (event: MouseEvent<HTMLAnchorElement>) => {
     if (!selectable) {
-      openGameDetailFromLink(event, game.id, navigate);
+      if (!onLaunchGame) {
+        openGameDetailFromLink(event, game.id, navigate);
+        return;
+      }
+      if (!event.defaultPrevented && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+        event.preventDefault();
+        if (event.detail === 0) {
+          cancelPendingClick();
+          openGameDetail(game.id, navigate);
+          return;
+        }
+        if (event.detail >= 2) {
+          cancelPendingClick();
+          return;
+        }
+        cancelPendingClick();
+        clickTimer.current = window.setTimeout(() => {
+          clickTimer.current = null;
+          openGameDetail(game.id, navigate);
+        }, 210);
+      }
       return;
     }
     event.preventDefault();
     select(event.shiftKey);
+  };
+  const handleDoubleClick = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (selectable || !onLaunchGame || event.defaultPrevented) return;
+    event.preventDefault();
+    event.stopPropagation();
+    cancelPendingClick();
+    onLaunchGame(game);
   };
 
   return (
@@ -124,7 +162,14 @@ export const GameCard = memo(function GameCard({
       data-game-context-trigger={onOpenContextMenu ? "" : undefined}
       tabIndex={focused ? 0 : -1}
       onFocus={() => onFocusEntry?.(game.id)}
-      onContextMenu={(event) => onOpenContextMenu?.(game, event)}
+      onPointerDown={(event) => {
+        if (event.button !== 0) cancelPendingClick();
+        dragInteraction?.onPointerDown?.(event);
+      }}
+      onContextMenu={(event) => {
+        cancelPendingClick();
+        onOpenContextMenu?.(game, event);
+      }}
       onKeyDown={(event) => {
         if (isContextMenuKey(event)) onOpenContextMenu?.(game, event);
       }}
@@ -156,6 +201,7 @@ export const GameCard = memo(function GameCard({
           draggable={false}
           aria-label={game.title}
           onClick={handleLinkClick}
+          onDoubleClick={handleDoubleClick}
           className="absolute inset-0 z-[1] outline-none"
         />
 
@@ -227,6 +273,7 @@ export const GameCard = memo(function GameCard({
             tabIndex={-1}
             draggable={false}
             onClick={handleLinkClick}
+            onDoubleClick={handleDoubleClick}
             title={game.title}
             className="line-clamp-2 min-w-0 flex-1 text-[13px] font-semibold leading-[1.35] tracking-[-0.01em] text-foreground transition-colors duration-150 group-hover:text-primary"
           >
